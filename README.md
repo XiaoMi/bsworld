@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/images/bsworld-logo.svg" alt="BSWorld" width="200">
+<img src="https://raw.githubusercontent.com/XiaoMi/bsworld/main/docs/images/bsworld-logo.svg" alt="BSWorld" width="200">
 
-English | [简体中文](docs/zh-CH/README.md)
+English | [简体中文](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/README.md)
 
-[![CI](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/XiaoMi/bsworld?label=release&filter=v*)](https://github.com/XiaoMi/bsworld/releases/latest) [![PyPI bscontroller](https://img.shields.io/pypi/v/bscontroller?label=pypi%20bscontroller)](https://pypi.org/project/bscontroller/) [![License](https://img.shields.io/github/license/XiaoMi/bsworld)](LICENSE)
+[![CI](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/XiaoMi/bsworld?label=release&filter=v*)](https://github.com/XiaoMi/bsworld/releases/latest) [![PyPI bscontroller](https://img.shields.io/pypi/v/bscontroller?label=pypi%20bscontroller)](https://pypi.org/project/bscontroller/) [![PyPI bsclock](https://img.shields.io/pypi/v/bsclock?label=pypi%20bsclock)](https://pypi.org/project/bsclock/) [![PyPI bs2g4phy](https://img.shields.io/pypi/v/bs2g4phy?label=pypi%20bs2g4phy)](https://pypi.org/project/bs2g4phy/) [![License](https://img.shields.io/github/license/XiaoMi/bsworld)](https://github.com/XiaoMi/bsworld/blob/main/LICENSE)
 
 </div>
 
@@ -34,7 +34,7 @@ sudo docker run --rm \
   ghcr.io/xiaomi/bsworld-linux:latest
 ```
 
-The results in `.cache/docker-results` include `pytest.xml`, process logs, HCI captures, and RF traces. For suite selection, image versions, and local builds, see the [Docker guide](docker/README.md).
+The results in `.cache/docker-results` include `pytest.xml`, process logs, HCI captures, and RF traces. For suite selection, image versions, and local builds, see the [Docker guide](https://github.com/XiaoMi/bsworld/blob/main/docker/README.md).
 
 ### Local Linux
 
@@ -94,7 +94,7 @@ cd "$BSWORLD_ROOT"
 pytest tests/integration/babblesim -n auto
 ```
 
-To run the Host integration suites locally, prepare a 32-bit Guest as described in the [UML test environment guide](tests/integration/uml/README.md).
+To run the Host integration suites locally, prepare a 32-bit Guest as described in the [UML test environment guide](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/README.md).
 
 ## Supported Integrations
 
@@ -102,11 +102,11 @@ Each suite runs its Host in a UML Guest and tests it against Bumble on the same 
 
 | Guest Host | Coverage |
 |---|---|
-| [BlueZ](tests/integration/uml/bluez/README.md) | Multi-Guest advertising, scanning, connection and disconnection |
-| [Zephyr Bluetooth shell](tests/integration/uml/zephyr/README.md) | Advertising, scanning, GATT, pairing, privacy, link updates, periodic advertising and sync transfer |
-| [NuttX BTSak and NimBLE](tests/integration/uml/nuttx/README.md) | Advertising, multi-device scanning, interference recovery, GATT reads, writes and notifications |
-| [Apache NimBLE Linux](tests/integration/uml/nimble/README.md) | Discovery and connection |
-| [TrouBLE](tests/integration/uml/trouble/README.md) | Battery Service discovery, reads, and notifications in both roles |
+| [BlueZ](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/bluez/README.md) | Multi-Guest advertising, scanning, connection and disconnection |
+| [Zephyr Bluetooth shell](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/zephyr/README.md) | Advertising, scanning, GATT, pairing, privacy, link updates, periodic advertising and sync transfer |
+| [NuttX BTSak and NimBLE](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/nuttx/README.md) | Advertising, multi-device scanning, interference recovery, GATT reads, writes and notifications |
+| [Apache NimBLE Linux](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/nimble/README.md) | Discovery and connection |
+| [TrouBLE](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/trouble/README.md) | Battery Service discovery, reads, and notifications in both roles |
 
 ## Technical Architecture
 
@@ -116,11 +116,11 @@ The Controllers, the pytest clock, and any configured interference sources share
 
 BSWorld assembles the topology and connects each Host to its Controller. Bumble runs in the pytest event loop. Each UML Guest runs in a separate process and receives simulation time from that loop through its own time-travel socket. A topology can run several Guests together.
 
-<div align="center"><img src="docs/images/babblesim_arch.svg" alt="Bumble runs in the pytest BSClock event loop, and each BSController worker has a separate BSClock-based loop. BS2G4PHY connects the Controllers and pytest clock to the shared BabbleSim PHY." width="80%"><br><em>Figure 1: BSWorld architecture</em><br><br></div>
+<div align="center"><img src="https://raw.githubusercontent.com/XiaoMi/bsworld/main/docs/images/babblesim_arch.svg" alt="Bumble runs in the pytest BSClock event loop, and each BSController worker has a separate BSClock-based loop. BS2G4PHY connects the Controllers and pytest clock to the shared BabbleSim PHY." width="80%"><br><em>Figure 1: BSWorld architecture</em><br><br></div>
 
-To set per-Controller options such as device address, buffer sizes, and Bluetooth version, see [BSController configuration](docs/controllers.md).
+To set per-Controller options such as device address, buffer sizes, and Bluetooth version, see [BSController configuration](https://github.com/XiaoMi/bsworld/blob/main/docs/controllers.md).
 
-Open `hciN.snoop` and `radioN.pcapng` in Wireshark to inspect a Controller's HCI traffic and radio activity. The shared `babblesim/ellisys.bttrp` collects BSController transmissions for Ellisys. For capture scope and file locations, see [Logs, traces, and captures](docs/artifacts.md).
+Open `hciN.snoop` and `radioN.pcapng` in Wireshark to inspect a Controller's HCI traffic and radio activity. The shared `babblesim/ellisys.bttrp` collects BSController transmissions for Ellisys. For capture scope and file locations, see [Logs, traces, and captures](https://github.com/XiaoMi/bsworld/blob/main/docs/artifacts.md).
 
 ### Discrete-Time Scheduling
 
@@ -129,24 +129,24 @@ Open `hciN.snoop` and `radioN.pcapng` in Wireshark to inspect a Controller's HCI
 | **Simulation time** | Advances when all PHY participants synchronize. It governs protocol timers, packet timing, RF events, asyncio waits, and test timeouts. |
 | **Wall-clock time** | Measures test duration on the host and varies with CPU load and Linux scheduling. |
 
-After startup, standard `asyncio` waits and timeouts use simulation time. See [Async waiting and simulation time](docs/writing-tests.md#async-waiting-and-simulation-time) for examples.
+After startup, standard `asyncio` waits and timeouts use simulation time. See [Async waiting and simulation time](https://github.com/XiaoMi/bsworld/blob/main/docs/writing-tests.md#async-waiting-and-simulation-time) for examples.
 
 Repeatability assumes identical binaries and inputs and controlled random sources. External networks, wall-clock-driven services, and other unadapted Host I/O can still introduce nondeterminism.
 
 ## Documentation
 
-- [Write tests and configure RF scenarios](docs/writing-tests.md)
-- [Allocate and configure BSControllers](docs/controllers.md)
-- [Find logs, traces, and captures](docs/artifacts.md)
-- [Run unit tests, lint checks, and coverage](docs/development.md)
-- [Build or run the Docker test image](docker/README.md)
+- [Write tests and configure RF scenarios](https://github.com/XiaoMi/bsworld/blob/main/docs/writing-tests.md)
+- [Allocate and configure BSControllers](https://github.com/XiaoMi/bsworld/blob/main/docs/controllers.md)
+- [Find logs, traces, and captures](https://github.com/XiaoMi/bsworld/blob/main/docs/artifacts.md)
+- [Run unit tests, lint checks, and coverage](https://github.com/XiaoMi/bsworld/blob/main/docs/development.md)
+- [Build or run the Docker test image](https://github.com/XiaoMi/bsworld/blob/main/docker/README.md)
 
 ## Community
 
-- [Contributing](CONTRIBUTING.md)
-- [Code of Conduct](CODE_OF_CONDUCT.md)
-- [Security Policy](SECURITY.md)
+- [Contributing](https://github.com/XiaoMi/bsworld/blob/main/CONTRIBUTING.md)
+- [Code of Conduct](https://github.com/XiaoMi/bsworld/blob/main/CODE_OF_CONDUCT.md)
+- [Security Policy](https://github.com/XiaoMi/bsworld/blob/main/SECURITY.md)
 
 ## License
 
-BSWorld is licensed under the [Apache License 2.0](LICENSE). For third-party licenses, see [Third-Party Notices](THIRD_PARTY_NOTICES.md).
+BSWorld is licensed under the [Apache License 2.0](https://github.com/XiaoMi/bsworld/blob/main/LICENSE). For third-party licenses, see [Third-Party Notices](https://github.com/XiaoMi/bsworld/blob/main/THIRD_PARTY_NOTICES.md).

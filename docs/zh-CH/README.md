@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="../images/bsworld-logo.svg" alt="BSWorld" width="200">
+<img src="https://raw.githubusercontent.com/XiaoMi/bsworld/main/docs/images/bsworld-logo.svg" alt="BSWorld" width="200">
 
-[English](../../README.md) | 简体中文
+[English](https://github.com/XiaoMi/bsworld/blob/main/README.md) | 简体中文
 
-[![CI](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml) [![最新版本](https://img.shields.io/github/v/release/XiaoMi/bsworld?label=release&filter=v*)](https://github.com/XiaoMi/bsworld/releases/latest) [![PyPI bscontroller](https://img.shields.io/pypi/v/bscontroller?label=pypi%20bscontroller)](https://pypi.org/project/bscontroller/) [![许可证](https://img.shields.io/github/license/XiaoMi/bsworld)](../../LICENSE)
+[![CI](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml) [![最新版本](https://img.shields.io/github/v/release/XiaoMi/bsworld?label=release&filter=v*)](https://github.com/XiaoMi/bsworld/releases/latest) [![PyPI bscontroller](https://img.shields.io/pypi/v/bscontroller?label=pypi%20bscontroller)](https://pypi.org/project/bscontroller/) [![PyPI bsclock](https://img.shields.io/pypi/v/bsclock?label=pypi%20bsclock)](https://pypi.org/project/bsclock/) [![PyPI bs2g4phy](https://img.shields.io/pypi/v/bs2g4phy?label=pypi%20bs2g4phy)](https://pypi.org/project/bs2g4phy/) [![许可证](https://img.shields.io/github/license/XiaoMi/bsworld)](https://github.com/XiaoMi/bsworld/blob/main/LICENSE)
 
 </div>
 
@@ -34,7 +34,7 @@ sudo docker run --rm \
   ghcr.io/xiaomi/bsworld-linux:latest
 ```
 
-测试结果写入 `.cache/docker-results`，包括 `pytest.xml`、进程日志、HCI 抓包和 RF 跟踪文件。测试套件、镜像版本和本地构建方式见 [Docker 使用说明](../../docker/README.zh-CN.md)。
+测试结果写入 `.cache/docker-results`，包括 `pytest.xml`、进程日志、HCI 抓包和 RF 跟踪文件。测试套件、镜像版本和本地构建方式见 [Docker 使用说明](https://github.com/XiaoMi/bsworld/blob/main/docker/README.zh-CN.md)。
 
 ### 本地 Linux
 
@@ -94,7 +94,7 @@ cd "$BSWORLD_ROOT"
 pytest tests/integration/babblesim -n auto
 ```
 
-本地运行 Host 集成套件需要 32 位 Guest。准备步骤见 [UML 测试环境](../../tests/integration/uml/README.zh-CN.md)。
+本地运行 Host 集成套件需要 32 位 Guest。准备步骤见 [UML 测试环境](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/README.zh-CN.md)。
 
 ## 支持的集成环境
 
@@ -102,11 +102,11 @@ pytest tests/integration/babblesim -n auto
 
 | Guest 中的 Host | 测试覆盖 |
 |---|---|
-| [BlueZ](../../tests/integration/uml/bluez/README.zh-CN.md) | 多 Guest 广播、扫描、连接与断开 |
-| [Zephyr 蓝牙 shell](../../tests/integration/uml/zephyr/README.zh-CN.md) | 广播与扫描、GATT、配对和隐私、链路更新、周期广播及同步转移 |
-| [NuttX BTSak 与 NimBLE](../../tests/integration/uml/nuttx/README.zh-CN.md) | 广播、多广播端扫描、定向干扰恢复、GATT 读写与通知 |
-| [Apache NimBLE Linux](../../tests/integration/uml/nimble/README.zh-CN.md) | 发现、连接 |
-| [TrouBLE](../../tests/integration/uml/trouble/README.zh-CN.md) | 两种角色下的 Battery Service 发现、读取和通知 |
+| [BlueZ](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/bluez/README.zh-CN.md) | 多 Guest 广播、扫描、连接与断开 |
+| [Zephyr 蓝牙 shell](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/zephyr/README.zh-CN.md) | 广播与扫描、GATT、配对和隐私、链路更新、周期广播及同步转移 |
+| [NuttX BTSak 与 NimBLE](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/nuttx/README.zh-CN.md) | 广播、多广播端扫描、定向干扰恢复、GATT 读写与通知 |
+| [Apache NimBLE Linux](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/nimble/README.zh-CN.md) | 发现、连接 |
+| [TrouBLE](https://github.com/XiaoMi/bsworld/blob/main/tests/integration/uml/trouble/README.zh-CN.md) | 两种角色下的 Battery Service 发现、读取和通知 |
 
 ## 技术架构
 
@@ -116,11 +116,11 @@ Controller、pytest 时钟和配置的干扰源共用一个 BabbleSim PHY。`bs2
 
 BSWorld 组装拓扑并为各 Host 接入对应的 Controller。Bumble 运行在 pytest 事件循环中。各 UML Guest 独立运行，通过各自的 time-travel socket 从该循环获取仿真时间。同一拓扑可以同时运行多个 Guest。
 
-<div align="center"><img src="../images/babblesim_arch.svg" alt="Bumble 在 pytest 的 BSClock 事件循环中运行，各 BSController worker 使用独立的 BSClock 事件循环。Controller 和 pytest 时钟通过 BS2G4PHY 接入共享的 BabbleSim PHY。" width="80%"><br><em>图 1：BSWorld 架构</em><br><br></div>
+<div align="center"><img src="https://raw.githubusercontent.com/XiaoMi/bsworld/main/docs/images/babblesim_arch.svg" alt="Bumble 在 pytest 的 BSClock 事件循环中运行，各 BSController worker 使用独立的 BSClock 事件循环。Controller 和 pytest 时钟通过 BS2G4PHY 接入共享的 BabbleSim PHY。" width="80%"><br><em>图 1：BSWorld 架构</em><br><br></div>
 
-设备地址、缓冲区大小和蓝牙版本均可按 Controller 单独设置。设置方法见 [BSController 配置](controllers.md)。
+设备地址、缓冲区大小和蓝牙版本均可按 Controller 单独设置。设置方法见 [BSController 配置](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/controllers.md)。
 
-用 Wireshark 打开 `hciN.snoop` 和 `radioN.pcapng`，即可查看对应 Controller 的 HCI 交互和空口活动。共享文件 `babblesim/ellisys.bttrp` 汇总了各 BSController 的发送记录，可用 Ellisys 打开。抓包范围和文件位置见[日志、跟踪文件与抓包](artifacts.md)。
+用 Wireshark 打开 `hciN.snoop` 和 `radioN.pcapng`，即可查看对应 Controller 的 HCI 交互和空口活动。共享文件 `babblesim/ellisys.bttrp` 汇总了各 BSController 的发送记录，可用 Ellisys 打开。抓包范围和文件位置见[日志、跟踪文件与抓包](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/artifacts.md)。
 
 ### 离散时间调度
 
@@ -129,24 +129,24 @@ BSWorld 组装拓扑并为各 Host 接入对应的 Controller。Bumble 运行在
 | **仿真时间** | 在所有 PHY 参与者同步后推进，决定协议定时器、报文时序、RF 事件、asyncio 等待和测试超时。 |
 | **墙钟时间** | 测试在主机上的实际耗时，随 CPU 负载和 Linux 调度变化。 |
 
-拓扑启动后，`asyncio` 的等待和超时使用仿真时间。示例见[异步等待与仿真时间](writing-tests.md#异步等待与仿真时间)。
+拓扑启动后，`asyncio` 的等待和超时使用仿真时间。示例见[异步等待与仿真时间](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/writing-tests.md#异步等待与仿真时间)。
 
 稳定复现要求二进制和输入保持一致，并控制随机源。外部网络、依赖墙钟的服务和未适配的 Host I/O 仍可能引入非确定性。
 
 ## 文档
 
-- [编写测试和 RF 场景](writing-tests.md)
-- [分配和配置 BSController](controllers.md)
-- [查找日志、跟踪文件与抓包](artifacts.md)
-- [运行单元测试、代码检查和覆盖率统计](development.md)
-- [构建或运行 Docker 测试镜像](../../docker/README.zh-CN.md)
+- [编写测试和 RF 场景](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/writing-tests.md)
+- [分配和配置 BSController](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/controllers.md)
+- [查找日志、跟踪文件与抓包](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/artifacts.md)
+- [运行单元测试、代码检查和覆盖率统计](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/development.md)
+- [构建或运行 Docker 测试镜像](https://github.com/XiaoMi/bsworld/blob/main/docker/README.zh-CN.md)
 
 ## 社区协作
 
-- [贡献指南](CONTRIBUTING.md)
-- [社区行为准则](CODE_OF_CONDUCT.md)
-- [安全策略](SECURITY.md)
+- [贡献指南](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/CONTRIBUTING.md)
+- [社区行为准则](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/CODE_OF_CONDUCT.md)
+- [安全策略](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/SECURITY.md)
 
 ## 开源协议
 
-BSWorld 使用 [Apache License 2.0](../../LICENSE)。第三方组件的许可证见[第三方声明](THIRD_PARTY_NOTICES.md)。
+BSWorld 使用 [Apache License 2.0](https://github.com/XiaoMi/bsworld/blob/main/LICENSE)。第三方组件的许可证见[第三方声明](https://github.com/XiaoMi/bsworld/blob/main/docs/zh-CH/THIRD_PARTY_NOTICES.md)。
