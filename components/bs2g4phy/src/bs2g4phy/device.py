@@ -14,6 +14,7 @@ import stat
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
@@ -53,6 +54,7 @@ from .protocol import (
     TX_V2_REQUEST,
     WAIT,
     WAIT_END,
+    RxStatus,
 )
 
 
@@ -65,6 +67,15 @@ class Reception(NamedTuple):
     address_us: int
     last_us: int
     rssi_dbm: float
+
+    @property
+    def has_frame(self) -> bool:
+        # A failed CRC can include the frame when the PHY uses -crcerr_data.
+        return self.size > 0 and self.status in (RxStatus.OK, RxStatus.CRC_ERROR)
+
+    @property
+    def crc_ok(self) -> bool:
+        return self.status == RxStatus.OK
 
 
 def frequency_offset(frequency_mhz: float) -> int:
@@ -211,7 +222,15 @@ class PhyConnection:
         unregister = loop.remove_writer if write else loop.remove_reader
         register(fd, notify)
         try:
-            await ready
+            timeout = (
+                self._io_deadline - time.monotonic()
+                if self._busy
+                else BSIM_IO_TIMEOUT_SECONDS
+            )
+            async with asyncio.timeout(timeout):
+                await ready
+        except TimeoutError:
+            raise TimeoutError('timed out waiting for BabbleSim PHY') from None
         finally:
             unregister(fd)
 
@@ -238,8 +257,10 @@ class PhyConnection:
                 f'unexpected BabbleSim response: {header:#x}, expected {expected:#x}'
             )
 
-    async def wait(self, target_us: int) -> int:
-        async with self.request() as limit:
+    async def wait(
+        self, target_us: int, *, timeout: float = BSIM_IO_TIMEOUT_SECONDS
+    ) -> int:
+        async with self.request(timeout=timeout) as limit:
             if limit is not None:
                 target_us = min(target_us, limit)
             await self.send(HEADER.pack(WAIT) + TIME.pack(target_us))
@@ -285,7 +306,9 @@ class PhyConnection:
         self._request_started = False
 
     @asynccontextmanager
-    async def request(self, start_us: int = 0) -> AsyncIterator[int | None]:
+    async def request(
+        self, start_us: int = 0, *, timeout: float = BSIM_IO_TIMEOUT_SECONDS
+    ) -> AsyncIterator[int | None]:
         """Admit a PHY request and yield the scheduler's optional time limit."""
         if self._busy:
             raise RuntimeError('a BabbleSim device can have only one pending request')
@@ -299,7 +322,7 @@ class PhyConnection:
         # The loop may need to issue a synchronous WAIT while admission is pending.
         self._begin_request()
         try:
-            self._io_deadline = time.monotonic() + BSIM_IO_TIMEOUT_SECONDS
+            self._io_deadline = time.monotonic() + timeout
             yield limit
         except BaseException as error:
             # The PHY may still owe a response to a request that reached the FIFO.
@@ -495,11 +518,26 @@ class PhyConnection:
         self._resources.close()
 
 
+@dataclass(frozen=True)
+class PhyEndpoint:
+    """The address of a participant allocated by a PHY simulation."""
+
+    dev_id: int
+    state_dir: Path
+
+    def connection(self) -> PhyConnection:
+        """Create the participant's transport in its owning loop or thread."""
+        return PhyConnection(self.state_dir, self.dev_id)
+
+
 def simulation_root() -> Path:
     """Resolve BabbleSim's native /tmp/bs_<user> state root for this account."""
-    # BabbleSim names the directory after the account that owns the processes,
-    # so resolve the real uid instead of trusting LOGNAME/USER in the Host env.
-    return Path('/tmp') / f'bs_{pwd.getpwuid(os.getuid()).pw_name}'
+    uid = os.geteuid()
+    try:
+        username = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        username = os.environ.get('LOGNAME', os.environ.get('USER', str(uid)))
+    return Path('/tmp') / f'bs_{username}'
 
 
 def simulation_directory(sim_id: str, *, root: Path | None = None) -> Path:

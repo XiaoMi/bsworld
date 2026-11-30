@@ -82,7 +82,7 @@ sudo btattach -B "$(readlink -f /tmp/bscontroller-tty1)" -P h4
 
 ## 在 Python 中使用
 
-在运行中的 asyncio 事件循环里创建 `RadioController`。Controller 在独立线程中运行，由 `RadioSession` 管理线程的启动和退出，并接入已启动的 PHY。
+在运行中的 asyncio 事件循环里创建 `RadioController`。`RadioSession` 将各 Controller 启动在独立线程中并接入 PHY。
 
 [hci_reset.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/hci_reset.py) 启动本地 PHY，给 Controller 和 Host 时钟各分配一个设备编号。示例通过 HCI socket 发送 HCI Reset，并检查 Command Complete。下载该脚本或使用源码包 `samples/` 下的副本，然后在脚本所在目录运行。
 
@@ -109,17 +109,12 @@ HCI Reset Command Complete: 04 0e 04 01 03 0c 00
 
 包还导出 `Radio`、`Phy`、`Received` 和 `hci` 中的报文类。`ControllerConfig` 用法见[配置](#配置)。
 
-从 Python 管理仿真时，PHY 必须在会话期间保持运行。
+在 `SimulationEventLoop` 上运行时，将 `bs2g4phy.PhySimulation` 传给 `async with RadioSession(simulation, controllers):`。会话为各 Controller 和 Host 时钟分配 PHY 编号，启动工作线程，并在首次同步后绑定时钟。退出时先解绑时钟并停止工作线程，再关闭 PHY。
 
-- 进入 `RadioSession` 前，先用 `bs2g4phy.PhyProcess` 启动 PHY。传入 `attenuation_db=45` 可使用与 `bscontroller serve` 相同的信道设置。
-- 让 Host 按仿真时间运行时，选择 `SimulationEventLoop`，并为 Host 时钟设置一个与 Controller 设备编号不同的 `clock_dev_id`。
-- 退出 `RadioSession` 时，会先停止 Controller，再关闭会话的 Host 时钟连接。会话结束后再退出 `PhyProcess`。
+在混合拓扑中，从共用的 `PhySimulation` 为各 Controller 分配 `PhyEndpoint`，再调用 `await controller.start(endpoint)`。所有参与者注册后，由拓扑完成 PHY 同步。
 
-在包含外部固件的拓扑中，先注册各个射频设备，再通过
-`bs2g4phy.BabbleSimClock.for_device(phy.state_dir, clock_id)` 创建时钟。执行
-`await clock.connect()`，再用 `clock.advance_to_us(0)` 等待 PHY 首次放行，
-最后调用 `loop.bind_clock(clock)` 绑定事件循环。退出时先解绑时钟，再停止设备并关闭时钟。
-构造 PHY 命令的 `phy_command` 可从 `bs2g4phy` 导入。
+BSController 定义 LE 信道频率、帧长、空口时长和 CRC 处理。射频适配层将这些参数传给 `bs2g4phy`，由后者处理 FIFO、原生接收状态和 Coded PHY 的两段 modem 事务。
+
 仿真时钟以微秒计时，可以用 `bscontroller.radio.PHY_TIME_UNITS_PER_SECOND` 在微秒与秒之间换算。
 
 ## Bumble Host 示例
@@ -250,9 +245,9 @@ CIS 每个启用的方向支持 BN（突发数）为 1，FT（刷新超时）为
 
 ## 工作原理
 
-HCI 层与 Host 交换报文，Link Layer 执行 Controller 侧的协议流程，射频适配层负责与 BabbleSim PHY 收发空口报文。协议行为遵循 [Bluetooth Core 6.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/architecture,-change-history,-and-conventions/architecture.html#UUID-37039e1f-e0cd-37ce-2cf0-15dd6e6cff2e)。
+HCI 层与 Host 交换报文，Link Layer 执行 Controller 侧的协议流程，射频适配层通过 `bs2g4phy` 与 PHY 收发空口报文。协议行为遵循 [Bluetooth Core 6.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/architecture,-change-history,-and-conventions/architecture.html#UUID-37039e1f-e0cd-37ce-2cf0-15dd6e6cff2e)。
 
-<div align="center"><img src="docs/images/radio_controller_arch.svg" alt="多个 Controller 共享 BabbleSim PHY" width="80%"><br><em>图 1：共享同一 PHY 的多个 Controller</em></div>
+<div align="center"><img src="docs/images/radio_controller_arch.svg" alt="各 BSController 在线程内运行 HCI 层、Link Layer、射频适配层和基于 BSClock 的事件循环，通过 BS2G4PHY 接入共享的 BabbleSim PHY。" width="80%"><br><em>图 1：共享同一 PHY 的多个 Controller</em></div>
 
 Link Layer 分别管理广播、扫描、发起连接、同步、ACL 连接和等时组。每条 ACL 连接独立维护控制流程状态、加密状态和连接事件执行器。各角色由同一个调度器协调射频使用。
 
@@ -265,7 +260,7 @@ PHY 每次只放行一个设备，等它提交下一次请求后再放行其他�
 | `RadioController` | Controller 线程、事件循环和射频连接 |
 | `RadioSession` | Controller 线程的启动和停止，以及可选的 Host 时钟 |
 | `H4Server` | Unix socket、Host 连接、H4 分帧 |
-| `PhyProcess` | BabbleSim PHY 进程及其日志和仿真目录 |
+| `bs2g4phy` 的 `PhySimulation` | 设备编号、原生 PHY 和干扰进程、启动同步 |
 
 ## 开发
 
@@ -283,7 +278,7 @@ PHY 每次只放行一个设备，等它提交下一次请求后再放行其他�
 ```sh
 python -m pip install -r requirements-dev.txt
 python -m pytest tests/unit -n auto -q
-python -m pytest tests/qualification -n auto -v -rs     # 射频用例使用 BSIM_OUT_PATH
+python -m pytest tests/qualification -n auto -v -rs    # 射频用例使用 BSIM_OUT_PATH
 python -m build                                        # 在 dist/ 生成 sdist 和 wheel
 ```
 

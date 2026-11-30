@@ -112,9 +112,11 @@ Each suite runs its Host in a UML Guest and tests it against Bumble on the same 
 
 Each Host has its own BSController. Bumble uses its Controller's H4 socket directly. UML Guests use Virtio Bluetooth, which BSWorld bridges to the corresponding H4 socket.
 
-The Controllers, the pytest clock, and any configured interference sources share a BabbleSim PHY. Bumble runs in the pytest event loop. Each UML Guest runs in a separate process and receives simulation time from that loop through its own time-travel socket. A topology can run several Guests together.
+The Controllers, the pytest clock, and any configured interference sources share a BabbleSim PHY. `bs2g4phy` assigns PHY device IDs, starts the native processes, and synchronizes their startup. `bsclock` drives the pytest event loop from the time granted by the PHY.
 
-<div align="center"><img src="docs/images/babblesim_arch.svg" alt="Bluetooth Hosts connected through BSController workers to a shared BabbleSim PHY" width="80%"><br><em>Figure 1: BSWorld architecture</em><br><br></div>
+BSWorld assembles the topology and connects each Host to its Controller. Bumble runs in the pytest event loop. Each UML Guest runs in a separate process and receives simulation time from that loop through its own time-travel socket. A topology can run several Guests together.
+
+<div align="center"><img src="docs/images/babblesim_arch.svg" alt="Bumble runs in the pytest BSClock event loop, and each BSController worker has a separate BSClock-based loop. BS2G4PHY connects the Controllers and pytest clock to the shared BabbleSim PHY." width="80%"><br><em>Figure 1: BSWorld architecture</em><br><br></div>
 
 To set per-Controller options such as device address, buffer sizes, and Bluetooth version, see [BSController configuration](docs/controllers.md).
 

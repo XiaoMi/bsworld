@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from bs2g4phy import PhyProcess
+from bs2g4phy import ChannelAttenuation, PhySimulation
 
 from bscontroller import RadioController, RadioSession, SimulationEventLoop
 
@@ -17,7 +17,12 @@ async def reset(sim_id: str, socket_path: Path) -> None:
     controller = RadioController(
         'controller', 'F0:F1:F2:F3:F4:01', hci_socket=socket_path
     )
-    async with RadioSession(sim_id, [(0, controller)], clock_dev_id=1):
+    simulation = PhySimulation(
+        sim_id,
+        log_dir=socket_path.parent,
+        channel=ChannelAttenuation(default_attenuation_db=45),
+    )
+    async with RadioSession(simulation, [controller]):
         reader, writer = await asyncio.open_unix_connection(socket_path)
         try:
             writer.write(bytes.fromhex('01 03 0C 00'))  # H4 command, HCI Reset
@@ -36,6 +41,5 @@ if __name__ == '__main__':
     sim_id = f'hci_reset_{uuid4().hex}'
     with TemporaryDirectory(prefix='bsc-hci-') as directory:
         root = Path(directory)
-        with PhyProcess(sim_id, 2, log_dir=root, attenuation_db=45):
-            with asyncio.Runner(loop_factory=SimulationEventLoop) as runner:
-                runner.run(reset(sim_id, root / 'controller.sock'))
+        with asyncio.Runner(loop_factory=SimulationEventLoop) as runner:
+            runner.run(reset(sim_id, root / 'controller.sock'))

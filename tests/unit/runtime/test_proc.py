@@ -22,7 +22,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from bsworld.deps import BSWorldSetupError
+from bsworld.errors import BSWorldSetupError
 from bsworld.runtime import proc as proc_mod
 from bsworld.runtime.proc import Proc, ProcessManager
 

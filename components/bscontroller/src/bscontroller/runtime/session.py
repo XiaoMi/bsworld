@@ -6,15 +6,16 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 from traceback import format_exception
 from typing import TYPE_CHECKING
 
-from bs2g4phy import BabbleSimClock, simulation_directory
+from bs2g4phy import PhySimulation
 
 if TYPE_CHECKING:
     from bscontroller.runtime.worker import RadioControllerWorker
 
-__all__ = ['BabbleSimClock', 'BabbleSimSession']
+__all__ = ['BabbleSimSession']
 
 
 class BabbleSimSession:
@@ -22,36 +23,31 @@ class BabbleSimSession:
 
     def __init__(
         self,
-        sim_id: str,
-        controllers: list[tuple[int, RadioControllerWorker]],
+        simulation: PhySimulation,
+        controllers: list[RadioControllerWorker],
         *,
-        clock_dev_id: int | None = None,
+        with_clock: bool = True,
     ):
-        ids = [dev_id for dev_id, _ in controllers]
-        if not ids:
+        if not controllers:
             raise ValueError('a session requires at least one Controller')
-        all_ids = ids + ([clock_dev_id] if clock_dev_id is not None else [])
-        if len(set(all_ids)) != len(all_ids):
-            raise ValueError('Controller and clock device ids must be distinct')
-        self.sim_id = sim_id
-        self.controllers = list(controllers)
+        self.simulation = simulation
+        self.controllers = [(simulation.add_device(), worker) for worker in controllers]
         self.clock = (
-            BabbleSimClock.for_device(simulation_directory(sim_id), clock_dev_id)
-            if clock_dev_id is not None
-            else None
+            (simulation.clock or simulation.add_clock()) if with_clock else None
         )
         self.loop = None
+        self._resources = AsyncExitStack()
 
     async def __aenter__(self):
         loop = asyncio.get_running_loop()
         try:
+            await self._resources.enter_async_context(self.simulation)
             # Register all radio participants before requesting the Host's first
             # PHY grant; startup synchronization needs every configured device present.
-            for dev_id, worker in self.controllers:
-                await worker.start(self.sim_id, dev_id)
+            for endpoint, worker in self.controllers:
+                await worker.start(endpoint)
+            await self.simulation.synchronize()
             if self.clock is not None:
-                await self.clock.connect()
-                self.clock.advance_to_us(0)
                 loop.bind_clock(self.clock)
                 self.loop = loop
             return self
@@ -76,12 +72,12 @@ class BabbleSimSession:
                 *(worker.close() for _, worker in self.controllers),
                 return_exceptions=True,
             )
-            for (dev_id, _), result in zip(self.controllers, results, strict=True):
+            for (endpoint, _), result in zip(self.controllers, results, strict=True):
                 if not isinstance(result, BaseException) or result is exc:
                     continue
                 if not isinstance(result, Exception):
                     raise result
-                result.add_note(f'while closing Controller {dev_id}')
+                result.add_note(f'while closing Controller {endpoint.dev_id}')
                 failures.append(result)
         except asyncio.CancelledError as error:
             primary_error = error
@@ -90,11 +86,15 @@ class BabbleSimSession:
             failures.append(error)
         finally:
             # Keep the Host's PHY grant until every radio has stopped submitting work.
-            if self.clock is not None:
-                try:
-                    self.clock.close()
-                except Exception as error:
-                    failures.append(error)
+            try:
+                if primary_error is not exc:
+                    await self._resources.__aexit__(
+                        type(primary_error), primary_error, primary_error.__traceback__
+                    )
+                else:
+                    await self._resources.__aexit__(exc_type, exc, traceback)
+            except Exception as error:
+                failures.append(error)
             if primary_error is not None:
                 for failure in failures:
                     primary_error.add_note(

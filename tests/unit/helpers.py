@@ -35,7 +35,6 @@ def make_env(tmp_path: Path) -> Env:
         out_dir=tmp_path / "out",
         log_dir=tmp_path / "out" / "log",
         bsim_dir=bsim_dir,
-        bs_state_dir=tmp_path / "state",
     )
 
 

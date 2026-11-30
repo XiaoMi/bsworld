@@ -19,7 +19,13 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from bs2g4phy import PhyProcess, find_phy, missing_outputs, phy_command
+from bs2g4phy import (
+    ChannelAttenuation,
+    PhyProcess,
+    find_phy,
+    missing_outputs,
+    phy_command,
+)
 
 
 def test_find_phy_uses_babblesim_output_path(monkeypatch, tmp_path):
@@ -119,15 +125,18 @@ def test_find_phy_rejects_missing_or_nonexecutable_binary(monkeypatch, tmp_path,
         find_phy()
 
 
-def test_phy_command_selects_channel_arguments_without_overriding_defaults(tmp_path):
-    """A propagation matrix can select multiatt without a default attenuation."""
+def test_phy_command_selects_channel_model_and_attenuation(tmp_path):
+    """Explicit channel configuration selects multiatt and supplies its loss."""
     binary, matrix = tmp_path / 'phy', tmp_path / 'matrix'
     basic = [binary, '-s=sim', '-D=2', '-defmodem=BLE_simple']
     assert phy_command(binary, 'sim', 2) == [*basic, '-nodump']
-    assert phy_command(binary, 'sim', 2, matrix_file=matrix, dump=True) == [
+    assert phy_command(
+        binary, 'sim', 2, channel=ChannelAttenuation(matrix_file=matrix), dump=True
+    ) == [
         *basic,
         '-channel=multiatt',
         '-argschannel',
+        '-at=60.0',
         f'-file={matrix}',
         '-argsmain',
         '-dump',
@@ -154,8 +163,9 @@ def test_missing_outputs_checks_only_requested_paths(tmp_path, mode):
     [
         {},
         {
-            'attenuation_db': 37,
-            'extra_attenuation_db': 3,
+            'channel': ChannelAttenuation(
+                default_attenuation_db=37, extra_attenuation_db=3
+            ),
             'dump': True,
             'modem': 'other',
         },
@@ -167,11 +177,9 @@ def test_phy_process_passes_channel_and_modem_options(tmp_path, monkeypatch, opt
     binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     binary.chmod(0o755)
     monkeypatch.setattr(
-        'bs2g4phy.process.simulation_directory',
-        lambda sim_id, *, root=None: (tmp_path if root is None else root) / sim_id,
+        'bs2g4phy.device.simulation_root',
+        lambda: tmp_path,
     )
-    if options:
-        options = {**options, 'matrix_file': tmp_path / 'matrix.txt'}
 
     with PhyProcess('sim', 2, directory=tmp_path, log_dir=tmp_path, **options):
         pass
@@ -188,8 +196,8 @@ def test_phy_process_terminates_immediately_on_error(
     binary.parent.mkdir()
     binary.touch(mode=0o755)
     monkeypatch.setattr(
-        'bs2g4phy.process.simulation_directory',
-        lambda sim_id, *, root=None: (tmp_path if root is None else root) / sim_id,
+        'bs2g4phy.device.simulation_root',
+        lambda: tmp_path,
     )
     process = Mock()
     process.poll.return_value = None

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -44,7 +45,9 @@ def test_add_controller_allocates_bscontroller_with_its_configuration(tmp_path) 
     assert ctl.public_address == "C0:FF:EE:00:00:03"
     assert ctl.config is config
     assert ctl.max_step_us == 250
-    assert ctl.hci_sock == tmp_path / "state" / "sim0" / "hci0.sock"
+    assert ctl.hci_sock == topo.bsim.socket_dir / "hci0.sock"
+    assert ctl.socket_dir.parent == Path("/tmp")
+    assert ctl.socket_dir != tmp_path / "state" / "sim0"
 
 
 def test_add_wlan_interference_exposes_full_wlan_parameters(tmp_path) -> None:
@@ -79,42 +82,21 @@ async def test_start_requires_a_controller(tmp_path) -> None:
     await topo.stop()
 
 
-async def test_start_binds_clock_after_device_registration(
-    tmp_path, monkeypatch
-) -> None:
+async def test_start_binds_the_clock_returned_by_the_backend(tmp_path, monkeypatch):
     topo = BluetoothTopology(make_env(tmp_path), "sim0", tmp_path / "log")
     topo.add_controller()
-    events = []
-
-    class FakeClock:
-        now_us = 0
-
-        def advance_to_us(self, target_us: int) -> int:
-            assert target_us == 0
-            assert loop.clock is None
-            events.append("first grant")
-            return target_us
-
-    topo.bsim.clock = FakeClock()
-    monkeypatch.setattr(topo.bsim, "start", AsyncMock())
-    monkeypatch.setattr(
-        topo.bsim,
-        "wait_for_hci_sockets",
-        AsyncMock(side_effect=lambda: events.append("hci ready")),
-    )
-    monkeypatch.setattr(
-        topo.bsim,
-        "wait_for_devices_registered",
-        AsyncMock(side_effect=lambda: events.append("registered")),
-    )
-    monkeypatch.setattr(topo.bsim, "finish", lambda: None)
-
     loop = asyncio.get_running_loop()
     assert isinstance(loop, SimulationEventLoop)
+    clock = SimpleNamespace(now_us=0)
+
+    async def start_backend():
+        assert loop.clock is None
+        return clock
+
+    monkeypatch.setattr(topo.bsim, "start", start_backend)
     await topo.start()
     try:
-        assert events == ["hci ready", "registered", "first grant"]
-        assert loop.clock is topo.bsim.clock
+        assert loop.clock is clock
         with pytest.raises(RuntimeError, match="cannot modify a topology"):
             topo.add_controller()
         with pytest.raises(RuntimeError, match="cannot modify a topology"):
@@ -130,35 +112,35 @@ async def test_start_rolls_back_when_second_controller_fails(
     tmp_path, monkeypatch
 ) -> None:
     topo = BluetoothTopology(make_env(tmp_path), "sim", tmp_path / "log")
-    sim_dir = topo.env.sim_dir(topo.sim_id)
     topo.add_controller()
     topo.add_controller()
     startup_error = RuntimeError("second Controller failed")
     events = []
 
-    def spawn_phy(name, argv, **options):
-        assert name == "bs_2G4_phy_v1"
-        assert sim_dir.is_dir()
-        (sim_dir / "2G4.phy.lock").touch()
+    async def enter_phy(simulation):
+        simulation.log_dir.mkdir(parents=True)
         events.append("PHY started")
-        return SimpleNamespace(alive=lambda: True)
+        return simulation
+
+    async def exit_phy(simulation, *_):
+        assert topo.bsim.socket_dir.is_dir()
+        events.append("PHY stopped")
 
     class Worker:
         def __init__(self, name, address, **options):
             self.name = name
 
-        async def start(self, sim_id, dev_id):
+        async def start(self, endpoint):
             events.append(f"{self.name} started")
-            if dev_id == 1:
+            if endpoint.dev_id == 1:
                 raise startup_error
 
         async def close(self):
             events.append(f"{self.name} closed")
 
     monkeypatch.setattr("bscontroller.RadioController", Worker)
-    monkeypatch.setattr(topo.bsim, "check_deps_ready", lambda: None)
-    monkeypatch.setattr(topo.pm, "spawn", spawn_phy)
-    monkeypatch.setattr(topo.pm, "cleanup", lambda: events.append("PHY stopped"))
+    monkeypatch.setattr("bs2g4phy.PhySimulation.__aenter__", enter_phy)
+    monkeypatch.setattr("bs2g4phy.PhySimulation.__aexit__", exit_phy)
 
     loop = asyncio.get_running_loop()
     assert isinstance(loop, SimulationEventLoop)
@@ -176,9 +158,8 @@ async def test_start_rolls_back_when_second_controller_fails(
             "PHY stopped",
         ]
         assert loop.clock is None
-        assert topo.bsim.clock is None
-        assert not sim_dir.exists()
         assert (topo.test_log_dir / "babblesim" / "ellisys.bttrp").is_file()
+        assert not topo.bsim.socket_dir.exists()
     finally:
         await topo.stop()
 
@@ -207,8 +188,6 @@ async def test_concurrent_starts_share_one_startup(tmp_path, monkeypatch) -> Non
 
     start = AsyncMock(side_effect=start_backend)
     monkeypatch.setattr(topo.bsim, "start", start)
-    monkeypatch.setattr(topo.bsim, "wait_for_hci_sockets", AsyncMock())
-    monkeypatch.setattr(topo.bsim, "wait_for_devices_registered", AsyncMock())
     first = asyncio.create_task(topo.start())
     await entered.wait()
     second = asyncio.create_task(topo.start())
@@ -229,25 +208,23 @@ async def test_concurrent_starts_share_one_startup(tmp_path, monkeypatch) -> Non
         await topo.start()
 
 
-async def test_cancelled_start_cleans_up_registration_before_closing_clock(
-    tmp_path, monkeypatch
-) -> None:
+async def test_cancelled_start_cleans_up_the_backend(tmp_path, monkeypatch) -> None:
     topo = BluetoothTopology(make_env(tmp_path), "sim", tmp_path / "log")
     topo.add_controller()
     registering = asyncio.Event()
     events = []
-    monkeypatch.setattr(topo.bsim, "start", AsyncMock())
-    monkeypatch.setattr(topo.bsim, "wait_for_hci_sockets", AsyncMock())
-    monkeypatch.setattr(topo.bsim, "finish", lambda **kwargs: events.append("finish"))
+    monkeypatch.setattr(
+        topo.bsim, "finish", AsyncMock(side_effect=lambda: events.append("finish"))
+    )
 
-    async def connect(timeout):
+    async def start_backend():
         registering.set()
         try:
             await asyncio.Future()
         finally:
             events.append("connection cancelled")
 
-    topo.bsim.clock = SimpleNamespace(connect=connect)
+    monkeypatch.setattr(topo.bsim, "start", start_backend)
     start = asyncio.create_task(topo.start())
     await registering.wait()
 
@@ -272,7 +249,9 @@ async def test_stop_reports_guest_failure_after_releasing_the_topology(
 
     topo._uml_guests.append(SimpleNamespace(stop=failed_guest))
     topo._event_loop = SimpleNamespace(unbind_clock=lambda: events.append("unbind"))
-    monkeypatch.setattr(topo.bsim, "finish", lambda **kwargs: events.append("finish"))
+    monkeypatch.setattr(
+        topo.bsim, "finish", AsyncMock(side_effect=lambda: events.append("finish"))
+    )
 
     with pytest.raises(TimeoutError, match="guest stopped responding"):
         await topo.stop()
@@ -292,11 +271,40 @@ async def test_stop_releases_other_controllers_and_phy_after_worker_failure(
     fail_stop = AsyncMock(side_effect=RuntimeError("worker failed"))
     monkeypatch.setattr(first, "stop", fail_stop)
     monkeypatch.setattr(second, "stop", stop_second)
-    monkeypatch.setattr(topo.pm, "cleanup", lambda: stopped.append("PHY"))
+    monkeypatch.setattr(
+        topo.bsim, "finish", AsyncMock(side_effect=lambda: stopped.append("PHY"))
+    )
     with pytest.raises(RuntimeError, match="worker failed"):
         await topo.stop()
     stop_second.assert_awaited_once()
     assert stopped == ["PHY"]
+    assert not topo.bsim.socket_dir.exists()
+
+
+async def test_topology_shutdown_detaches_clock_with_a_pending_timer(
+    tmp_path, monkeypatch
+):
+    topo = BluetoothTopology(make_env(tmp_path), "sim", tmp_path / "log")
+    topo.add_controller()
+    loop = asyncio.get_running_loop()
+    clock = SimpleNamespace(now_us=50_000)
+    monkeypatch.setattr(topo.bsim, "start", AsyncMock(return_value=clock))
+
+    async def close_phy():
+        assert loop.clock is None
+        await asyncio.sleep(0.001)
+
+    finish = AsyncMock(side_effect=close_phy)
+    monkeypatch.setattr(topo.bsim, "finish", finish)
+    await topo.start()
+    timer = loop.call_later(60, pytest.fail, "simulation timer fired during shutdown")
+
+    try:
+        await topo.stop()
+        finish.assert_awaited_once()
+        assert loop.time() >= 0.05
+    finally:
+        timer.cancel()
 
 
 async def test_stop_finalizes_backend_even_if_process_cleanup_fails(
@@ -314,9 +322,11 @@ async def test_stop_finalizes_backend_even_if_process_cleanup_fails(
             events.append("restore")
 
     topo.pm = FakeProcessManager()
-    monkeypatch.setattr(topo.bsim, "finish", lambda: events.append("finish"))
+    monkeypatch.setattr(
+        topo.bsim, "finish", AsyncMock(side_effect=lambda: events.append("finish"))
+    )
 
     with pytest.raises(RuntimeError, match="cleanup failed"):
         await topo.stop()
 
-    assert events == ["cleanup", "restore", "finish"]
+    assert events == ["cleanup", "finish", "restore"]

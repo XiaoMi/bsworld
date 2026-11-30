@@ -40,7 +40,7 @@ For example, the test where Bumble scans for NuttX advertising produces this dir
     test_btsak/test_bumble_scans_nuttx_advertising/
         bsworld.log
         babblesim/
-            bs_2G4_phy_v1.log
+            phy.log
             ellisys.bttrp
         uml/nuttx/
             nuttx.log
@@ -56,7 +56,7 @@ For example, the test where Bumble scans for NuttX advertising produces this dir
 | File | Producer | Contents |
 |---|---|---|
 | `bsworld.log` | BSWorld | Topology startup, teardown and warnings. |
-| `babblesim/bs_2G4_phy_v1.log` | BabbleSim PHY | PHY process stdout and stderr. It can be empty during a normal run. |
+| `babblesim/phy.log` | BabbleSim PHY | PHY process stdout and stderr. It can be empty during a normal run. |
 | `uml/<label>/<label>.log` | UML Guest | Combined console stdout and stderr. A test can set a different log directory. |
 | `hciN.snoop` | BSController | H4 traffic between the Host and its Controller. |
 | `radioN.pcapng` | BSController | Packets transmitted by this Controller and packets returned by the PHY during reception. |

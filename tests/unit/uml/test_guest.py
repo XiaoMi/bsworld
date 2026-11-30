@@ -199,7 +199,6 @@ async def test_guest_reports_a_calendar_socket_failure_once(
     model_guest, monkeypatch
 ) -> None:
     guest, _, _ = model_guest
-    guest.controller.hci_sock.parent.mkdir(parents=True)
     monkeypatch.setattr(
         guest_module, "TimeTravelCalendar", timetravel.TimeTravelCalendar
     )
@@ -231,12 +230,13 @@ async def test_guest_reports_a_calendar_socket_failure_once(
                 await result
 
 
-async def test_failed_launch_releases_guest_resources(tmp_path, unit_env) -> None:
+async def test_failed_launch_releases_guest_resources(
+    tmp_path, unit_env, monkeypatch
+) -> None:
     topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
     controller = topo.add_controller()
     socket_dir = controller.hci_sock.parent
-    socket_dir.mkdir(parents=True)
-    topo.bsim.clock = SimpleNamespace(now_us=0)
+    monkeypatch.setattr(type(topo.bsim), "clock", SimpleNamespace(now_us=0))
     topo._event_loop = asyncio.get_running_loop()
     topo._started = True
 
@@ -252,11 +252,11 @@ async def test_failed_launch_releases_guest_resources(tmp_path, unit_env) -> Non
 
 
 async def test_second_guest_cannot_claim_an_active_controller(
-    tmp_path, unit_env
+    tmp_path, unit_env, monkeypatch
 ) -> None:
     topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
     controller = topo.add_controller()
-    topo.bsim.clock = SimpleNamespace(now_us=0)
+    monkeypatch.setattr(type(topo.bsim), "clock", SimpleNamespace(now_us=0))
     topo._event_loop = asyncio.get_running_loop()
     topo._started = True
     first, second = (

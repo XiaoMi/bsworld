@@ -9,8 +9,10 @@ import os
 import shutil
 import subprocess
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
+from .channel import ChannelAttenuation, write_attenuation_matrix
 from .device import device_lock_path, simulation_directory
 
 
@@ -56,31 +58,42 @@ def find_phy(directory: Path | str | None = None) -> Path:
     return binary
 
 
+def _channel_model(channel: ChannelAttenuation[int] | None) -> str:
+    return 'NtNcable' if channel is None else 'multiatt'
+
+
 def phy_command(
     binary: Path,
     sim_id: str,
     device_count: int,
     *,
-    attenuation_db: float | None = None,
-    extra_attenuation_db: float = 0,
-    matrix_file: Path | None = None,
+    channel: ChannelAttenuation[int] | None = None,
     dump: bool = False,
+    crc_error_data: bool = False,
     modem: str = 'BLE_simple',
 ) -> list[str | Path]:
     """Build the PHY command for an independently owned process."""
     if device_count < 1:
         raise ValueError('device_count must be positive')
     args = [binary, f'-s={sim_id}', f'-D={device_count}', f'-defmodem={modem}']
-    if attenuation_db is not None or extra_attenuation_db or matrix_file is not None:
-        args.extend(('-channel=multiatt', '-argschannel'))
-        if attenuation_db is not None:
-            args.append(f'-at={attenuation_db}')
-        if extra_attenuation_db:
-            args.append(f'-atextra={extra_attenuation_db}')
-        if matrix_file is not None:
-            args.append(f'-file={matrix_file.resolve()}')
+    if channel is not None:
+        if channel.static_paths or channel.timed_paths:
+            raise ValueError('write the attenuation paths to a matrix file first')
+        args.extend(
+            (
+                f'-channel={_channel_model(channel)}',
+                '-argschannel',
+                f'-at={channel.default_attenuation_db}',
+            )
+        )
+        if channel.extra_attenuation_db:
+            args.append(f'-atextra={channel.extra_attenuation_db}')
+        if channel.matrix_file is not None:
+            args.append(f'-file={Path(channel.matrix_file).resolve()}')
         args.append('-argsmain')
     args.extend(('-dump', '-dump_imm') if dump else ('-nodump',))
+    if crc_error_data:
+        args.append('-crcerr_data')
     return args
 
 
@@ -96,11 +109,10 @@ class PhyProcess:
         *,
         directory: Path | str | None = None,
         log_dir: Path,
-        attenuation_db: float | None = None,
-        extra_attenuation_db: float = 0,
-        matrix_file: Path | None = None,
         dump: bool = False,
+        crc_error_data: bool = False,
         modem: str = 'BLE_simple',
+        channel: ChannelAttenuation[int] | None = None,
     ):
         if device_count < 1:
             raise ValueError('device_count must be positive')
@@ -108,11 +120,10 @@ class PhyProcess:
         self.device_count = device_count
         self.binary = find_phy(directory)
         self.log_dir = Path(log_dir)
-        self.attenuation_db = attenuation_db
-        self.extra_attenuation_db = extra_attenuation_db
-        self.matrix_file = matrix_file
         self.dump = dump
+        self.crc_error_data = crc_error_data
         self.modem = modem
+        self.channel = channel
         self.state_dir = simulation_directory(sim_id)
         self.results_dir = simulation_results_directory(
             self.binary.parent.parent, sim_id
@@ -120,25 +131,43 @@ class PhyProcess:
         self.process: subprocess.Popen | None = None
         self._output = None
 
+    @property
+    def required_libraries(self) -> tuple[str, str]:
+        return (
+            f'lib/lib_2G4Modem_{self.modem}.so',
+            f'lib/lib_2G4Channel_{_channel_model(self.channel)}.so',
+        )
+
     def __enter__(self):
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.state_dir.mkdir(parents=True, exist_ok=False)
         try:
+            channel = self.channel
+            if channel is not None and (channel.static_paths or channel.timed_paths):
+                matrix_file = write_attenuation_matrix(
+                    self.log_dir,
+                    static_paths=channel.static_paths,
+                    timed_paths=channel.timed_paths,
+                )
+                channel = replace(
+                    channel, matrix_file=matrix_file, static_paths=[], timed_paths=[]
+                )
             self._output = (self.log_dir / 'phy.log').open('wb')
             self.process = subprocess.Popen(
                 phy_command(
                     self.binary,
                     self.sim_id,
                     self.device_count,
-                    attenuation_db=self.attenuation_db,
-                    extra_attenuation_db=self.extra_attenuation_db,
-                    matrix_file=self.matrix_file,
+                    channel=channel,
                     dump=self.dump,
+                    crc_error_data=self.crc_error_data,
                     modem=self.modem,
                 ),
                 cwd=self.binary.parent,
+                stdin=subprocess.DEVNULL,
                 stdout=self._output,
                 stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
         except BaseException:
             if self._output is not None:

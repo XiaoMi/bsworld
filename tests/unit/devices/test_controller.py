@@ -14,12 +14,17 @@
 """Controller identity and address contract tests."""
 
 import pytest
+from bs2g4phy import PhySimulation
 
 from bsworld.devices import BSController
 
 
 def _controller(tmp_path, address: str | None = None) -> BSController:
-    return BSController(0, "sim", tmp_path, public_address=address)
+    return BSController(
+        PhySimulation("sim", log_dir=tmp_path),
+        socket_dir=tmp_path,
+        public_address=address,
+    )
 
 
 def test_controller_normalizes_public_address(tmp_path) -> None:

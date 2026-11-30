@@ -82,7 +82,7 @@ In `bluetoothctl`, use `select F0:F1:F2:F3:F4:01` to select the advertising adap
 
 ## Using BSController from Python
 
-Create a `RadioController` inside a running asyncio event loop. It runs the Controller in a dedicated thread. `RadioSession` starts and stops that thread and attaches the Controller to a running PHY.
+Create a `RadioController` inside a running asyncio event loop. `RadioSession` starts each Controller in its own thread and connects it to the PHY.
 
 [hci_reset.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/hci_reset.py) starts a local PHY with one slot for the Controller and one for the Host clock. It opens the HCI socket, sends HCI Reset and checks Command Complete. Download the script or use the copy under `samples/` in the source distribution, then run it from that directory.
 
@@ -109,17 +109,12 @@ For a test that changes an outgoing PDU, pass a callable as `tx_filter` to that 
 
 The package also exposes `Radio`, `Phy`, `Received` and the HCI packet classes in `hci`. Controller settings are described under [Configuration](#configuration).
 
-When managing the simulation from Python, keep the PHY running for the lifetime of the session.
+From a `SimulationEventLoop`, use `async with RadioSession(simulation, controllers):` with a `bs2g4phy.PhySimulation`. The session reserves PHY slots for the Controllers and Host clock, starts the workers, and binds the loop after startup synchronization. When it exits, it unbinds the clock and stops the workers before closing the PHY.
 
-- Start the PHY with `bs2g4phy.PhyProcess` before entering `RadioSession`. Pass `attenuation_db=45` to use the same channel settings as `bscontroller serve`.
-- To run the Host on simulation time, use a `SimulationEventLoop` and give its clock a `clock_dev_id` distinct from the Controller device IDs.
-- Exiting `RadioSession` stops the Controllers before closing its Host clock connection. Exit `PhyProcess` after the session ends.
+In a mixed topology, allocate a `PhyEndpoint` from the shared `PhySimulation` for each Controller. Pass it to `await controller.start(endpoint)`, and synchronize the PHY after all participants have registered.
 
-For a topology that also starts external firmware, register the radio devices first.
-Create the clock with `bs2g4phy.BabbleSimClock.for_device(phy.state_dir, clock_id)`,
-await `clock.connect()`, then call `clock.advance_to_us(0)` to receive the first
-PHY grant and `loop.bind_clock(clock)` to bind the loop.
-Unbind the clock from the loop before stopping the devices and closing the clock.
+BSController defines LE channel frequencies, frame bounds, airtime, and CRC processing. The BabbleSim adapter passes these parameters to `bs2g4phy`, which owns FIFO I/O, native receive statuses, and the two modem transactions used for Coded PHY.
+
 `bscontroller.radio.PHY_TIME_UNITS_PER_SECOND` converts the clock’s microsecond timestamps to and from seconds.
 `phy_command` is available from `bs2g4phy`.
 
@@ -251,9 +246,9 @@ Each active CIS direction supports a burst number (BN) of 1 and a flush timeout 
 
 ## How it works
 
-The HCI layer exchanges packets with the Host. The Link Layer implements the controller procedures, and the radio adapter passes packets to and from the BabbleSim PHY. Protocol behavior follows [Bluetooth Core 6.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/architecture,-change-history,-and-conventions/architecture.html#UUID-37039e1f-e0cd-37ce-2cf0-15dd6e6cff2e).
+The HCI layer exchanges packets with the Host. The Link Layer implements the Controller procedures, and the radio adapter exchanges frames with the PHY through `bs2g4phy`. Protocol behavior follows [Bluetooth Core 6.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/architecture,-change-history,-and-conventions/architecture.html#UUID-37039e1f-e0cd-37ce-2cf0-15dd6e6cff2e).
 
-<div align="center"><img src="docs/images/radio_controller_arch.svg" alt="Multiple Controllers sharing a BabbleSim PHY" width="80%"><br><em>Figure 1: Controllers on a shared PHY</em></div>
+<div align="center"><img src="docs/images/radio_controller_arch.svg" alt="Each BSController has an HCI layer, Link Layer and radio adapter on its own BSClock-based event loop. BS2G4PHY connects the workers to a shared BabbleSim PHY." width="80%"><br><em>Figure 1: Controllers on a shared PHY</em></div>
 
 The Link Layer has separate managers for advertising, scanning, initiating connections, synchronization, ACL connections, and isochronous groups. Each ACL connection keeps its own control-procedure state, encryption state and event executor. A single scheduler coordinates radio use across the roles.
 
@@ -266,7 +261,7 @@ The PHY grants one device at a time and waits for its next request. For events a
 | `RadioController` | Worker thread, Controller event loop, radio connection |
 | `RadioSession` | Starting and stopping workers, optional Host clock |
 | `H4Server` | Unix socket, the Host connection, H4 framing |
-| `PhyProcess` | BabbleSim PHY process, its logs and simulation directory |
+| `PhySimulation` in `bs2g4phy` | Device IDs, native PHY and interference processes, startup synchronization |
 
 ## Development
 
@@ -284,7 +279,7 @@ Run these commands from `components/bscontroller` in the repository checkout.
 ```sh
 python -m pip install -r requirements-dev.txt
 python -m pytest tests/unit -n auto -q
-python -m pytest tests/qualification -n auto -v -rs     # Radio cases use BSIM_OUT_PATH
+python -m pytest tests/qualification -n auto -v -rs    # Radio cases use BSIM_OUT_PATH
 python -m build                                        # sdist and wheel in dist/
 ```
 

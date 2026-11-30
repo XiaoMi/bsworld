@@ -27,7 +27,6 @@ def test_detect_uses_explicit_babblesim_path(monkeypatch, tmp_path) -> None:
     env = Env.detect(out_dir="/tmp/out", now_tag="run-fixed", run_uid="uid")
 
     assert env.bsim_dir == bsim_dir
-    assert env.bsim_bin_dir == bsim_dir / "bin"
 
 
 def test_detect_selects_image_runtime(monkeypatch, tmp_path) -> None:
@@ -37,7 +36,6 @@ def test_detect_selects_image_runtime(monkeypatch, tmp_path) -> None:
     env = Env.detect()
 
     assert env.bsim_dir == output
-    assert env.bsim_bin_dir == output / "bin"
 
 
 def test_detect_does_not_guess_missing_artifacts(monkeypatch) -> None:
@@ -45,7 +43,6 @@ def test_detect_does_not_guess_missing_artifacts(monkeypatch) -> None:
     env = Env.detect()
 
     assert env.bsim_dir is None
-    assert env.bsim_bin_dir is None
 
 
 def test_env_path_expands_home_and_resolves_relative_paths(

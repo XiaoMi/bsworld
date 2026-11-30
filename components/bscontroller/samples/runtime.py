@@ -12,7 +12,7 @@ from contextlib import AsyncExitStack, ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from bs2g4phy import PhyProcess
+from bs2g4phy import ChannelAttenuation, PhySimulation
 from bumble.device import Device
 from bumble.hci import Address
 from bumble.transport import open_transport
@@ -60,28 +60,37 @@ async def _run(scenario, names, args, sim_id, log_dir, socket_dir, capture):
         )
         for index, name in enumerate(names, 1)
     ]
+    simulation = PhySimulation(
+        sim_id,
+        directory=args.bsim_dir,
+        log_dir=log_dir,
+        channel=ChannelAttenuation(default_attenuation_db=45),
+    )
+    session = RadioSession(simulation, controllers)
     if capture:
         devices_info = [
             {
-                'dev_id': index,
+                'dev_id': endpoint.dev_id,
                 'name': name,
                 'address': controller.public_address,
                 'hci': f'{name}.snoop',
                 'radio': f'{name}.pcapng',
             }
-            for index, (name, controller) in enumerate(zip(names, controllers))
+            for name, (endpoint, controller) in zip(names, session.controllers)
         ]
         (log_dir / 'devices.json').write_text(
             json.dumps(
-                {'sim_id': sim_id, 'clock_dev_id': len(names), 'devices': devices_info},
+                {
+                    'sim_id': sim_id,
+                    'clock_dev_id': simulation.clock_dev_id,
+                    'devices': devices_info,
+                },
                 indent=2,
             )
             + '\n'
         )
     async with AsyncExitStack() as stack:
-        await stack.enter_async_context(
-            RadioSession(sim_id, list(enumerate(controllers)), clock_dev_id=len(names))
-        )
+        await stack.enter_async_context(session)
         async with asyncio.timeout(args.timeout):
             devices = {}
             for name, controller in zip(names, controllers):
@@ -114,14 +123,6 @@ def run(scenario, names, args):
         )
         log_dir = args.log_dir / sim_id if args.log_dir else temporary
         log_dir.mkdir(parents=True, exist_ok=True)
-        phy = PhyProcess(
-            sim_id,
-            len(names) + 1,
-            directory=args.bsim_dir,
-            log_dir=log_dir,
-            attenuation_db=45,
-        )
-        resources.enter_context(phy)
         capture = (
             resources.enter_context(EllisysCapture(log_dir / 'ellisys.bttrp'))
             if args.log_dir

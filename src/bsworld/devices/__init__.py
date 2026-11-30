@@ -17,9 +17,7 @@
 from __future__ import annotations
 
 from .bscontroller import BSController
-from .layout import DeviceLayout
 
 __all__ = [
     "BSController",
-    "DeviceLayout",
 ]
