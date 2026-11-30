@@ -112,9 +112,11 @@ pytest tests/integration/babblesim -n auto
 
 每个 Host 使用独立的 BSController。Bumble 直接连接 Controller 的 H4 socket。UML Guest 通过 Virtio Bluetooth 接入，由 BSWorld 将 HCI 包转发到对应的 H4 socket。
 
-Controller、pytest 时钟和配置的干扰源共用一个 BabbleSim PHY。Bumble 运行在 pytest 事件循环中。各 UML Guest 独立运行，通过各自的 time-travel socket 从该循环获取仿真时间。同一拓扑可以同时运行多个 Guest。
+Controller、pytest 时钟和配置的干扰源共用一个 BabbleSim PHY。`bs2g4phy` 分配 PHY 设备编号、启动原生进程并完成首次同步。`bsclock` 根据 PHY 放行的时间驱动 pytest 事件循环。
 
-<div align="center"><img src="../images/babblesim_arch.svg" alt="蓝牙 Host 通过各自的 BSController worker 连接到共享的 BabbleSim PHY" width="80%"><br><em>图 1：BSWorld 架构</em><br><br></div>
+BSWorld 组装拓扑并为各 Host 接入对应的 Controller。Bumble 运行在 pytest 事件循环中。各 UML Guest 独立运行，通过各自的 time-travel socket 从该循环获取仿真时间。同一拓扑可以同时运行多个 Guest。
+
+<div align="center"><img src="../images/babblesim_arch.svg" alt="Bumble 在 pytest 的 BSClock 事件循环中运行，各 BSController worker 使用独立的 BSClock 事件循环。Controller 和 pytest 时钟通过 BS2G4PHY 接入共享的 BabbleSim PHY。" width="80%"><br><em>图 1：BSWorld 架构</em><br><br></div>
 
 设备地址、缓冲区大小和蓝牙版本均可按 Controller 单独设置。设置方法见 [BSController 配置](controllers.md)。
 

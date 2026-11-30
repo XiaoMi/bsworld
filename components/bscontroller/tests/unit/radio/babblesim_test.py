@@ -9,7 +9,7 @@ import select
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from bs2g4phy import PhyConnection
+from bs2g4phy import PhyConnection, PhyEndpoint
 from bs2g4phy.protocol import (
     BSIM_FREQUENCY_BASE_MHZ,
     BSIM_FREQUENCY_SCALE,
@@ -46,7 +46,7 @@ from bs2g4phy.protocol import (
 )
 
 from bscontroller.linklayer import PDU_ADV_ACCESS_ADDRESS, PDU_HEADER_SIZE
-from bscontroller.radio.babblesim import BSIM_CODED_CI_S8, BabbleSimRadio
+from bscontroller.radio.babblesim import BabbleSimRadio
 from bscontroller.radio.base import (
     PHY_1M_ADDRESS_TIME_US,
     PHY_1M_BITRATE_BPS,
@@ -451,7 +451,7 @@ async def test_coded_tx_filter_is_local_and_precedes_crc_and_capture(endpoints):
         packet = expected + crc24(expected)
 
         async def acknowledge():
-            for payload in (BSIM_CODED_CI_S8, packet):
+            for payload in (b'\x00', packet):
                 assert await peer.receive(HEADER.size) == HEADER.pack(TX_V2_REQUEST)
                 fields = TX_V2.unpack(await peer.receive(TX_V2.size))
                 assert await peer.receive(fields[-1]) == payload
@@ -767,7 +767,7 @@ async def test_coded_rx_keeps_reservation_deadline_through_fec2(endpoints):
 
     async def respond():
         for data, start, sync, end, status in (
-            (BSIM_CODED_CI_S8, 1, 376, 400, RX_STATUS_OK),
+            (b'\x00', 1, 376, 400, RX_STATUS_OK),
             (pdu + crc24(pdu), 401, 401, deadline, RX_STATUS_CRC_ERROR),
         ):
             assert await peer.receive(HEADER.size) == HEADER.pack(RX_V2_REQUEST)
@@ -831,7 +831,7 @@ def test_negative_radio_switch_time_is_rejected():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('switch_time_us', [0, RADIO_SWITCH_TIME_US])
 async def test_connect_resets_radio_state_but_preserves_switch_time(
-    monkeypatch, switch_time_us
+    monkeypatch, switch_time_us, tmp_path
 ):
     """Connecting resets radio switch state but keeps the configured switch time.
 
@@ -854,7 +854,7 @@ async def test_connect_resets_radio_state_but_preserves_switch_time(
     monkeypatch.setattr(PhyConnection, 'connect', connect)
     radio = BabbleSimRadio(switch_time_us=switch_time_us)
     radio.switch.complete(37, Phy.LE_1M, transmit=True, end_us=100)
-    await radio.connect('test_radio_switch_config', 0)
+    await radio.connect(PhyEndpoint(0, tmp_path))
     try:
         assert radio.switch.switch_time_us == switch_time_us
         assert radio.switch.state is None and radio.switch.end_us == 0

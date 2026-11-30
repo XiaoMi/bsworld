@@ -49,7 +49,9 @@ PHY log: babblesim-clock-logs/phy.log
 
 ## Python API
 
-Pass `SimulationEventLoop` as the loop factory to `asyncio.Runner`. Bind any clock that exposes `now_us` and `advance_to_us(target_us)`. The clock uses integer microseconds, while `asyncio.sleep()`, `loop.time()`, and other `asyncio` APIs use seconds. Bind the clock before scheduling application timers. Finish or cancel pending simulation timers before calling `loop.unbind_clock()`. Unbinding raises `RuntimeError` while any simulation timer is still active.
+Pass `SimulationEventLoop` as the loop factory to `asyncio.Runner`. Bind any clock that exposes `now_us` and `advance_to_us(target_us)`. The clock uses integer microseconds. While it is bound, pass delays and deadlines to asyncio in seconds, aligned to whole microseconds. This applies to `asyncio.sleep()`, `loop.call_later()`, and `loop.call_at()`. The loop allows floating-point roundoff and raises `ValueError` for deadlines between simulation ticks.
+
+Bind the clock before scheduling application timers. After `loop.unbind_clock()`, time advances at wall-clock speed from the last simulation time. Pending timers keep their deadlines.
 
 For an existing BabbleSim simulation, reserve a device ID for `bs2g4phy.BabbleSimClock`. Connect the other participants and the clock, obtain the first grant with `clock.advance_to_us(0)`, then call `loop.bind_clock(clock)`. During the run, the loop advances only after the PHY acknowledges the requested time. Unbind the loop and close the clock as part of the simulation teardown.
 

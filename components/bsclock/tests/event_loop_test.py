@@ -7,6 +7,7 @@ import asyncio
 import selectors
 import socket
 import time
+from math import inf, nextafter
 from threading import Event, Thread
 from unittest.mock import Mock
 
@@ -47,7 +48,7 @@ def test_event_loop_sleep_timeout_and_socket_use_standard_asyncio():
         - Sleep advances in <=1000-us steps to 0.025 s; a second bind raises
           'already bound'; ``wait_for`` raises TimeoutError; the socket read
           returns the data with the clock unchanged; after unbind ``time()``
-          approximates ``time.monotonic()``.
+          continues from the last simulation instant.
     """
     clock = Clock()
     with asyncio.Runner(loop_factory=SimulationEventLoop) as runner:
@@ -81,7 +82,7 @@ def test_event_loop_sleep_timeout_and_socket_use_standard_asyncio():
 
         runner.run(exercise())
         loop.unbind_clock()
-        assert loop.time() == pytest.approx(time.monotonic(), abs=0.001)
+        assert loop.time() >= clock.now_us / 1_000_000
 
 
 def test_idle_hook_runs_work_before_the_next_timer():
@@ -112,13 +113,14 @@ def test_idle_hook_runs_work_before_the_next_timer():
 
 
 @pytest.mark.parametrize(
-    'timeout,target', [(None, 1000), (0.002, 1000), (0.0000011, 1), (0.0000017, 2)]
+    'timeout,target',
+    [(None, 1000), (0.002, 1000), (nextafter(1e-6, inf), 1), (0.000002, 2)],
 )
 def test_idle_selector_advances_bounded_simulation_time(timeout, target):
     """An idle selector advances simulation time by the bounded step.
 
     Purpose: Verify ``_SimulationSelector`` with no ready I/O advances the bound clock
-    by at most its max step, honoring a shorter requested timeout rounded up to
+    by at most its max step, honoring a shorter requested timeout rounded to
     whole microseconds, so idle waits move simulation time deterministically.
 
     Steps:
@@ -128,7 +130,7 @@ def test_idle_selector_advances_bounded_simulation_time(timeout, target):
 
     Expected:
         - ``select`` returns no events and the clock advanced once to the
-          expected target (full step for None/large, rounded-up microseconds
+          expected target (full step for None/large, rounded microseconds
           otherwise).
     """
     delegate = Mock(spec=selectors.BaseSelector)
@@ -140,7 +142,7 @@ def test_idle_selector_advances_bounded_simulation_time(timeout, target):
 
 
 def test_ready_io_and_nonblocking_polls_never_advance_time():
-    """Ready I/O and zero-timeout polls leave simulation time unchanged.
+    """Ready I/O and non-blocking polls leave simulation time unchanged.
 
     Purpose: Verify ``_SimulationSelector`` does not advance the clock when the
     delegate already has ready I/O, nor on a non-blocking (timeout 0) poll, so
@@ -148,7 +150,7 @@ def test_ready_io_and_nonblocking_polls_never_advance_time():
 
     Steps:
         1. With ready I/O reported, call ``select(1)``.
-        2. With no ready I/O, call ``select(0)``.
+        2. With no ready I/O, poll with a non-positive timeout.
 
     Expected:
         - The first call returns the ready events; the second returns none.
@@ -161,6 +163,7 @@ def test_ready_io_and_nonblocking_polls_never_advance_time():
     assert selector.select(1) == delegate.select.return_value
     delegate.select.return_value = []
     assert selector.select(0) == []
+    assert selector.select(-1) == []
     assert clock.targets == []
 
 
@@ -301,6 +304,32 @@ def test_timer_fires_at_deadline_with_large_simulation_time(simulation_loop):
         timer.cancel()
 
 
+@pytest.mark.parametrize('delay', [0.5e-6, 1.5e-6])
+def test_simulation_timers_reject_fractional_microseconds(simulation_loop, delay):
+    """Reject fractional deadlines through the standard asyncio timer APIs."""
+    loop, clock = simulation_loop
+
+    with pytest.raises(ValueError, match='whole-microsecond deadlines'):
+        loop.call_at(loop.time() + delay, pytest.fail)
+    with pytest.raises(ValueError, match='whole-microsecond deadlines'):
+        loop.call_later(delay, pytest.fail)
+    with pytest.raises(ValueError, match='whole-microsecond deadlines'):
+        loop.run_until_complete(asyncio.sleep(delay))
+
+    assert clock.targets == []
+
+
+def test_timer_due_now_with_float_roundoff_keeps_current_time(simulation_loop):
+    """Run a due timer at its current tick even if its deadline rounded up."""
+    loop, clock = simulation_loop
+    clock.now_us = 9000
+    done = loop.create_future()
+    loop.call_at(nextafter(loop.time(), inf), lambda: done.set_result(clock.now_us))
+
+    assert loop.run_until_complete(done) == 9000
+    assert clock.targets == []
+
+
 def test_ready_work_does_not_run_the_next_microsecond_timer_early(simulation_loop):
     """Ready callbacks run at the current time, not the next timer's time.
 
@@ -361,23 +390,30 @@ def test_timeout_and_cancellation_use_integer_microseconds(simulation_loop):
     cancelled_callback.assert_not_called()
 
 
-def test_unbind_rejects_active_simulation_timers():
-    """A timer keeps its simulation deadline when unbinding is refused."""
+def test_unbind_preserves_timer_and_timeout_deadlines():
+    """Existing simulation timers keep their remaining delays on wall time."""
     with asyncio.Runner(loop_factory=SimulationEventLoop) as runner:
         loop = runner.get_loop()
         clock = Clock()
         loop.bind_clock(clock)
-        timer = loop.call_later(3600, pytest.fail, 'simulation timer fired early')
-        with pytest.raises(RuntimeError, match='cannot unbind.*active timers'):
-            loop.unbind_clock()
-        assert loop.clock is clock
-        assert loop.time() == 0
-        assert timer.when() == 3600
-        assert not timer.cancelled()
+        delayed = loop.call_later(3600, pytest.fail, 'simulation timer fired early')
 
-        timer.cancel()
-        loop.unbind_clock()
-        assert loop.clock is None
+        async def exercise():
+            timeout = asyncio.timeout(0.02)
+            async with timeout:
+                loop.unbind_clock()
+                clock.advance_to_us = Mock(side_effect=RuntimeError('clock is closed'))
+                assert loop.clock is None
+                assert delayed.when() == 3600
+                assert timeout.when() == 0.02
+                await asyncio.Future()
+
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            runner.run(exercise())
+        assert time.monotonic() - start >= 0.015
+        assert not delayed.cancelled()
+        clock.advance_to_us.assert_not_called()
 
 
 def test_invalid_step_and_clock_must_advance():

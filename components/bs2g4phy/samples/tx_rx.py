@@ -7,7 +7,7 @@ import asyncio
 from pathlib import Path
 from uuid import uuid4
 
-from bs2g4phy import NEVER, Modulation, PhyConnection, PhyProcess, RxStatus
+from bs2g4phy import NEVER, Modulation, PhyConnection, PhySimulation, RxStatus
 
 ADDRESS = 0x8E89BED6
 FREQUENCY_MHZ = 2402
@@ -55,24 +55,26 @@ async def receive(device: PhyConnection) -> bytes:
         device.close()
 
 
-async def exchange(state_dir: Path) -> None:
-    tx = PhyConnection(state_dir, 0)
-    rx = PhyConnection(state_dir, 1)
-    try:
-        await tx.connect()
-        await rx.connect()
-        async with asyncio.TaskGroup() as tasks:
-            transmit_task = tasks.create_task(transmit(tx))
-            receive_task = tasks.create_task(receive(rx))
-        print(f'TX ended at {transmit_task.result() + 1} us')
-        print(f'RX frame: {receive_task.result().hex()}')
-    finally:
-        tx.close()
-        rx.close()
+async def exchange(log_dir: Path) -> None:
+    simulation = PhySimulation(f'tx_rx_{uuid4().hex}', log_dir=log_dir)
+    tx = simulation.add_device().connection()
+    rx = simulation.add_device().connection()
+    async with simulation:
+        try:
+            await tx.connect()
+            await rx.connect()
+            await simulation.synchronize()
+            async with asyncio.TaskGroup() as tasks:
+                transmit_task = tasks.create_task(transmit(tx))
+                receive_task = tasks.create_task(receive(rx))
+            print(f'TX ended at {transmit_task.result() + 1} us')
+            print(f'RX frame: {receive_task.result().hex()}')
+        finally:
+            tx.close()
+            rx.close()
 
 
 if __name__ == '__main__':
     log_dir = Path('tx-rx-logs')
-    with PhyProcess(f'tx_rx_{uuid4().hex}', 2, log_dir=log_dir) as phy:
-        asyncio.run(exchange(phy.state_dir))
+    asyncio.run(exchange(log_dir))
     print(f'PHY log: {log_dir / "phy.log"}')

@@ -26,8 +26,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from bs2g4phy import simulation_directory, simulation_root
-
 
 def env_path(name: str) -> Path | None:
     """Resolve a configured artifact without assuming a build location."""
@@ -71,12 +69,6 @@ class Env:
 
     bsim_dir: Path | None
 
-    bs_state_dir: Path
-
-    @property
-    def bsim_bin_dir(self) -> Path | None:
-        return self.bsim_dir / "bin" if self.bsim_dir else None
-
     @classmethod
     def detect(
         cls,
@@ -107,9 +99,4 @@ class Env:
             out_dir=run_dir,
             log_dir=log_dir,
             bsim_dir=bsim_dir,
-            # Use the same native state directory as the PHY participants.
-            bs_state_dir=simulation_root(),
         )
-
-    def sim_dir(self, sim_id: str) -> Path:
-        return simulation_directory(sim_id, root=self.bs_state_dir)

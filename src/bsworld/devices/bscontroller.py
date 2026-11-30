@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import asyncio
 import socket
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from string import hexdigits
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from bs2g4phy import PhyEndpoint, PhySimulation
     from bscontroller import ControllerConfig, EllisysCapture, RadioController
 
 
@@ -46,20 +47,23 @@ class BSController:
     Controller-defined values (buffers, list sizes, limits).
     """
 
-    controller_dev_id: int
-    sim_id: str
+    simulation: InitVar[PhySimulation]
     socket_dir: Path
+    capture_dir: InitVar[Path | None] = None
     public_address: str | None = None
     hci_snoop_file: Path | None = None
     max_step_us: int | None = None
     config: ControllerConfig | None = None
     rf_pcap_file: Path | None = None
+    _endpoint: PhyEndpoint = field(init=False)
     _worker: RadioController | None = field(default=None, init=False, repr=False)
     _closing_hci: dict[socket.socket, asyncio.AbstractEventLoop] = field(
         default_factory=dict, init=False, repr=False
     )
 
-    def __post_init__(self) -> None:
+    def __post_init__(
+        self, simulation: PhySimulation, capture_dir: Path | None
+    ) -> None:
         if self.public_address is not None:
             self.public_address = _normalize_controller_address(self.public_address)
         if self.max_step_us is not None and self.max_step_us <= 0:
@@ -69,9 +73,18 @@ class BSController:
 
             if not isinstance(self.config, ControllerConfig):
                 raise TypeError("config must be a bscontroller.ControllerConfig")
+        self._endpoint = simulation.add_device()
+        if capture_dir is not None:
+            dev_id = self.controller_dev_id
+            self.hci_snoop_file = (capture_dir / f"hci{dev_id}.snoop").resolve()
+            self.rf_pcap_file = (capture_dir / f"radio{dev_id}.pcapng").resolve()
 
     def __repr__(self) -> str:
         return f"<BSController dev{self.controller_dev_id}>"
+
+    @property
+    def controller_dev_id(self) -> int:
+        return self._endpoint.dev_id
 
     @property
     def hci_sock(self) -> Path:
@@ -108,7 +121,7 @@ class BSController:
             **options,
         )
         try:
-            await self._worker.start(self.sim_id, self.controller_dev_id)
+            await self._worker.start(self._endpoint)
         except BaseException:
             try:
                 await self._worker.close()

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
 
-from ..deps import BSWorldSetupError
+from ..errors import BSWorldSetupError
 from ..log import log, warn
 
 SignalHandler = signal.Handlers | Callable[[int, FrameType | None], None]

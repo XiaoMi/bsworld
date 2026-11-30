@@ -51,9 +51,10 @@ PHY log: tx-rx-logs/phy.log
 
 | Entry point | Use |
 | --- | --- |
-| `PhyProcess` | Start a native PHY for a local simulation and manage its lifetime. |
+| `PhySimulation` | Allocate device IDs, manage native processes, and synchronize startup. |
+| `PhyProcess` | Start a native PHY with an explicitly configured device count. |
 | `find_phy()`, `phy_command()` | Locate the executable and prepare its arguments when your application owns the subprocess. |
-| `PhyConnection` | Join a simulation with a device ID. For an existing run, use `simulation_directory(sim_id)` to find its state directory. |
+| `PhyEndpoint`, `PhyConnection` | Allocate a participant with `add_device()` and open its transport with `endpoint.connection()`. |
 | `BabbleSimClock` | Join as a time-only participant. `advance_to_us()` updates the clock after the PHY grants the requested time. |
 | `wait()`, `wait_sync()` | Request a PHY grant at an absolute simulation time. Choose the async or blocking call to suit the participant's loop. |
 | `request(start_us)` | Acquire a turn for TX or RX and release it when the async block exits. |
@@ -61,11 +62,17 @@ PHY log: tx-rx-logs/phy.log
 
 Use `async with connection.request(start_us) as limit:` for a radio transaction. The block yields the scheduler's next deadline or `None`. Keep all segments and responses of a transaction inside the same block, including both segments of a coded frame. Times are integer microseconds. A transmit end time is exclusive, and completion timestamps report the last occupied PHY tick.
 
-An exception or cancellation that leaves the request block after writing to the PHY closes the connection. When a received frame falls outside the requested size range, the methods reject it at the PHY and return the address response with `RxStatus.IN_PROGRESS` and an empty `packet`. The connection remains ready for the next request.
+Requests time out if the PHY stops responding. With a scheduler gate, the gate enforces the I/O deadline. Ungated participants use their event loop's timer and should run on wall time. An exception or cancellation after writing a request closes the transport. When a received frame falls outside the requested size range, the methods reject it at the PHY and return the address response with `RxStatus.IN_PROGRESS` and an empty `packet`. The connection remains ready for the next request.
+
+`bs2g4phy.ble` maps LE Coded frames to the BLE modem's two native transactions. Call `transmit_coded()` or `receive_coded()` inside a single `connection.request()` block. Pass the LE timing and frame bounds from your radio model. TX accepts S=2 or S=8, and RX decodes CI before continuing with a prelocked receive. The `on_time` callback reports the last PHY tick of each transaction. A successful receive returns the frame's `Reception` and its coding.
 
 ### Manage PHY startup and shutdown
 
-Use `PhyProcess` as a context manager to start a new simulation and stop its child PHY on exit. Its `modem`, `attenuation_db`, `extra_attenuation_db`, `matrix_file`, and `dump` options are passed through to `phy_command()`. When no attenuation options are supplied, the PHY selects its default channel model.
+Use `PhySimulation` to run several Python radios, external radio models, or native interference sources on one PHY. Reserve slots in order with `add_device()`, `add_interference(source)`, and, if needed, `add_clock()` before entering the async context. The allocation order fixes the device IDs for the run. `add_device()` returns a `PhyEndpoint` for a participant you start yourself. For an external simulator, use `simulation.sim_id` and `endpoint.dev_id` as launch arguments.
+
+Entering the context starts the PHY and connects its clock and interference participants. Inside the context, connect the participants you own and call `await simulation.synchronize()`. It waits for all devices to register and obtains the first time grant when a clock is present. A scheduler can bind the returned clock. Unbind the clock and close your participants before leaving the context. For a complete example, see [raw TX and RX](samples/tx_rx.py).
+
+To start just the PHY with an explicit device count, use the `PhyProcess` context manager. It accepts the same modem and channel settings as `phy_command()`. With no attenuation settings, the PHY uses its default channel model.
 
 Use these functions when your application starts the PHY in its own process manager. All are available directly from `bs2g4phy`.
 
@@ -77,9 +84,9 @@ Use these functions when your application starts the PHY in its own process mana
 
 ### Configure path attenuation and interference
 
-Use `StaticAttenuation` for a fixed loss and `TimedAttenuation` for attenuation values at successive simulation times. Both describe a directed path between device IDs. `ChannelAttenuation` holds the default loss, extra loss, and the path configuration or a prebuilt matrix. Pass paths with resolved IDs to `write_attenuation_matrix()` and provide the returned path as `matrix_file` to `phy_command()`. The attenuation models and matrix writer are available from `bs2g4phy.channel`.
+Use `StaticAttenuation` for a fixed loss and `TimedAttenuation` for attenuation values at successive simulation times. Both describe a directed path between device IDs. Pass a `ChannelAttenuation` to `PhySimulation`, or use `configure_channel()` after resolving device IDs and before startup. For direct use of `phy_command()`, `write_attenuation_matrix()` serializes the paths to a matrix file.
 
-The `bs2g4phy.interference` module provides `BurstInterference`, `WlanInterference`, and `PlaybackInterference`. Use `interference_binary()` to locate a source's executable and `interference_command()` to build its command. Build `ext_2G4_device_burst_interferer`, `ext_2G4_device_WLAN_actmod`, or `ext_2G4_device_playbackv2` for the sources you use and allocate a PHY device ID to each source.
+Register `BurstInterference`, `WlanInterference`, or `PlaybackInterference` from `bs2g4phy.interference` with `add_interference()`. The simulation owns the process and returns its numeric PHY device ID for attenuation paths. Build `ext_2G4_device_burst_interferer`, `ext_2G4_device_WLAN_actmod`, or `ext_2G4_device_playbackv2` for the sources you use.
 
 ### Integrate a scheduler
 

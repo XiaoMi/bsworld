@@ -9,6 +9,8 @@ import asyncio
 import selectors
 import time
 from collections.abc import Callable
+from contextvars import Context
+from math import ulp
 from typing import Any, Protocol
 
 MICROSECONDS_PER_SECOND = 1_000_000
@@ -18,6 +20,8 @@ DEFAULT_MAX_STEP_US = 1000
 
 
 class SimulationClock(Protocol):
+    """A clock with integer microsecond timestamps and advance targets."""
+
     @property
     def now_us(self) -> int: ...
 
@@ -66,7 +70,7 @@ class _SimulationSelector(selectors.BaseSelector):
             return self.delegate.select(timeout)
         # Run ready I/O callbacks at the current time before advancing the clock.
         ready = self.delegate.select(0)
-        if ready or timeout == 0:
+        if ready or (timeout is not None and timeout <= 0):
             return ready
         if on_idle is not None:
             deadline_us = (
@@ -81,14 +85,17 @@ class _SimulationSelector(selectors.BaseSelector):
         step_us = (
             self.max_step_us
             if timeout is None
-            else min(self.max_step_us, round(max(0, timeout) * MICROSECONDS_PER_SECOND))
+            else min(self.max_step_us, round(timeout * MICROSECONDS_PER_SECOND))
         )
-        if step_us > 0:
-            before = clock.now_us
-            if self.realtime and (ready := self._wait_for_wall_clock(before + step_us)):
-                return ready
-            if clock.advance_to_us(before + step_us) <= before:
-                raise RuntimeError('simulation clock did not advance')
+        # A timer that rounds to zero is due now. Let asyncio dispatch it before
+        # advancing the clock past pending work.
+        if step_us == 0:
+            return ready
+        before = clock.now_us
+        if self.realtime and (ready := self._wait_for_wall_clock(before + step_us)):
+            return ready
+        if clock.advance_to_us(before + step_us) <= before:
+            raise RuntimeError('simulation clock did not advance')
         # A clock grant can make I/O ready; poll again at the new time.
         return self.delegate.select(0)
 
@@ -107,7 +114,7 @@ class _SimulationSelector(selectors.BaseSelector):
 
 
 class SimulationEventLoop(asyncio.SelectorEventLoop):
-    """Advance asyncio timers only when the bound clock grants the next step."""
+    """Run asyncio timers on whole microseconds while a simulation clock is bound."""
 
     def __init__(
         self,
@@ -122,6 +129,7 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
             realtime=realtime,
             on_idle=on_idle,
         )
+        self._wall_offset = 0.0
         super().__init__(selector=self._simulation_selector)
         self._wall_clock_resolution = self._clock_resolution
 
@@ -138,10 +146,28 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
     def time(self) -> float:
         clock = self._simulation_selector.clock
         return (
-            time.monotonic()
+            time.monotonic() + self._wall_offset
             if clock is None
             else clock.now_us / MICROSECONDS_PER_SECOND
         )
+
+    def call_at(
+        self,
+        when: float,
+        callback: Callable[..., Any],
+        *args: Any,
+        context: Context | None = None,
+    ) -> asyncio.TimerHandle:
+        """Schedule in seconds, with whole microsecond deadlines while bound."""
+        if self.clock is not None:
+            nearest_us = round(when * MICROSECONDS_PER_SECOND)
+            aligned = nearest_us / MICROSECONDS_PER_SECOND
+            # Adding an integer-us delay to loop.time() can introduce roundoff.
+            if abs(when - aligned) > 2 * ulp(when):
+                raise ValueError(
+                    'simulation timers require whole-microsecond deadlines'
+                )
+        return super().call_at(when, callback, *args, context=context)
 
     def bind_clock(self, clock: SimulationClock) -> None:
         if self._simulation_selector.clock is not None:
@@ -155,11 +181,11 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
         self._clock_resolution = 0.5 / MICROSECONDS_PER_SECOND
 
     def unbind_clock(self) -> None:
-        """Return to wall time once there are no pending simulation timers."""
-        if self.clock is None:
+        """Use wall time from the current simulation time, preserving deadlines."""
+        clock = self.clock
+        if clock is None:
             return
-        if any(not timer.cancelled() for timer in self._scheduled):
-            raise RuntimeError('cannot unbind a simulation clock with active timers')
+        self._wall_offset = clock.now_us / MICROSECONDS_PER_SECOND - time.monotonic()
         self._simulation_selector.clock = None
         self._clock_resolution = self._wall_clock_resolution
 

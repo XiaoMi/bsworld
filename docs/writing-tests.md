@@ -39,7 +39,7 @@ To adjust the Controller's address, buffers, or other limits, see [BSController 
 
 ## Async Waiting and Simulation Time
 
-Tests use standard asyncio tasks, futures, queues, events, streams, and sockets. The event loop follows wall-clock time during setup. After registering the BabbleSim participants, `await topo.start()` binds the loop to BSController's simulation clock.
+Tests use standard asyncio tasks, futures, queues, events, streams, and sockets. The event loop follows wall-clock time during setup. After the PHY participants register, `await topo.start()` binds the `bsclock` event loop to the clock provided by `bs2g4phy`.
 
 From then on, `loop.time()`, `asyncio.sleep()`, and `asyncio.wait_for()` use simulation time. The example's `timeout=30` allows 30 simulated seconds.
 

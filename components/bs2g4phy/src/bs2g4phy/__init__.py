@@ -12,6 +12,7 @@ from .channel import (
 from .clock import BabbleSimClock
 from .device import (
     PhyConnection,
+    PhyEndpoint,
     PhyRequestGate,
     frequency_offset,
     simulation_directory,
@@ -34,6 +35,7 @@ from .protocol import (
     Modulation,
     RxStatus,
 )
+from .simulation import PhySimulation
 
 __all__ = [
     'BSIM_CONNECT_TIMEOUT_SECONDS',
@@ -43,8 +45,10 @@ __all__ = [
     'Modulation',
     'NEVER',
     'PhyConnection',
+    'PhyEndpoint',
     'PhyProcess',
     'PhyRequestGate',
+    'PhySimulation',
     'RxStatus',
     'StaticAttenuation',
     'TimedAttenuation',

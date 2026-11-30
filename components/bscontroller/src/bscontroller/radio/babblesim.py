@@ -17,9 +17,9 @@ from bs2g4phy import (
     NEVER,
     Modulation,
     PhyConnection,
-    RxStatus,
-    simulation_directory,
+    PhyEndpoint,
 )
+from bs2g4phy.ble import receive_coded, transmit_coded
 
 from bscontroller.radio.base import (
     PHY_1M_BITRATE_BPS,
@@ -28,7 +28,6 @@ from bscontroller.radio.base import (
     PHY_2M_OCTET_TIME_US,
     PHY_CODED_ADDRESS_TIME_US,
     PHY_CODED_FEC1_TIME_US,
-    PHY_CODED_S2_FACTOR,
     PHY_CODED_S8_FACTOR,
     RADIO_SWITCH_TIME_US,
     RADIO_TX_POWER_MAX_DBM,
@@ -51,12 +50,9 @@ from bscontroller.radio.packet import (
 if TYPE_CHECKING:
     from bscontroller.runtime.event_loop import ControllerEventLoop
 
-# Native packets include the LL header and CRC, but no preamble/Access Address.
-BSIM_PACKET_SIZE_MIN = PDU_HEADER_SIZE + PDU_CRC_SIZE
-BSIM_PACKET_SIZE_MAX = BSIM_PACKET_SIZE_MIN + PDU_ADV_EXT_PAYLOAD_SIZE_MAX
-# LE Coded Coding Indicator wire encodings.
-BSIM_CODED_CI_S8 = b'\x00'
-BSIM_CODED_CI_S2 = b'\x01'
+# LL frame bounds include the PDU header and CRC.
+LE_PACKET_SIZE_MIN = PDU_HEADER_SIZE + PDU_CRC_SIZE
+LE_PACKET_SIZE_MAX = LE_PACKET_SIZE_MIN + PDU_ADV_EXT_PAYLOAD_SIZE_MAX
 
 
 class BabbleSimRadio:
@@ -69,10 +65,10 @@ class BabbleSimRadio:
         self.on_air_packet: Callable[[AirPacket], None] | None = None
         self.tx_filter: Callable[[bytes], bytes] | None = None
 
-    async def connect(self, sim_id: str, dev_id: int) -> None:
+    async def connect(self, endpoint: PhyEndpoint) -> None:
         if self.connection is not None:
             raise RuntimeError('radio is already connected')
-        connection = PhyConnection(simulation_directory(sim_id), dev_id)
+        connection = endpoint.connection()
         await connection.connect()
         self.connection = connection
         self.now_us = 0
@@ -167,29 +163,17 @@ class BabbleSimRadio:
         async with connection.request(start_us):
             try:
                 if phy == Phy.LE_CODED:
-                    # Nordic's radio model also splits Coded at TERM1: CI is always
-                    # S=8; the prelocked second transaction uses the indicated rate.
-                    await self._transmit_coded_part(
-                        channel,
-                        (
-                            BSIM_CODED_CI_S2
-                            if coding == PHY_CODED_S2_FACTOR
-                            else BSIM_CODED_CI_S8
-                        ),
-                        start_us,
-                        PHY_CODED_FEC1_TIME_US,
-                        access_address,
-                        PHY_CODED_S8_FACTOR,
-                        power_dbm,
-                    )
-                    await self._transmit_coded_part(
-                        channel,
+                    await transmit_coded(
+                        connection,
                         packet,
-                        start_us + PHY_CODED_FEC1_TIME_US,
-                        duration_us - PHY_CODED_FEC1_TIME_US,
-                        access_address,
-                        coding,
-                        power_dbm,
+                        start_us=start_us,
+                        fec1_end_us=start_us + PHY_CODED_FEC1_TIME_US,
+                        end_us=start_us + duration_us,
+                        address=access_address,
+                        frequency_mhz=channel_frequency_mhz(channel),
+                        coding=coding,
+                        power_dbm=power_dbm,
+                        on_time=self._set_time,
                     )
                 else:
                     self.now_us = await connection.transmit_frame(
@@ -218,20 +202,6 @@ class BabbleSimRadio:
                 self.switch.complete(
                     channel, phy, transmit=True, end_us=self.now_us + 1
                 )
-
-    async def _transmit_coded_part(
-        self, channel, packet, start, duration, address, coding, power_dbm
-    ):
-        self.now_us = await self._connection().transmit_frame(
-            packet,
-            start_us=start,
-            end_us=start + duration,
-            address=address,
-            modulation=Modulation.LE_CODED,
-            frequency_mhz=channel_frequency_mhz(channel),
-            power_dbm=power_dbm,
-            coding=coding,
-        )
 
     def _set_time(self, now_us: int) -> None:
         self.now_us = now_us
@@ -263,67 +233,64 @@ class BabbleSimRadio:
         connection = self._connection()
         async with connection.request(start_us):
             try:
+                coding = 0
                 if phy == Phy.LE_CODED:
-                    return await self._receive_coded(
-                        channel,
-                        start_us,
-                        until_us,
-                        access_address,
-                        crc_init,
-                        accept_bad_crc,
-                        abort,
+                    coded = await receive_coded(
+                        connection,
+                        start_us=start_us,
+                        until_us=until_us,
+                        deadline_us=abort,
+                        address=access_address,
+                        frequency_mhz=channel_frequency_mhz(channel),
+                        sync_us=PHY_CODED_ADDRESS_TIME_US,
+                        header_us=PDU_HEADER_SIZE * PHY_1M_OCTET_TIME_US,
+                        packet_size=(LE_PACKET_SIZE_MIN, LE_PACKET_SIZE_MAX),
+                        on_time=self._set_time,
                     )
-                (
-                    packet,
-                    size,
-                    status,
-                    address_us,
-                    end_us,
-                    rssi_dbm,
-                ) = await connection.receive_frame(
-                    start_us=start_us,
-                    until_us=until_us,
-                    deadline_us=abort,
-                    address=access_address,
-                    modulation=self._modulation(phy),
-                    frequency_mhz=channel_frequency_mhz(channel),
-                    sync_us=phy.address_us,
-                    header_us=PDU_HEADER_SIZE
-                    * (
-                        PHY_2M_OCTET_TIME_US
+                    if coded is None:
+                        return None
+                    result, coding = coded
+                else:
+                    result = await connection.receive_frame(
+                        start_us=start_us,
+                        until_us=until_us,
+                        deadline_us=abort,
+                        address=access_address,
+                        modulation=self._modulation(phy),
+                        frequency_mhz=channel_frequency_mhz(channel),
+                        sync_us=phy.address_us,
+                        header_us=PDU_HEADER_SIZE
+                        * (
+                            PHY_2M_OCTET_TIME_US
+                            if phy == Phy.LE_2M
+                            else PHY_1M_OCTET_TIME_US
+                        ),
+                        bitrate=PHY_2M_BITRATE_BPS
                         if phy == Phy.LE_2M
-                        else PHY_1M_OCTET_TIME_US
-                    ),
-                    bitrate=PHY_2M_BITRATE_BPS
-                    if phy == Phy.LE_2M
-                    else PHY_1M_BITRATE_BPS,
-                    packet_size=(BSIM_PACKET_SIZE_MIN, BSIM_PACKET_SIZE_MAX),
-                    on_address=self._set_time,
-                )
-                self.now_us = end_us
-                # Without -crcerr_data, PHY clears packet_size on CRC failure.
-                if (
-                    end_us >= abort
-                    or status not in (RxStatus.OK, RxStatus.CRC_ERROR)
-                    or size == 0
-                ):
+                        else PHY_1M_BITRATE_BPS,
+                        packet_size=(LE_PACKET_SIZE_MIN, LE_PACKET_SIZE_MAX),
+                        on_address=self._set_time,
+                    )
+                self.now_us = result.last_us
+                if result.last_us >= abort or not result.has_frame:
                     return None
-                if len(packet) != size:
-                    raise RuntimeError('BabbleSim RX packet size changed')
+                packet = result.packet
+                if len(packet) != result.size:
+                    raise RuntimeError('PHY RX packet size changed')
                 # Check CRC with this connection's CRCInit (Vol 6, Part B, 3.1.1).
                 # accept_bad_crc lets LL observe a failed reception without trusting its
                 # ACK.
-                valid_crc = status == RxStatus.OK and packet[-PDU_CRC_SIZE:] == crc24(
+                valid_crc = result.crc_ok and packet[-PDU_CRC_SIZE:] == crc24(
                     packet[:-PDU_CRC_SIZE], crc_init
                 )
                 received = Received(
-                    # The v1 PHY timestamps the last preamble/address microsecond.
                     packet[:-PDU_CRC_SIZE],
-                    rssi_dbm,
-                    address_us - (phy.address_us - 1),
-                    end_us + 1,
+                    result.rssi_dbm,
+                    result.address_us - (phy.address_us - 1),
+                    result.last_us + 1,
                     valid_crc,
                     phy,
+                    coding,
                 )
                 self._capture_receive(channel, access_address, packet, received)
                 return received if valid_crc or accept_bad_crc else None
@@ -331,70 +298,6 @@ class BabbleSimRadio:
                 self.switch.complete(
                     channel, phy, transmit=False, end_us=min(self.now_us + 1, abort)
                 )
-
-    async def _receive_coded_part(
-        self, channel, start, until, address, coding, prelocked, abort
-    ):
-        result = await self._connection().receive_frame_v2(
-            start_us=start,
-            until_us=until,
-            deadline_us=abort,
-            address=address,
-            modulation=Modulation.LE_CODED,
-            frequency_mhz=channel_frequency_mhz(channel),
-            sync_us=0 if prelocked else PHY_CODED_ADDRESS_TIME_US,
-            header_us=PDU_HEADER_SIZE
-            * PHY_1M_OCTET_TIME_US
-            * (coding if prelocked else 1),
-            bitrate=PHY_1M_BITRATE_BPS // coding,
-            coding=coding,
-            prelocked=prelocked,
-            max_packet_size=BSIM_PACKET_SIZE_MAX,
-        )
-        self.now_us = result.last_us
-        return result
-
-    async def _receive_coded(
-        self, channel, start, until, address, crc_init, accept_bad_crc, abort
-    ):
-        first = await self._receive_coded_part(
-            channel, start, until, address, PHY_CODED_S8_FACTOR, False, abort
-        )
-        ci = first.packet
-        address_end_us = first.address_us
-        ci_end_us = first.last_us
-        if (
-            first.status != RxStatus.OK
-            or ci_end_us + 1 >= abort
-            or ci not in (BSIM_CODED_CI_S8, BSIM_CODED_CI_S2)
-        ):
-            return None
-        coding = PHY_CODED_S2_FACTOR if ci == BSIM_CODED_CI_S2 else PHY_CODED_S8_FACTOR
-        result = await self._receive_coded_part(
-            channel, ci_end_us + 1, until, address, coding, True, abort
-        )
-        packet, size, status, _, end, rssi_dbm = result
-        if (
-            end >= abort
-            or status not in (RxStatus.OK, RxStatus.CRC_ERROR)
-            or size < BSIM_PACKET_SIZE_MIN
-            or size != len(packet)
-        ):
-            return None
-        valid = status == RxStatus.OK and packet[-PDU_CRC_SIZE:] == crc24(
-            packet[:-PDU_CRC_SIZE], crc_init
-        )
-        received = Received(
-            packet[:-PDU_CRC_SIZE],
-            rssi_dbm,
-            address_end_us - (PHY_CODED_ADDRESS_TIME_US - 1),
-            end + 1,
-            valid,
-            Phy.LE_CODED,
-            coding,
-        )
-        self._capture_receive(channel, address, packet, received)
-        return received if valid or accept_bad_crc else None
 
     def _capture_receive(
         self, channel: int, address: int, packet: bytes, received: Received

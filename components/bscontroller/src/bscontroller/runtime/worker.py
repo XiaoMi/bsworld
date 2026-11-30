@@ -16,6 +16,8 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
 
+from bs2g4phy import PhyEndpoint
+
 from bscontroller.config import ConfigSource, ControllerConfig
 from bscontroller.hci.backend import RadioBackend
 from bscontroller.hci.controller import Controller
@@ -102,18 +104,18 @@ class RadioControllerWorker:
             )
         self._input.put(bytes(packet))
 
-    async def start(self, sim_id: str, dev_id: int) -> None:
+    async def start(self, endpoint: PhyEndpoint) -> None:
         """Wait for socket listening, or FIFO connection for an in-process Host."""
         if self._thread is not None:
             raise RuntimeError('Controller worker is already started')
         self._thread = Thread(
-            target=self._run, args=(sim_id, dev_id), name=f'radio:{self.name}'
+            target=self._run, args=(endpoint,), name=f'radio:{self.name}'
         )
         self._thread.start()
         # Shield the cross-thread Future so cancellation cannot race set_result().
         await asyncio.shield(asyncio.wrap_future(self._ready))
 
-    def _run(self, sim_id: str, dev_id: int) -> None:
+    def _run(self, endpoint: PhyEndpoint) -> None:
         try:
             if sys.version_info < (3, 11):
                 raise RuntimeError('radio workers require Python 3.11 or newer')
@@ -123,7 +125,7 @@ class RadioControllerWorker:
                 loop = runner.get_loop()
                 assert isinstance(loop, ControllerEventLoop)
                 self._loop = loop
-                runner.run(self._drive(sim_id, dev_id))
+                runner.run(self._drive(endpoint))
         except asyncio.CancelledError:
             self._ready.cancel()
             self._result.set_result(None)
@@ -157,10 +159,14 @@ class RadioControllerWorker:
     async def _advance_radio(
         self, radio: BabbleSimRadio, backend: RadioBackend
     ) -> None:
-        while True:
-            await backend.link.advance_to_us(radio.now_us + self.max_step_us)
+        try:
+            while True:
+                await backend.link.advance_to_us(radio.now_us + self.max_step_us)
+        finally:
+            # An interrupted PHY request can already have closed the connection.
+            self._loop.unbind_clock()
 
-    async def _drive(self, sim_id: str, dev_id: int) -> None:
+    async def _drive(self, radio_endpoint: PhyEndpoint) -> None:
         loop = self._loop
         assert loop is not None
         self._task = asyncio.current_task()
@@ -202,7 +208,6 @@ class RadioControllerWorker:
             async with AsyncExitStack() as endpoints:
                 if self._stopping.is_set():
                     raise asyncio.CancelledError
-                # H4 teardown cancels its drain timer before the clock is unbound.
                 endpoints.callback(loop.unbind_clock)
                 endpoint = None
                 radio_ready = asyncio.Event()
@@ -213,7 +218,7 @@ class RadioControllerWorker:
                     # Listen before PHY connection: external Hosts must be able
                     # to start and register while this worker is connecting.
                     self._ready.set_result(None)
-                await radio.connect(sim_id, dev_id)
+                await radio.connect(radio_endpoint)
                 if endpoint is None:
                     # The session must start every participant before the
                     # PHY can acknowledge this worker's startup barrier.
@@ -230,6 +235,7 @@ class RadioControllerWorker:
                         try:
                             await endpoint.finished
                         finally:
+                            loop.unbind_clock()
                             radio_task.cancel()
                     else:
                         input_task = tasks.create_task(self._receive_hci(controller))
@@ -242,7 +248,12 @@ class RadioControllerWorker:
                                     radio.now_us + self.max_step_us
                                 )
                         finally:
+                            loop.unbind_clock()
                             input_task.cancel()
+
+    def _cancel_drive(self) -> None:
+        self._loop.unbind_clock()
+        self._task.cancel()
 
     async def close(self) -> None:
         if self._thread is None:
@@ -255,8 +266,8 @@ class RadioControllerWorker:
             and self._thread.is_alive()
         ):
             try:
+                self._loop.call_soon_threadsafe(self._cancel_drive)
                 self._loop.interrupt()
-                self._loop.call_soon_threadsafe(self._task.cancel)
             except RuntimeError:
                 if not self._loop.is_closed():
                     raise

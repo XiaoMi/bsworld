@@ -24,6 +24,7 @@ import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from bsclock import SimulationEventLoop
@@ -44,7 +45,7 @@ from .interference import (
     WlanConfigSet,
     WlanInterference,
 )
-from .log import close_log_file, open_log_file, warn
+from .log import close_log_file, open_log_file
 from .runtime.proc import ProcessManager
 from .uml.scheduler import TimeTravelScheduler
 
@@ -61,6 +62,7 @@ class BluetoothTopology:
     test_log_dir: Path
     pm: ProcessManager = field(default_factory=ProcessManager)
     bsim: BabbleSimBackend = field(init=False)
+    _runtime_dir: TemporaryDirectory[str] = field(init=False, repr=False)
     _event_loop: SimulationEventLoop | None = field(
         default=None, init=False, repr=False
     )
@@ -75,9 +77,20 @@ class BluetoothTopology:
     _stopped: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
-        self.bsim = BabbleSimBackend(self.env, self.sim_id)
         self.env.out_dir.mkdir(parents=True, exist_ok=True)
         self.test_log_dir.mkdir(parents=True, exist_ok=True)
+        # Keep the Host and Guest Unix socket paths short.
+        self._runtime_dir = TemporaryDirectory(prefix="bsw-", dir="/tmp")
+        try:
+            self.bsim = BabbleSimBackend(
+                self.env,
+                self.sim_id,
+                socket_dir=Path(self._runtime_dir.name),
+                log_dir=self.test_log_dir,
+            )
+        except BaseException:
+            self._runtime_dir.cleanup()
+            raise
 
     # ------------- controller registration -------------
 
@@ -239,17 +252,14 @@ class BluetoothTopology:
             try:
                 open_log_file(self.test_log_dir / "bsworld.log")
                 self.pm.install_signal_handlers()
-                await self.bsim.start(self.pm, log_dir=self.test_log_dir)
-                await self.bsim.wait_for_hci_sockets()
-                await self.bsim.wait_for_devices_registered()
-                if self.bsim.clock is not None:
+                clock = await self.bsim.start()
+                if clock is not None:
                     loop = asyncio.get_running_loop()
                     if not isinstance(loop, SimulationEventLoop):
                         raise RuntimeError(
                             "the active asyncio event loop is not BSIM-aware"
                         )
-                    self.bsim.clock.advance_to_us(0)
-                    loop.bind_clock(self.bsim.clock)
+                    loop.bind_clock(clock)
                     self._event_loop = loop
             except BaseException as exc:
                 try:
@@ -279,14 +289,15 @@ class BluetoothTopology:
             try:
                 self._event_loop.unbind_clock()
             except Exception as exc:
-                warn(f"simulation clock unbind failed: {exc}")
+                failures.append(exc)
             finally:
                 self._event_loop = None
         try:
             async with AsyncExitStack() as cleanup:
                 cleanup.callback(close_log_file)
-                cleanup.callback(self.bsim.finish)
+                cleanup.callback(self._runtime_dir.cleanup)
                 cleanup.callback(self.pm.restore_signal_handlers)
+                cleanup.push_async_callback(self.bsim.finish)
                 cleanup.push_async_callback(asyncio.to_thread, self.pm.cleanup)
                 await self.bsim.stop_controllers()
         except Exception as exc:

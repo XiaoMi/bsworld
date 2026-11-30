@@ -1,41 +1,51 @@
+---
+config:
+  theme: base
+  fontFamily: Arial
+  themeVariables:
+    fontFamily: Arial
+    primaryColor: '#f5f8fd'
+    primaryBorderColor: '#aebfd0'
+    primaryTextColor: '#163145'
+    actorBkg: '#e8f0fc'
+    actorBorder: '#9eb6d8'
+    actorTextColor: '#163145'
+    actorLineColor: '#aebfd0'
+    signalColor: '#365b7e'
+    signalTextColor: '#163145'
+    labelBoxBkgColor: '#f2ecf8'
+    labelBoxBorderColor: '#c5b0d7'
+    noteBkgColor: '#f1f8f4'
+    noteBorderColor: '#a8cbbc'
+    noteTextColor: '#163145'
+  sequence:
+    actorMargin: 36
+    messageMargin: 25
+    mirrorActors: false
+---
 sequenceDiagram
-    autonumber
+    accTitle: One BSWorld simulation-time step
+    accDescr: BSClock processes ready work at t0. When idle it asks the BS2G4PHY clock for a grant from BabbleSim, then polls for work at the granted time.
     participant TEST as pytest / asyncio
-    participant SEL as RadioSelector
-    participant CLK as PHY clock<br/>(in pytest)
+    participant EV as BSClock<br/>SimulationEventLoop
+    participant CLK as BS2G4PHY<br/>BabbleSimClock
     participant PHY as BabbleSim PHY
-    participant DEV as Simulated Devices
+    participant DEV as PHY participants
 
-    Note over TEST,DEV: Simulation time = t0
-
-    rect rgb(245, 247, 250)
-        TEST->>TEST: Run callbacks and timers ready at t0
-        TEST->>SEL: select(timeout to next timer)
-        SEL->>SEL: Poll file descriptors with timeout = 0
-        alt Callback or I/O is ready
-            SEL-->>TEST: Ready file descriptors
-            TEST->>TEST: Continue processing at t0
-        else Nothing is ready
-            Note over SEL,CLK: The standard event loop would block here
-            SEL->>CLK: advance_to_us(t1)
+    TEST->>EV: Run one loop iteration at t0
+    EV->>EV: Poll file descriptors without blocking
+    alt Callbacks, timers or I/O are ready
+        EV-->>TEST: Dispatch ready work at t0
+    else The loop is idle
+        Note over EV,CLK: Stop at the next timer deadline<br/>or at t0 + max_step
+        EV->>CLK: advance_to_us(t1)
+        CLK->>PHY: WAIT(t1) via FIFO
+        loop Events before the clock grant
+            PHY-->>DEV: Grant one participant
+            DEV->>PHY: Submit its next request
         end
+        PHY-->>CLK: WAIT_END
+        CLK-->>EV: Publish now_us = t1
+        EV->>EV: Poll file descriptors again
+        EV-->>TEST: Dispatch ready work at t1
     end
-
-    rect rgb(235, 248, 240)
-        CLK->>PHY: WAIT(end = t1) via FIFO
-        PHY->>DEV: Run timers and RF events through t1
-        DEV-->>PHY: HCI, Link Layer, and radio activity
-        Note over PHY,DEV: Every registered participant reaches the same barrier
-        PHY-->>CLK: Target reached
-        CLK-->>SEL: now_us = t1
-    end
-
-    rect rgb(255, 248, 235)
-        SEL->>SEL: Poll file descriptors with timeout = 0
-        SEL-->>TEST: Ready I/O at t1
-        TEST->>TEST: Dispatch I/O, timers, and callbacks at t1
-        Note over TEST,DEV: Simulation time remains t1 while ready work is processed
-    end
-
-    TEST->>SEL: select(timeout to next timer)
-    Note over SEL,CLK: Another WAIT is allowed only when asyncio would block again

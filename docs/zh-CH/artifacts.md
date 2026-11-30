@@ -40,7 +40,7 @@ CI 的 UML 作业在同一个镜像中运行 Guest 和 BabbleSim 集成测试。
     test_btsak/test_bumble_scans_nuttx_advertising/
         bsworld.log
         babblesim/
-            bs_2G4_phy_v1.log
+            phy.log
             ellisys.bttrp
         uml/nuttx/
             nuttx.log
@@ -56,7 +56,7 @@ CI 的 UML 作业在同一个镜像中运行 Guest 和 BabbleSim 集成测试。
 | 文件 | 生成者 | 主要内容 |
 |---|---|---|
 | `bsworld.log` | BSWorld | 拓扑启动、清理过程和告警。 |
-| `babblesim/bs_2G4_phy_v1.log` | BabbleSim PHY | PHY 进程的标准输出和标准错误。正常运行时可能为空。 |
+| `babblesim/phy.log` | BabbleSim PHY | PHY 进程的标准输出和标准错误。正常运行时可能为空。 |
 | `uml/<label>/<label>.log` | UML Guest | 控制台的标准输出和标准错误。测试可指定其他日志目录。 |
 | `hciN.snoop` | BSController | Host 与 Controller 之间的 H4 报文。 |
 | `radioN.pcapng` | BSController | 该 Controller 发送的报文，以及接收期间 PHY 返回的报文。 |

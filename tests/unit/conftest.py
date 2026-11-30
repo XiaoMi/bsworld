@@ -21,6 +21,11 @@ from tests.unit.helpers import SpawnRecorder, make_env
 from bsworld.env import Env
 
 
+@pytest.fixture(autouse=True)
+def isolated_phy_state(tmp_path, monkeypatch):
+    monkeypatch.setattr("bs2g4phy.device.simulation_root", lambda: tmp_path / "state")
+
+
 @pytest.fixture
 def unit_env(tmp_path: Path) -> Env:
     return make_env(tmp_path)

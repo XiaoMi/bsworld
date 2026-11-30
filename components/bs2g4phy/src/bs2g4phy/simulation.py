@@ -1,0 +1,233 @@
+# Copyright 2026 Xiaomi Corporation
+# SPDX-License-Identifier: Apache-2.0
+
+"""Device allocation and lifecycle for one native PHY simulation."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from .channel import ChannelAttenuation
+from .clock import BabbleSimClock
+from .device import PhyEndpoint, simulation_directory
+from .interference import InterferenceSource, interference_binary, interference_command
+from .process import PhyProcess, device_lock_paths, missing_outputs, phy_ready_path
+from .protocol import BSIM_CONNECT_RETRY_SECONDS, BSIM_CONNECT_TIMEOUT_SECONDS
+
+
+class PhySimulation:
+    """Allocate device IDs in registration order and own the native processes."""
+
+    def __init__(
+        self,
+        sim_id: str,
+        *,
+        log_dir: Path,
+        directory: Path | str | None = None,
+        channel: ChannelAttenuation[int] | None = None,
+        modem: str = 'BLE_simple',
+        dump: bool = False,
+        crc_error_data: bool = False,
+    ):
+        self.sim_id = sim_id
+        self.log_dir = Path(log_dir).resolve()
+        self._state_dir = simulation_directory(sim_id)
+        self._channel = channel
+        self.clock: BabbleSimClock | None = None
+        self.clock_dev_id: int | None = None
+        self._directory = directory
+        self._modem = modem
+        self._dump = dump
+        self._crc_error_data = crc_error_data
+        self._device_count = 0
+        self._interference: list[tuple[int, InterferenceSource]] = []
+        self._started = False
+        self._synchronized = False
+        self._phy: PhyProcess | None = None
+        self._connecting_clock: asyncio.Task[None] | None = None
+        self._resources = ExitStack()
+
+    @property
+    def state_dir(self) -> Path:
+        return self._state_dir
+
+    @property
+    def channel(self) -> ChannelAttenuation[int] | None:
+        return self._channel
+
+    def configure_channel(self, channel: ChannelAttenuation[int] | None) -> None:
+        """Set attenuation after resolving participant IDs and before startup."""
+        if self._started:
+            raise RuntimeError('cannot change channel after the PHY layout is frozen')
+        self._channel = channel
+
+    def _reserve_device_id(self) -> int:
+        if self._started:
+            raise RuntimeError('cannot add a device after the PHY layout is frozen')
+        dev_id = self._device_count
+        self._device_count += 1
+        return dev_id
+
+    def add_device(self) -> PhyEndpoint:
+        """Reserve and return an endpoint for a caller-managed participant."""
+        return PhyEndpoint(self._reserve_device_id(), self.state_dir)
+
+    def add_clock(self) -> BabbleSimClock:
+        """Reserve the slot for the caller's simulation clock."""
+        if self.clock is not None:
+            raise RuntimeError('a clock is already registered')
+        endpoint = self.add_device()
+        self.clock_dev_id = endpoint.dev_id
+        self.clock = BabbleSimClock(endpoint.connection())
+        return self.clock
+
+    def add_interference(self, source: InterferenceSource) -> int:
+        """Register a managed interference process and return its device ID."""
+        dev_id = self._reserve_device_id()
+        self._interference.append((dev_id, source))
+        return dev_id
+
+    @property
+    def results_dir(self) -> Path:
+        if self._phy is None:
+            raise RuntimeError('the PHY is not running')
+        return self._phy.results_dir
+
+    async def __aenter__(self) -> PhySimulation:
+        if self._started:
+            raise RuntimeError('the PHY layout is already frozen')
+        self._started = True
+        if self.channel is not None:
+            for path in (*self.channel.static_paths, *self.channel.timed_paths):
+                for endpoint in (path.tx, path.rx):
+                    if isinstance(endpoint, bool) or not isinstance(endpoint, int):
+                        raise TypeError(f'invalid attenuation endpoint: {endpoint!r}')
+                    if not 0 <= endpoint < self._device_count:
+                        raise ValueError(
+                            f'attenuation endpoint {endpoint} is outside '
+                            f'0..{self._device_count - 1}'
+                        )
+        phy = PhyProcess(
+            self.sim_id,
+            self._device_count,
+            directory=self._directory,
+            log_dir=self.log_dir,
+            channel=self.channel,
+            modem=self._modem,
+            dump=self._dump,
+            crc_error_data=self._crc_error_data,
+        )
+        build_dir = phy.binary.parent.parent
+        required = list(phy.required_libraries)
+        required.extend(
+            dict.fromkeys(
+                interference_binary(source, phy.binary.parent)
+                .relative_to(build_dir)
+                .as_posix()
+                for _, source in self._interference
+            )
+        )
+        missing = missing_outputs(build_dir, required)
+        if missing:
+            raise ValueError(
+                'BabbleSim build outputs are missing: ' + ', '.join(missing)
+            )
+        try:
+            self._phy = self._resources.enter_context(phy)
+            if self.clock is not None:
+                self._resources.callback(self.clock.close)
+            await self._wait_for_paths(
+                [phy_ready_path(self.state_dir)], 'PHY readiness'
+            )
+            # The PHY opens FIFOs in device ID order. All native participants
+            # must be joining before the caller connects its own devices.
+            for dev_id, source in self._interference:
+                self._start_interference(phy.binary.parent, dev_id, source)
+            if self.clock is not None:
+                self._connecting_clock = asyncio.create_task(self.clock.connect())
+            return self
+        except BaseException as error:
+            try:
+                await self.__aexit__(type(error), error, error.__traceback__)
+            except Exception as cleanup_error:
+                error.add_note(f'PHY startup cleanup failed: {cleanup_error}')
+            raise
+
+    async def synchronize(self) -> BabbleSimClock | None:
+        """Wait for device registration and obtain the first clock grant."""
+        self._require_phy('device registration')
+        if self._synchronized:
+            raise RuntimeError('PHY synchronization was already requested')
+        self._synchronized = True
+        connecting = self._connecting_clock
+        if connecting is not None:
+            while not connecting.done():
+                await asyncio.wait((connecting,), timeout=BSIM_CONNECT_RETRY_SECONDS)
+                if not connecting.done():
+                    self._require_phy('clock connection')
+            await connecting
+        await self._wait_for_paths(
+            device_lock_paths(self.state_dir, self._device_count), 'device registration'
+        )
+        if self.clock is not None:
+            await self.clock.synchronize()
+        return self.clock
+
+    def _require_phy(self, stage: str) -> None:
+        phy = self._phy
+        if phy is None:
+            raise RuntimeError('the PHY is not running')
+        process = phy.process
+        assert process is not None
+        if process.poll() is not None:
+            raise RuntimeError(
+                f'BabbleSim PHY exited before {stage}. See {phy.log_dir / "phy.log"}'
+            )
+
+    async def _wait_for_paths(self, paths: list[Path], stage: str) -> None:
+        deadline = time.monotonic() + BSIM_CONNECT_TIMEOUT_SECONDS
+        while missing := [path for path in paths if not path.exists()]:
+            self._require_phy(stage)
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'timed out waiting for {stage}: {missing}')
+            await asyncio.sleep(BSIM_CONNECT_RETRY_SECONDS)
+
+    def _start_interference(
+        self, bin_dir: Path, dev_id: int, source: InterferenceSource
+    ) -> None:
+        args = interference_command(
+            source, sim_id=self.sim_id, dev_id=dev_id, bin_dir=bin_dir
+        )
+        output = self._resources.enter_context(
+            (self.log_dir / f'interf_{dev_id}.log').open('wb')
+        )
+        child = subprocess.Popen(
+            args,
+            cwd=bin_dir,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        self._resources.callback(self._stop_interference, child)
+
+    @staticmethod
+    def _stop_interference(child: subprocess.Popen) -> None:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        connecting, self._connecting_clock = self._connecting_clock, None
+        try:
+            if connecting is not None:
+                connecting.cancel()
+                await asyncio.gather(connecting, return_exceptions=True)
+        finally:
+            self._phy = None
+            self.clock = None
+            await asyncio.to_thread(self._resources.__exit__, exc_type, exc, traceback)

@@ -20,16 +20,21 @@ import asyncio
 import socket
 
 import pytest
+from bs2g4phy import PhySimulation
 from bscontroller import EllisysCapture
 
 from bsworld.devices import BSController
 
 
-def _controller(tmp_path, **options):
+def _controller(tmp_path, *, simulation=None, **options):
     # The backend assigns hci_snoop_file when it allocates a Controller; a
     # directly constructed one has to supply it the same way.
     options.setdefault("hci_snoop_file", tmp_path / "bscontroller" / "hci0.snoop")
-    return BSController(0, "sim", tmp_path, **options)
+    return BSController(
+        simulation or PhySimulation("sim", log_dir=tmp_path),
+        socket_dir=tmp_path / "sockets",
+        **options,
+    )
 
 
 class Worker:
@@ -45,8 +50,8 @@ class Worker:
         self.closed = False
         self.instances.append(self)
 
-    async def start(self, sim_id, dev_id):
-        self.identity = (sim_id, dev_id)
+    async def start(self, endpoint):
+        self.endpoint = endpoint
 
     async def close(self):
         self.closed = True
@@ -80,7 +85,7 @@ async def test_controller_delegates_h4_and_capture_to_worker(tmp_path, worker):
     )
     await ctl.start(ellisys_capture=ellisys_capture)
     instance = worker.instances[0]
-    assert instance.identity == ("sim", 0)
+    assert instance.endpoint.dev_id == ctl.controller_dev_id
     assert instance.address == "C0:FF:EE:00:00:01"
     assert instance.max_step_us == 250
     assert instance.options["hci_snoop_file"] == ctl.hci_snoop_file
@@ -145,9 +150,10 @@ async def test_controller_start_failure_preserves_existing_path(
     tmp_path, worker, monkeypatch
 ):
     ctl = _controller(tmp_path)
+    ctl.hci_sock.parent.mkdir(parents=True)
     ctl.hci_sock.write_text("owned by another endpoint")
 
-    async def fail_start(self, sim_id, dev_id):
+    async def fail_start(self, endpoint):
         raise FileExistsError(ctl.hci_sock)
 
     monkeypatch.setattr(worker, "start", fail_start)
@@ -159,9 +165,9 @@ async def test_controller_start_failure_preserves_existing_path(
 
 
 async def test_controllers_have_distinct_default_addresses(tmp_path, worker):
-    first = _controller(tmp_path)
-    second = _controller(tmp_path)
-    second.controller_dev_id = 1
+    simulation = PhySimulation("sim", log_dir=tmp_path)
+    first = _controller(tmp_path, simulation=simulation)
+    second = _controller(tmp_path, simulation=simulation)
     try:
         await first.start()
         await second.start()
@@ -177,11 +183,11 @@ async def test_controller_passes_its_config_to_the_worker(tmp_path, worker):
 
     first = ControllerConfig(max_connections=1)
     second = ControllerConfig(advertising_set_count=2)
+    simulation = PhySimulation("sim", log_dir=tmp_path)
     controllers = [
-        _controller(tmp_path, config=first),
-        _controller(tmp_path, config=second),
+        _controller(tmp_path, simulation=simulation, config=first),
+        _controller(tmp_path, simulation=simulation, config=second),
     ]
-    controllers[1].controller_dev_id = 1
     try:
         for ctl in controllers:
             await ctl.start()

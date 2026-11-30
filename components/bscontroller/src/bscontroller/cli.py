@@ -12,7 +12,7 @@ from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
-from bs2g4phy import PhyProcess
+from bs2g4phy import ChannelAttenuation, PhySimulation
 
 from . import (
     EllisysCapture,
@@ -54,10 +54,13 @@ async def serve(args, capture):
         )
         for index, (path, address) in enumerate(zip(args.hci_socket, addresses))
     ]
-    # Controllers take PHY devices 0..n-1 and the serve clock takes device n.
-    async with RadioSession(
-        args.sim_id, list(enumerate(controllers)), clock_dev_id=len(controllers)
-    ):
+    simulation = PhySimulation(
+        args.sim_id,
+        directory=args.bsim_dir,
+        log_dir=args.log_dir,
+        channel=ChannelAttenuation(default_attenuation_db=45),
+    )
+    async with RadioSession(simulation, controllers):
         for controller, address in zip(controllers, addresses):
             print(f'{controller.name} {address} on {controller.hci_socket}', flush=True)
         # Each Controller stops when its socket connection closes; serve ends with
@@ -147,15 +150,8 @@ def main():
     args.log_dir = args.log_dir or Path('/tmp') / args.sim_id
     logging.basicConfig(level=logging.WARNING)
     try:
-        phy = PhyProcess(
-            args.sim_id,
-            len(args.hci_socket) + 1,
-            directory=args.bsim_dir,
-            log_dir=args.log_dir,
-            attenuation_db=45,
-        )
         loop_factory = partial(SimulationEventLoop, realtime=args.realtime)
-        with phy, asyncio.Runner(loop_factory=loop_factory) as runner:
+        with asyncio.Runner(loop_factory=loop_factory) as runner:
             runner.run(run(args))
     except asyncio.CancelledError:
         return

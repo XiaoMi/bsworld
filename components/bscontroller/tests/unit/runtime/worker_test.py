@@ -9,17 +9,21 @@ import socket
 import struct
 import time
 from contextlib import suppress
+from pathlib import Path
 from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from bs2g4phy import PhyEndpoint
 from bs2g4phy.protocol import DISCONNECT, HEADER, TIME, WAIT, WAIT_END
 
 from bscontroller.config import ControllerConfig
 from bscontroller.hci.controller import Controller
 from bscontroller.radio.babblesim import BabbleSimRadio
 from bscontroller.runtime.worker import RadioControllerWorker
+
+ENDPOINT = PhyEndpoint(0, Path('/unused'))
 
 
 @pytest.mark.asyncio
@@ -60,9 +64,9 @@ async def test_hci_runs_in_owner_thread_only_after_phy_ack(
         now_us=0, synchronize=AsyncMock(), bind_loop=Mock(), close=Mock()
     )
 
-    async def connect(sim, dev):
+    async def connect(endpoint):
         assert get_ident() != host_thread
-        assert (sim, dev) == ('test', 0)
+        assert endpoint is ENDPOINT
 
     async def advance(target):
         await asyncio.get_running_loop().before_phy_request()
@@ -95,7 +99,7 @@ async def test_hci_runs_in_owner_thread_only_after_phy_ack(
     )
     worker.set_packet_sink(SimpleNamespace(on_packet=receive))
     try:
-        await worker.start('test', 0)
+        await worker.start(ENDPOINT)
         assert worker._loop.max_step_us == max_step_us
         assert not worker.terminated.done()
         assert await asyncio.to_thread(entered.wait, 5)
@@ -181,7 +185,7 @@ async def test_deferred_hci_notifications_precede_next_phy_request(monkeypatch):
     worker = RadioControllerWorker('test')
     worker.on_packet(bytes.fromhex('01030c00'))
     try:
-        await worker.start('test', 0)
+        await worker.start(ENDPOINT)
         assert await asyncio.to_thread(entered.wait, 5)
     finally:
         await worker.close()
@@ -224,7 +228,7 @@ async def test_worker_start_failure_is_reported_and_thread_joined(
     monkeypatch.setattr('bscontroller.runtime.worker.BtsnoopWriter', writer)
     worker = RadioControllerWorker('test', hci_snoop_file=tmp_path / 'hci.snoop')
     with pytest.raises(RuntimeError, match='broken radio'):
-        await worker.start('test', 0)
+        await worker.start(ENDPOINT)
     with pytest.raises(RuntimeError, match='broken radio'):
         await worker.close()
     assert not worker._thread.is_alive()
@@ -254,7 +258,7 @@ async def test_snoop_open_failure_releases_radio_and_worker(monkeypatch, tmp_pat
     monkeypatch.setattr('bscontroller.runtime.worker.BabbleSimRadio', lambda: radio)
     worker = RadioControllerWorker('test', hci_snoop_file=tmp_path)
     with pytest.raises(IsADirectoryError):
-        await worker.start('test', 0)
+        await worker.start(ENDPOINT)
     with pytest.raises(IsADirectoryError):
         await worker.close()
     assert not worker._thread.is_alive()
@@ -295,7 +299,7 @@ async def test_worker_runtime_failure_is_reported_when_closed(monkeypatch):
     monkeypatch.setattr('bscontroller.runtime.worker.BabbleSimRadio', lambda: radio)
     worker = RadioControllerWorker('test')
     try:
-        await worker.start('test', 0)
+        await worker.start(ENDPOINT)
         await asyncio.wait_for(worker.terminated, 5)
     finally:
         with pytest.raises(ExceptionGroup, match='unhandled errors') as error:
@@ -324,14 +328,14 @@ async def test_cancelled_start_releases_connecting_worker(monkeypatch):
     """
     entered = Event()
 
-    async def connect(sim, dev):
+    async def connect(endpoint):
         entered.set()
         await asyncio.Future()
 
     radio = SimpleNamespace(connect=connect, close=Mock())
     monkeypatch.setattr('bscontroller.runtime.worker.BabbleSimRadio', lambda: radio)
     worker = RadioControllerWorker('test')
-    start = asyncio.create_task(worker.start('test', 0))
+    start = asyncio.create_task(worker.start(ENDPOINT))
     assert await asyncio.to_thread(entered.wait, 5)
     start.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -430,7 +434,7 @@ async def test_socket_hci_is_owned_by_worker_and_waits_for_phy_ack(
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(5)
     try:
-        await worker.start('test', 0)
+        await worker.start(ENDPOINT)
         assert await asyncio.to_thread(entered.wait, 5)
         client.connect(str(worker.hci_socket))
         client.sendall(bytes.fromhex('0103'))
@@ -479,7 +483,7 @@ async def test_socket_listens_before_phy_connect_but_defers_hci_until_bound(
     bound = []
     radio = SimpleNamespace(now_us=0, synchronize=AsyncMock(), close=Mock())
 
-    async def connect(sim, dev):
+    async def connect(endpoint):
         nonlocal resume
         resume = asyncio.Event()
         connecting.set()
@@ -505,7 +509,7 @@ async def test_socket_listens_before_phy_connect_but_defers_hci_until_bound(
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(5)
     try:
-        await worker.start('test', 0)
+        await worker.start(ENDPOINT)
         assert await asyncio.to_thread(connecting.wait, 5)
         assert bound == []
         client.connect(str(worker.hci_socket))
@@ -543,7 +547,7 @@ async def test_socket_start_failure_preserves_existing_path(monkeypatch, tmp_pat
     monkeypatch.setattr('bscontroller.runtime.worker.BabbleSimRadio', lambda: radio)
     worker = RadioControllerWorker('test', hci_socket=path)
     with pytest.raises(FileExistsError):
-        await worker.start('test', 0)
+        await worker.start(ENDPOINT)
     with pytest.raises(FileExistsError):
         await worker.close()
     assert path.read_text() == 'owned by another endpoint'
@@ -570,7 +574,7 @@ async def test_socket_close_cancels_pending_phy_connection(monkeypatch, tmp_path
     """
     entered = Event()
 
-    async def connect(sim, dev):
+    async def connect(endpoint):
         entered.set()
         await asyncio.Future()
 
@@ -579,7 +583,7 @@ async def test_socket_close_cancels_pending_phy_connection(monkeypatch, tmp_path
     )
     monkeypatch.setattr('bscontroller.runtime.worker.BabbleSimRadio', lambda: radio)
     worker = RadioControllerWorker('test', hci_socket=tmp_path / 'hci.sock')
-    await worker.start('test', 0)
+    await worker.start(ENDPOINT)
     assert await asyncio.to_thread(entered.wait, 5)
     await worker.close()
     assert not worker._thread.is_alive()
@@ -588,10 +592,8 @@ async def test_socket_close_cancels_pending_phy_connection(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_socket_worker_cancels_h4_drain_timer_before_unbinding(
-    monkeypatch, tmp_path
-):
-    """Host EOF can leave an H4 drain timer active when the radio task stops."""
+async def test_socket_worker_unbinds_before_ending_radio_io(monkeypatch, tmp_path):
+    """Host EOF detaches the PHY clock while H4 still has work to drain."""
     drain_started = asyncio.Event()
     clock = SimpleNamespace(now_us=0)
 
@@ -612,6 +614,7 @@ async def test_socket_worker_cancels_h4_drain_timer_before_unbinding(
         try:
             await asyncio.Future()
         finally:
+            assert asyncio.get_running_loop().clock is None
             await drain_started.wait()
 
     async def wait_closed(writer):
@@ -625,7 +628,7 @@ async def test_socket_worker_cancels_h4_drain_timer_before_unbinding(
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(5)
         try:
-            await worker.start('test', 0)
+            await worker.start(ENDPOINT)
             client.connect(str(worker.hci_socket))
             client.shutdown(socket.SHUT_WR)
             await asyncio.wait_for(asyncio.shield(worker.terminated), 5)
@@ -714,7 +717,7 @@ async def test_startup_barrier_gates_hci_and_releases_resources(
     try:
         # Startup must let the caller start the other PHY participants, even
         # while this worker is waiting for its first grant.
-        await asyncio.wait_for(worker.start('test', 0), 5)
+        await asyncio.wait_for(worker.start(ENDPOINT), 5)
         request = await asyncio.wait_for(phy.receive(12), 5)
         assert request == HEADER.pack(WAIT) + TIME.pack(0)
         if socket_mode:
