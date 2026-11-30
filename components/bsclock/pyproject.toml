@@ -27,7 +27,7 @@ bsclock = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -p no:asyncio"
 
 [tool.ruff]
 required-version = "==0.14.10"
