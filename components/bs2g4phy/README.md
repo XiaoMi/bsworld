@@ -70,7 +70,7 @@ Requests time out if the PHY stops responding. With a scheduler gate, the gate e
 
 Use `PhySimulation` to run several Python radios, external radio models, or native interference sources on one PHY. Reserve slots in order with `add_device()`, `add_interference(source)`, and, if needed, `add_clock()` before entering the async context. The allocation order fixes the device IDs for the run. `add_device()` returns a `PhyEndpoint` for a participant you start yourself. For an external simulator, use `simulation.sim_id` and `endpoint.dev_id` as launch arguments.
 
-Entering the context starts the PHY and connects its clock and interference participants. Inside the context, connect the participants you own and call `await simulation.synchronize()`. It waits for all devices to register and obtains the first time grant when a clock is present. A scheduler can bind the returned clock. Unbind the clock and close your participants before leaving the context. For a complete example, see [raw TX and RX](samples/tx_rx.py).
+Entering the context starts the PHY and connects its clock and interference participants. Inside the context, connect the participants you own and call `await simulation.synchronize()`. It waits for all devices to register and obtains the first time grant when a clock is present. A scheduler can bind the returned clock. Unbind the clock and close your participants before leaving the context. For a complete example, see [raw TX and RX](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/samples/tx_rx.py).
 
 To start just the PHY with an explicit device count, use the `PhyProcess` context manager. It accepts the same modem and channel settings as `phy_command()`. With no attenuation settings, the PHY uses its default channel model.
 

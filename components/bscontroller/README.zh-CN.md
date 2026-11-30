@@ -1,6 +1,6 @@
 # BSController
 
-[English](README.md) | 简体中文
+[English](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/README.md) | 简体中文
 
 BSController 是用于开发和测试蓝牙 Host 协议栈的软件低功耗蓝牙 Controller。Host 通过标准 H4 HCI 接入。多个 Controller 可以共享一个 [BabbleSim PHY](https://babblesim.github.io/)，测试设备发现、连接或 ISO 数据传输，并同时记录 HCI 和空口报文。
 
@@ -34,7 +34,7 @@ source .venv/bin/activate
 python -m pip install bscontroller
 ```
 
-从仓库安装源码的方法见[开发](#开发)。
+从仓库安装源码的方法见[开发](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/README.zh-CN.md#开发)。
 
 ## 独立运行 Controller
 
@@ -107,7 +107,7 @@ HCI Reset Command Complete: 04 0e 04 01 03 0c 00
 
 联测需要构造特定空口 PDU 时，可以向目标 Controller 传入 `tx_filter` 函数。Controller 用返回的 PDU 计算 CRC、发送并抓包。
 
-包还导出 `Radio`、`Phy`、`Received` 和 `hci` 中的报文类。`ControllerConfig` 用法见[配置](#配置)。
+包还导出 `Radio`、`Phy`、`Received` 和 `hci` 中的报文类。`ControllerConfig` 用法见[配置](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/README.zh-CN.md#配置)。
 
 在 `SimulationEventLoop` 上运行时，将 `bs2g4phy.PhySimulation` 传给 `async with RadioSession(simulation, controllers):`。会话为各 Controller 和 Host 时钟分配 PHY 编号，启动工作线程，并在首次同步后绑定时钟。退出时先解绑时钟并停止工作线程，再关闭 PHY。
 
@@ -247,7 +247,7 @@ CIS 每个启用的方向支持 BN（突发数）为 1，FT（刷新超时）为
 
 HCI 层与 Host 交换报文，Link Layer 执行 Controller 侧的协议流程，射频适配层通过 `bs2g4phy` 与 PHY 收发空口报文。协议行为遵循 [Bluetooth Core 6.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/architecture,-change-history,-and-conventions/architecture.html#UUID-37039e1f-e0cd-37ce-2cf0-15dd6e6cff2e)。
 
-<div align="center"><img src="docs/images/radio_controller_arch.svg" alt="各 BSController 在线程内运行 HCI 层、Link Layer、射频适配层和基于 BSClock 的事件循环，通过 BS2G4PHY 接入共享的 BabbleSim PHY。" width="80%"><br><em>图 1：共享同一 PHY 的多个 Controller</em></div>
+<div align="center"><img src="https://raw.githubusercontent.com/XiaoMi/bsworld/main/components/bscontroller/docs/images/radio_controller_arch.svg" alt="各 BSController 在线程内运行 HCI 层、Link Layer、射频适配层和基于 BSClock 的事件循环，通过 BS2G4PHY 接入共享的 BabbleSim PHY。" width="80%"><br><em>图 1：共享同一 PHY 的多个 Controller</em></div>
 
 Link Layer 分别管理广播、扫描、发起连接、同步、ACL 连接和等时组。每条 ACL 连接独立维护控制流程状态、加密状态和连接事件执行器。各角色由同一个调度器协调射频使用。
 
@@ -282,6 +282,6 @@ python -m pytest tests/qualification -n auto -v -rs    # 射频用例使用 BSIM
 python -m build                                        # 在 dist/ 生成 sdist 和 wheel
 ```
 
-认证测试使用独立实现的 Lower Tester 执行蓝牙测试规范中的 HCI 和 Link Layer 用例。覆盖范围、运行条件和日志位置见[测试指南](tests/README.zh-CN.md)。
+认证测试使用独立实现的 Lower Tester 执行蓝牙测试规范中的 HCI 和 Link Layer 用例。覆盖范围、运行条件和日志位置见[测试指南](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/tests/README.zh-CN.md)。
 
-许可证和第三方声明见 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
+许可证和第三方声明见 [LICENSE](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/LICENSE) 和 [NOTICE](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/NOTICE)。

@@ -1,6 +1,6 @@
 # BSController
 
-English | [简体中文](README.zh-CN.md)
+English | [简体中文](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/README.zh-CN.md)
 
 BSController is a software Bluetooth LE Controller for developing and testing Host stacks. Connect a Host over standard H4 HCI and run several Controllers on a shared [BabbleSim PHY](https://babblesim.github.io/) to test discovery, connections, or ISO traffic. Each run can record both HCI and radio traffic.
 
@@ -34,7 +34,7 @@ source .venv/bin/activate
 python -m pip install bscontroller
 ```
 
-See [Development](#development) to install a repository checkout.
+See [Development](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/README.md#development) to install a repository checkout.
 
 ## Standalone Controller
 
@@ -107,7 +107,7 @@ Pass `rf_pcap_file=Path(...)` to write the Controller's radio traffic to PCAPNG.
 
 For a test that changes an outgoing PDU, pass a callable as `tx_filter` to that Controller. Its return value is used for the PHY transmission, CRC and radio capture.
 
-The package also exposes `Radio`, `Phy`, `Received` and the HCI packet classes in `hci`. Controller settings are described under [Configuration](#configuration).
+The package also exposes `Radio`, `Phy`, `Received` and the HCI packet classes in `hci`. Controller settings are described under [Configuration](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/README.md#configuration).
 
 From a `SimulationEventLoop`, use `async with RadioSession(simulation, controllers):` with a `bs2g4phy.PhySimulation`. The session reserves PHY slots for the Controllers and Host clock, starts the workers, and binds the loop after startup synchronization. When it exits, it unbinds the clock and stops the workers before closing the PHY.
 
@@ -248,7 +248,7 @@ Each active CIS direction supports a burst number (BN) of 1 and a flush timeout 
 
 The HCI layer exchanges packets with the Host. The Link Layer implements the Controller procedures, and the radio adapter exchanges frames with the PHY through `bs2g4phy`. Protocol behavior follows [Bluetooth Core 6.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/architecture,-change-history,-and-conventions/architecture.html#UUID-37039e1f-e0cd-37ce-2cf0-15dd6e6cff2e).
 
-<div align="center"><img src="docs/images/radio_controller_arch.svg" alt="Each BSController has an HCI layer, Link Layer and radio adapter on its own BSClock-based event loop. BS2G4PHY connects the workers to a shared BabbleSim PHY." width="80%"><br><em>Figure 1: Controllers on a shared PHY</em></div>
+<div align="center"><img src="https://raw.githubusercontent.com/XiaoMi/bsworld/main/components/bscontroller/docs/images/radio_controller_arch.svg" alt="Each BSController has an HCI layer, Link Layer and radio adapter on its own BSClock-based event loop. BS2G4PHY connects the workers to a shared BabbleSim PHY." width="80%"><br><em>Figure 1: Controllers on a shared PHY</em></div>
 
 The Link Layer has separate managers for advertising, scanning, initiating connections, synchronization, ACL connections, and isochronous groups. Each ACL connection keeps its own control-procedure state, encryption state and event executor. A single scheduler coordinates radio use across the roles.
 
@@ -283,6 +283,6 @@ python -m pytest tests/qualification -n auto -v -rs    # Radio cases use BSIM_OU
 python -m build                                        # sdist and wheel in dist/
 ```
 
-The qualification suite uses independent lower testers to exercise HCI and Link Layer cases from the Bluetooth test specifications. See the [test guide](tests/README.md) for coverage, setup and logs.
+The qualification suite uses independent lower testers to exercise HCI and Link Layer cases from the Bluetooth test specifications. See the [test guide](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/tests/README.md) for coverage, setup and logs.
 
-Licensing and third-party notices are in [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Licensing and third-party notices are in [LICENSE](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/LICENSE) and [NOTICE](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/NOTICE).
