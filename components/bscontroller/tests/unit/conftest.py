@@ -7,12 +7,12 @@ import asyncio
 import os
 
 import pytest
+from bs2g4phy import PhyConnection
 
 from bscontroller import hci
 from bscontroller.hci.backend import RadioBackend
 from bscontroller.hci.controller import Controller
 from bscontroller.linklayer.connection import Connection
-from bscontroller.radio.babblesim import PhyConnection
 from tests.support import LE_EVENT_MASK_V1
 from tests.unit.helpers import PARAMETERS, FakeRadio
 

@@ -8,22 +8,17 @@ import json
 import socket
 import struct
 import time
+from contextlib import suppress
 from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from bs2g4phy.protocol import DISCONNECT, HEADER, TIME, WAIT, WAIT_END
 
 from bscontroller.config import ControllerConfig
 from bscontroller.hci.controller import Controller
-from bscontroller.radio.babblesim import (
-    DISCONNECT,
-    HEADER,
-    TIME,
-    WAIT,
-    WAIT_END,
-    BabbleSimRadio,
-)
+from bscontroller.radio.babblesim import BabbleSimRadio
 from bscontroller.runtime.worker import RadioControllerWorker
 
 
@@ -101,7 +96,7 @@ async def test_hci_runs_in_owner_thread_only_after_phy_ack(
     worker.set_packet_sink(SimpleNamespace(on_packet=receive))
     try:
         await worker.start('test', 0)
-        assert worker._loop.radio_selector.max_step_us == max_step_us
+        assert worker._loop.max_step_us == max_step_us
         assert not worker.terminated.done()
         assert await asyncio.to_thread(entered.wait, 5)
         worker.on_packet(bytes.fromhex('01030c00'))
@@ -593,6 +588,59 @@ async def test_socket_close_cancels_pending_phy_connection(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
+async def test_socket_worker_cancels_h4_drain_timer_before_unbinding(
+    monkeypatch, tmp_path
+):
+    """Host EOF can leave an H4 drain timer active when the radio task stops."""
+    drain_started = asyncio.Event()
+    clock = SimpleNamespace(now_us=0)
+
+    def advance_to_us(target_us):
+        clock.now_us = target_us
+        return target_us
+
+    clock.advance_to_us = advance_to_us
+    radio = SimpleNamespace(
+        now_us=0,
+        connect=AsyncMock(),
+        synchronize=AsyncMock(),
+        bind_loop=lambda loop: loop.bind_clock(clock),
+        close=Mock(),
+    )
+
+    async def advance_radio(*args):
+        try:
+            await asyncio.Future()
+        finally:
+            await drain_started.wait()
+
+    async def wait_closed(writer):
+        drain_started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr('bscontroller.runtime.worker.BabbleSimRadio', lambda: radio)
+    monkeypatch.setattr(RadioControllerWorker, '_advance_radio', advance_radio)
+    monkeypatch.setattr(asyncio.StreamWriter, 'wait_closed', wait_closed)
+    worker = RadioControllerWorker('test', hci_socket=tmp_path / 'hci.sock')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(5)
+        try:
+            await worker.start('test', 0)
+            client.connect(str(worker.hci_socket))
+            client.shutdown(socket.SHUT_WR)
+            await asyncio.wait_for(asyncio.shield(worker.terminated), 5)
+            assert drain_started.is_set()
+        finally:
+            if not drain_started.is_set() and worker._loop is not None:
+                with suppress(RuntimeError):
+                    worker._loop.call_soon_threadsafe(drain_started.set)
+            await worker.close()
+
+    assert not worker.hci_socket.exists()
+    radio.close.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_socket_mode_rejects_cross_thread_packet_api(tmp_path):
     """In socket mode the in-process packet API is rejected.
 
@@ -653,7 +701,7 @@ async def test_startup_barrier_gates_hci_and_releases_resources(
     original = Controller.on_packet
 
     def on_packet(controller, packet):
-        assert device.controller_loop is not None
+        assert device.request_gate is not None
         handled.append(radio.now_us)
         original(controller, packet)
         delivered.set()
@@ -675,7 +723,7 @@ async def test_startup_barrier_gates_hci_and_releases_resources(
         else:
             worker.on_packet(bytes.fromhex('01030c00'))
         assert handled == []
-        assert worker._loop.radio_selector.clock is None
+        assert worker._loop.clock is None
         if outcome == 'ack':
             await phy.send(HEADER.pack(WAIT_END))
             assert await asyncio.to_thread(delivered.wait, 5)

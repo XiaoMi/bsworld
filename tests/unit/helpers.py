@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
-from bscontroller.runtime.event_loop import RadioEventLoop
+from bsclock import SimulationEventLoop
 
 from bsworld.env import Env
 
@@ -69,7 +69,7 @@ def bind_test_clock(on_advance: Callable[[], None]) -> Iterator[list[int]]:
             return target_us
 
     loop = asyncio.get_running_loop()
-    assert isinstance(loop, RadioEventLoop)
+    assert isinstance(loop, SimulationEventLoop)
     loop.bind_clock(Clock())
     try:
         yield targets

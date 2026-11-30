@@ -12,9 +12,16 @@ from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
-from . import EllisysCapture, RadioController, RadioEventLoop, RadioSession, __version__
+from bs2g4phy import PhyProcess
+
+from . import (
+    EllisysCapture,
+    RadioController,
+    RadioSession,
+    SimulationEventLoop,
+    __version__,
+)
 from .config import ControllerConfig
-from .runtime import PhyProcess
 
 
 def controller_addresses(first: str, count: int) -> list[str]:
@@ -145,8 +152,9 @@ def main():
             len(args.hci_socket) + 1,
             directory=args.bsim_dir,
             log_dir=args.log_dir,
+            attenuation_db=45,
         )
-        loop_factory = partial(RadioEventLoop, realtime=args.realtime)
+        loop_factory = partial(SimulationEventLoop, realtime=args.realtime)
         with phy, asyncio.Runner(loop_factory=loop_factory) as runner:
             runner.run(run(args))
     except asyncio.CancelledError:

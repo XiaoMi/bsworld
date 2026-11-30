@@ -19,11 +19,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from bsclock import SimulationEventLoop
 from bscontroller import ControllerConfig
-from bscontroller.runtime.event_loop import RadioEventLoop
 from tests.unit.helpers import make_env
 
-from bsworld.backends import babblesim
 from bsworld.devices import BSController
 from bsworld.interference import (
     StaticAttenuation,
@@ -90,10 +89,11 @@ async def test_start_binds_clock_after_device_registration(
     class FakeClock:
         now_us = 0
 
-        def bind(self, loop) -> None:
-            assert loop.radio_selector.clock is None
-            events.append("bind")
-            loop.bind_clock(self)
+        def advance_to_us(self, target_us: int) -> int:
+            assert target_us == 0
+            assert loop.clock is None
+            events.append("first grant")
+            return target_us
 
     topo.bsim.clock = FakeClock()
     monkeypatch.setattr(topo.bsim, "start", AsyncMock())
@@ -110,11 +110,11 @@ async def test_start_binds_clock_after_device_registration(
     monkeypatch.setattr(topo.bsim, "finish", lambda: None)
 
     loop = asyncio.get_running_loop()
-    assert isinstance(loop, RadioEventLoop)
+    assert isinstance(loop, SimulationEventLoop)
     await topo.start()
     try:
-        assert events == ["hci ready", "registered", "bind"]
-        assert loop.radio_selector.clock is topo.bsim.clock
+        assert events == ["hci ready", "registered", "first grant"]
+        assert loop.clock is topo.bsim.clock
         with pytest.raises(RuntimeError, match="cannot modify a topology"):
             topo.add_controller()
         with pytest.raises(RuntimeError, match="cannot modify a topology"):
@@ -123,7 +123,7 @@ async def test_start_binds_clock_after_device_registration(
             topo.add_burst_interference(2402.0)
     finally:
         await topo.stop()
-    assert loop.radio_selector.clock is None
+    assert loop.clock is None
 
 
 async def test_start_rolls_back_when_second_controller_fails(
@@ -138,7 +138,7 @@ async def test_start_rolls_back_when_second_controller_fails(
 
     def spawn_phy(name, argv, **options):
         assert name == "bs_2G4_phy_v1"
-        sim_dir.mkdir(parents=True)
+        assert sim_dir.is_dir()
         (sim_dir / "2G4.phy.lock").touch()
         events.append("PHY started")
         return SimpleNamespace(alive=lambda: True)
@@ -156,13 +156,12 @@ async def test_start_rolls_back_when_second_controller_fails(
             events.append(f"{self.name} closed")
 
     monkeypatch.setattr("bscontroller.RadioController", Worker)
-    monkeypatch.setattr(babblesim, "check_babblesim_ready", lambda env: None)
-    monkeypatch.setattr(topo.bsim, "prepare", lambda: None)
+    monkeypatch.setattr(topo.bsim, "check_deps_ready", lambda: None)
     monkeypatch.setattr(topo.pm, "spawn", spawn_phy)
     monkeypatch.setattr(topo.pm, "cleanup", lambda: events.append("PHY stopped"))
 
     loop = asyncio.get_running_loop()
-    assert isinstance(loop, RadioEventLoop)
+    assert isinstance(loop, SimulationEventLoop)
     try:
         with pytest.raises(RuntimeError) as failure:
             await topo.start()
@@ -176,7 +175,7 @@ async def test_start_rolls_back_when_second_controller_fails(
             "hci0 closed",
             "PHY stopped",
         ]
-        assert loop.radio_selector.clock is None
+        assert loop.clock is None
         assert topo.bsim.clock is None
         assert not sim_dir.exists()
         assert (topo.test_log_dir / "babblesim" / "ellisys.bttrp").is_file()

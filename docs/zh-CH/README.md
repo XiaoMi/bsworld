@@ -56,7 +56,7 @@ cd bsworld
 export BSWORLD_ROOT="$PWD"
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e components/bscontroller -e '.[test]'
+python -m pip install -r requirements-dev.txt
 ```
 
 运行开发检查。

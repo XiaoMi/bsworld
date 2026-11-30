@@ -1,199 +1,60 @@
-# Adapted for the independent BSController package.
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Discrete asyncio clocks and idle PHY boundaries for Hosts and Controllers."""
+"""Controller-specific PHY admission and interruptible FIFO I/O."""
 
 from __future__ import annotations
 
 import asyncio
 import select
-import selectors
 import socket
 import time
 from threading import Event
-from typing import Any, Protocol
 
-from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND
+from bsclock import DEFAULT_MAX_STEP_US, SimulationClock, SimulationEventLoop
 
-# Maximum idle simulation step; implementation policy in microseconds.
-DEFAULT_MAX_STEP_US = 1000
-
-
-class RadioClock(Protocol):
-    @property
-    def now_us(self) -> int: ...
-
-    def advance_to_us(self, target_us: int) -> int: ...
+__all__ = [
+    'ControllerEventLoop',
+    'DEFAULT_MAX_STEP_US',
+    'SimulationClock',
+    'SimulationEventLoop',
+]
 
 
-class RadioSelector(selectors.BaseSelector):
-    def __init__(
-        self, selector: selectors.BaseSelector, max_step_us: int, *, realtime=False
-    ):
-        if max_step_us <= 0:
-            raise ValueError('max_step_us must be positive')
-        self.delegate = selector
-        self.clock: RadioClock | None = None
-        self.max_step_us = max_step_us
-        self.realtime = realtime
-        # Wall-clock time paired with a simulation time; set at the first step.
-        self._origin: tuple[float, int] | None = None
-
-    def register(self, fileobj: Any, events: int, data: Any = None):
-        return self.delegate.register(fileobj, events, data)
-
-    def unregister(self, fileobj: Any):
-        return self.delegate.unregister(fileobj)
-
-    def modify(self, fileobj: Any, events: int, data: Any = None):
-        return self.delegate.modify(fileobj, events, data)
-
-    def get_map(self):
-        return self.delegate.get_map()
-
-    def close(self) -> None:
-        self.delegate.close()
-
-    def select(self, timeout: float | None = None):
-        if self.clock is None:
-            return self.delegate.select(timeout)
-        # Drain ready I/O before advancing simulation time, so machine load does
-        # not decide which callbacks run before an RF operation.
-        ready = self.delegate.select(0)
-        if ready or timeout == 0:
-            return ready
-        step_us = (
-            self.max_step_us
-            if timeout is None
-            else min(
-                self.max_step_us, round(max(0, timeout) * PHY_TIME_UNITS_PER_SECOND)
-            )
-        )
-        if step_us > 0:
-            before = self.clock.now_us
-            if self.realtime and (ready := self._wait_for_wall_clock(before + step_us)):
-                return ready
-            if self.clock.advance_to_us(before + step_us) <= before:
-                raise RuntimeError('BabbleSim clock did not advance')
-        # A PHY grant can make socket/FIFO work ready; poll again at the new time.
-        return self.delegate.select(0)
-
-    def _wait_for_wall_clock(self, target_us: int):
-        """Hold the clock until wall-clock time reaches target_us; return early I/O."""
-        now = time.monotonic()
-        if self._origin is None:
-            self._origin = (now, self.clock.now_us)
-        wall, simulated = self._origin
-        due = wall + (target_us - simulated) / PHY_TIME_UNITS_PER_SECOND
-        if due <= now:
-            # Behind wall-clock time: continue from now instead of catching up.
-            self._origin = (now, target_us)
-            return []
-        return self.delegate.select(due - now)
-
-
-class RadioEventLoop(asyncio.SelectorEventLoop):
-    """The Host waits for its own ACK; Controller threads keep their own clocks."""
-
-    selector_type = RadioSelector
-
-    def __init__(self, max_step_us: int = DEFAULT_MAX_STEP_US, *, realtime=False):
-        self.radio_selector = self.selector_type(
-            selectors.DefaultSelector(), max_step_us, realtime=realtime
-        )
-        super().__init__(selector=self.radio_selector)
-        self._wall_clock_resolution = self._clock_resolution
-
-    def time(self) -> float:
-        clock = self.radio_selector.clock
-        return (
-            time.monotonic()
-            if clock is None
-            else clock.now_us / PHY_TIME_UNITS_PER_SECOND
-        )
-
-    def bind_clock(self, clock: RadioClock) -> None:
-        if self.radio_selector.clock is not None:
-            raise RuntimeError('a radio clock is already bound')
-        # Wall-time deadlines must not cross into the simulation time domain.
-        if any(not timer.cancelled() for timer in self._scheduled):
-            raise RuntimeError('cannot bind a radio clock with active timers')
-        self.radio_selector.clock = clock
-        self.radio_selector._origin = None
-        # Allow float roundoff at a due timer without admitting the next tick.
-        self._clock_resolution = 0.5 / PHY_TIME_UNITS_PER_SECOND
-
-    def unbind_clock(self) -> None:
-        self.radio_selector.clock = None
-        self._clock_resolution = self._wall_clock_resolution
-
-    def run_forever(self) -> None:
-        try:
-            super().run_forever()
-        except BaseException:
-            if self.radio_selector.clock is not None:
-                self.unbind_clock()
-            raise
-
-
-class ControllerSelector(RadioSelector):
-    """Admit a PHY transaction only after all current ready work has drained."""
-
-    def __init__(
-        self, selector: selectors.BaseSelector, max_step_us: int, *, realtime=False
-    ):
-        super().__init__(selector, max_step_us, realtime=realtime)
-        self.pending: tuple[int, asyncio.Future[int | None]] | None = None
-
-    def select(self, timeout: float | None = None):
-        if self.pending is None:
-            return super().select(timeout)
-        ready = self.delegate.select(0)
-        if ready or timeout == 0:
-            return ready
-        start_us, admitted = self.pending
-        # Admit RF only after ready callbacks have drained. Pass the next software
-        # deadline along so address search can yield to an earlier timer.
-        deadline = (
-            self.clock.now_us + round(timeout * PHY_TIME_UNITS_PER_SECOND)
-            if self.clock is not None and timeout is not None
-            else None
-        )
-        if deadline is not None and deadline < start_us:
-            # A software timer preceding a scheduled RF start must run first.
-            return super().select(timeout)
-        self.pending = None
-        admitted.set_result(deadline)
-        return []
-
-
-class ControllerEventLoop(RadioEventLoop):
+class ControllerEventLoop(SimulationEventLoop):
     """One Controller's discrete clock, idle request gate and interruptible PHY I/O."""
 
-    selector_type = ControllerSelector
-    radio_selector: ControllerSelector
-
     def __init__(self, max_step_us: int = DEFAULT_MAX_STEP_US):
-        super().__init__(max_step_us)
+        self._pending_request: tuple[int, asyncio.Future[int | None]] | None = None
+        super().__init__(max_step_us, on_idle=self._admit_phy_request)
         self._interrupt_read, self._interrupt_write = socket.socketpair()
         self._interrupt_read.setblocking(False)
         self._interrupt_write.setblocking(False)
         self.interrupted = Event()
 
+    def _admit_phy_request(self, deadline_us: int | None) -> bool:
+        if self._pending_request is None:
+            return False
+        start_us, admitted = self._pending_request
+        if deadline_us is not None and deadline_us < start_us:
+            return False
+        self._pending_request = None
+        admitted.set_result(deadline_us)
+        return True
+
     async def before_phy_request(self, start_us: int = 0) -> int | None:
         if self.interrupted.is_set():
             raise asyncio.CancelledError
-        if self.radio_selector.pending is not None:
+        if self._pending_request is not None:
             raise RuntimeError('a Controller can have only one pending PHY request')
         admitted = self.create_future()
         pending = (start_us, admitted)
-        self.radio_selector.pending = pending
+        self._pending_request = pending
         try:
             return await admitted
         finally:
-            if self.radio_selector.pending is pending:
-                self.radio_selector.pending = None
+            if self._pending_request is pending:
+                self._pending_request = None
 
     def wait_for_phy_io(self, fd: int, *, write: bool, deadline: float) -> None:
         if self.interrupted.is_set():

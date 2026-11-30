@@ -2,15 +2,15 @@
 
 English | [简体中文](README.zh-CN.md)
 
-BSController is a Bluetooth LE Controller written in Python. Host stacks connect over standard H4 HCI, and Controllers exchange radio packets through a shared [BabbleSim PHY](https://babblesim.github.io/). The PHY advances a discrete simulation clock for reproducible timing.
+BSController is a software Bluetooth LE Controller for developing and testing Host stacks. Connect a Host over standard H4 HCI and run several Controllers on a shared [BabbleSim PHY](https://babblesim.github.io/) to test discovery, connections, or ISO traffic. Each run can record both HCI and radio traffic.
 
 ## Quick start
 
-BSController requires Linux, Python 3.11 or newer, and a BabbleSim build. Install the build tools on Ubuntu 24.04 x86_64.
+BSController requires Linux, Python 3.11 or newer, and a BabbleSim build. If you already have a build, set `BSIM_OUT_PATH` to the output directory containing `bin/` and `lib/`. To build it on Ubuntu 24.04 x86_64, install the tools below.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y git repo build-essential gcc-multilib g++-multilib python3-venv
+sudo apt-get install -y git repo build-essential gcc-multilib g++-multilib gawk python3-venv
 ```
 
 Fetch BabbleSim and build the PHY, modem and channel models.
@@ -26,13 +26,15 @@ make -j"$(nproc)" ext_2G4_phy_v1 ext_2G4_modem_BLE_simple ext_2G4_channel_multia
 
 Keep `BSIM_OUT_PATH` exported in the shell used to run BSController. Other checkout and build options are covered in the BabbleSim [fetching](https://babblesim.github.io/fetching.html) and [building](https://babblesim.github.io/building.html) guides.
 
-Return to the BSController directory to install the package.
+Install BSController from PyPI in your project environment.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install .
+python -m pip install bscontroller
 ```
+
+See [Development](#development) to install a repository checkout.
 
 ## Standalone Controller
 
@@ -60,9 +62,10 @@ bscontroller serve --hci-socket /tmp/radio.sock --realtime
 
 ### Using BSController with BlueZ
 
-To discover one BlueZ adapter from another, start two Controllers in real time.
+Install BlueZ and `socat`, then start two Controllers in real time to discover one adapter from the other.
 
 ```sh
+sudo apt-get install -y bluez socat
 bscontroller serve --hci-socket /tmp/radio0.sock /tmp/radio1.sock --realtime
 ```
 
@@ -81,25 +84,14 @@ In `bluetoothctl`, use `select F0:F1:F2:F3:F4:01` to select the advertising adap
 
 Create a `RadioController` inside a running asyncio event loop. It runs the Controller in a dedicated thread. `RadioSession` starts and stops that thread and attaches the Controller to a running PHY.
 
-For this example, start the PHY with `sim_id` set to `example` and two device slots. The Controller uses device `0`, and the Host clock uses device `1`.
+[hci_reset.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/hci_reset.py) starts a local PHY with one slot for the Controller and one for the Host clock. It opens the HCI socket, sends HCI Reset and checks Command Complete. Download the script or use the copy under `samples/` in the source distribution, then run it from that directory.
 
-```python
-import asyncio
-from pathlib import Path
+```sh
+python hci_reset.py
+```
 
-from bscontroller import RadioController, RadioEventLoop, RadioSession
-
-
-async def main():
-    controller = RadioController(
-        "controller", "F0:F1:F2:F3:F4:01", hci_socket=Path("/tmp/radio.sock")
-    )
-    async with RadioSession("example", [(0, controller)], clock_dev_id=1):
-        await controller.terminated
-
-
-with asyncio.Runner(loop_factory=RadioEventLoop) as runner:
-    runner.run(main())
+```text
+HCI Reset Command Complete: 04 0e 04 01 03 0c 00
 ```
 
 Choose the Host connection when creating the Controller.
@@ -119,18 +111,27 @@ The package also exposes `Radio`, `Phy`, `Received` and the HCI packet classes i
 
 When managing the simulation from Python, keep the PHY running for the lifetime of the session.
 
-- Start the PHY with `bscontroller.runtime.PhyProcess` before entering `RadioSession`.
-- To run the Host on simulation time, use a `RadioEventLoop` and give its clock a `clock_dev_id` distinct from the Controller device IDs.
+- Start the PHY with `bs2g4phy.PhyProcess` before entering `RadioSession`. Pass `attenuation_db=45` to use the same channel settings as `bscontroller serve`.
+- To run the Host on simulation time, use a `SimulationEventLoop` and give its clock a `clock_dev_id` distinct from the Controller device IDs.
 - Exiting `RadioSession` stops the Controllers before closing its Host clock connection. Exit `PhyProcess` after the session ends.
 
 For a topology that also starts external firmware, register the radio devices first.
-Create the clock with `BabbleSimClock.for_device(phy.state_dir, clock_id)`, await
-`clock.connect()`, then call `clock.bind(loop)` to wait for the first PHY grant.
+Create the clock with `bs2g4phy.BabbleSimClock.for_device(phy.state_dir, clock_id)`,
+await `clock.connect()`, then call `clock.advance_to_us(0)` to receive the first
+PHY grant and `loop.bind_clock(clock)` to bind the loop.
 Unbind the clock from the loop before stopping the devices and closing the clock.
 `bscontroller.radio.PHY_TIME_UNITS_PER_SECOND` converts the clock’s microsecond timestamps to and from seconds.
-`BabbleSimClock` and `phy_command` are available from `bscontroller.runtime`.
+`phy_command` is available from `bs2g4phy`.
 
-For runnable examples of LE advertising, connection management, ISO data and concurrent roles, see the [Bumble Host samples](samples/README.md).
+## Bumble Host samples
+
+Follow the [sample setup](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller/samples#run-a-sample), then run the command from the same directory to start an advertiser and a scanner. Each uses its own Controller.
+
+```sh
+python -m samples.advertise_scan
+```
+
+The sample checks that the scanner discovers the advertiser. The [sample guide](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller/samples) covers GATT, periodic advertising, ISO, and concurrent roles.
 
 ## Configuration
 
@@ -278,8 +279,10 @@ The PHY grants one device at a time and waits for its next request. For events a
     └── qualification/    # HCI and Link Layer specification tests
 ```
 
+Run these commands from `components/bscontroller` in the repository checkout.
+
 ```sh
-python -m pip install -e '.[test]'
+python -m pip install -r requirements-dev.txt
 python -m pytest tests/unit -n auto -q
 python -m pytest tests/qualification -n auto -v -rs     # Radio cases use BSIM_OUT_PATH
 python -m build                                        # sdist and wheel in dist/

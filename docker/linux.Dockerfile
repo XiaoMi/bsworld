@@ -78,7 +78,7 @@ COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/bsworld/
 # Git metadata is excluded from images; CI supplies the Git-derived version.
 ARG BSWORLD_VERSION=0+local
 RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_BSWORLD="$BSWORLD_VERSION" \
-    python -m pip install -e components/bscontroller -e '.[test]'
+    python -m pip install -r requirements-dev.txt
 USER root
 # These are the runtime counterparts of the firmware stages' development packages.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

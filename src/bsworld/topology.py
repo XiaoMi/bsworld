@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from bscontroller import RadioEventLoop
+from bsclock import SimulationEventLoop
 
 from .backends.babblesim import BabbleSimBackend
 from .devices.bscontroller import BSController
@@ -37,6 +37,7 @@ from .interference import (
     InterferenceRef,
     InterferenceSource,
     InterfType,
+    PathEndpoint,
     PlaybackInterference,
     StaticAttenuation,
     TimedAttenuation,
@@ -60,7 +61,9 @@ class BluetoothTopology:
     test_log_dir: Path
     pm: ProcessManager = field(default_factory=ProcessManager)
     bsim: BabbleSimBackend = field(init=False)
-    _event_loop: RadioEventLoop | None = field(default=None, init=False, repr=False)
+    _event_loop: SimulationEventLoop | None = field(
+        default=None, init=False, repr=False
+    )
     _uml_guests: list[UmlGuest] = field(default_factory=list, init=False, repr=False)
     _uml_scheduler: TimeTravelScheduler | None = field(
         default=None, init=False, repr=False
@@ -143,8 +146,8 @@ class BluetoothTopology:
         default_db: float = 60.0,
         extra_db: float = 0.0,
         matrix_file: "Path | None" = None,
-        static_paths: "list[StaticAttenuation] | None" = None,
-        timed_paths: "list[TimedAttenuation] | None" = None,
+        static_paths: "list[StaticAttenuation[PathEndpoint]] | None" = None,
+        timed_paths: "list[TimedAttenuation[PathEndpoint]] | None" = None,
     ) -> None:
         """Configure PHY channel attenuation (multiatt model).
 
@@ -241,11 +244,12 @@ class BluetoothTopology:
                 await self.bsim.wait_for_devices_registered()
                 if self.bsim.clock is not None:
                     loop = asyncio.get_running_loop()
-                    if not isinstance(loop, RadioEventLoop):
+                    if not isinstance(loop, SimulationEventLoop):
                         raise RuntimeError(
                             "the active asyncio event loop is not BSIM-aware"
                         )
-                    self.bsim.clock.bind(loop)
+                    self.bsim.clock.advance_to_us(0)
+                    loop.bind_clock(self.bsim.clock)
                     self._event_loop = loop
             except BaseException as exc:
                 try:

@@ -1,9 +1,11 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-# Build and check the bsworld and bscontroller distributions on every change.
+# Build and check the Python distributions on every change.
 # A GitHub release publishes one of them to PyPI with Trusted Publishing:
 #   v<version>              -> bsworld
+#   bs2g4phy-v<version>     -> bs2g4phy
+#   bsclock-v<version>    -> bsclock
 #   bscontroller-v<version> -> bscontroller
 
 name: PyPI
@@ -38,6 +40,12 @@ jobs:
           - package: bscontroller
             path: components/bscontroller
             tag_prefix: bscontroller-v
+          - package: bsclock
+            path: components/bsclock
+            tag_prefix: bsclock-v
+          - package: bs2g4phy
+            path: components/bs2g4phy
+            tag_prefix: bs2g4phy-v
     env:
       PACKAGE: ${{ matrix.package }}
       PACKAGE_PATH: ${{ matrix.path }}
@@ -84,6 +92,48 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+
+  publish-bs2g4phy:
+    name: Publish bs2g4phy to PyPI
+    needs: build
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'bs2g4phy-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi-bs2g4phy
+      url: https://pypi.org/project/bs2g4phy/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-bs2g4phy
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  publish-bsclock:
+    name: Publish bsclock to PyPI
+    needs: build
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'bsclock-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi-bsclock
+      url: https://pypi.org/project/bsclock/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-bsclock
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   publish-bscontroller:
     name: Publish bscontroller to PyPI

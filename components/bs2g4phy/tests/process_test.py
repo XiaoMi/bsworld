@@ -14,9 +14,12 @@ Tests manipulate the environment and a temporary filesystem via monkeypatch and
 ``tmp_path``; they touch no real BabbleSim install.
 """
 
+from subprocess import TimeoutExpired
+from unittest.mock import Mock, call
+
 import pytest
 
-from bscontroller.runtime import find_phy, phy_command
+from bs2g4phy import PhyProcess, find_phy, missing_outputs, phy_command
 
 
 def test_find_phy_uses_babblesim_output_path(monkeypatch, tmp_path):
@@ -78,15 +81,14 @@ def test_find_phy_requires_configured_output(monkeypatch, value):
         2. Call ``find_phy()`` with no explicit directory.
 
     Expected:
-        - ``ValueError`` mentioning 'set BSIM_OUT_PATH' is raised for both the
-          unset and empty cases.
+        - ``ValueError`` describes both ways to supply the build directory.
     """
     if value is None:
         monkeypatch.delenv('BSIM_OUT_PATH', raising=False)
     else:
         monkeypatch.setenv('BSIM_OUT_PATH', value)
 
-    with pytest.raises(ValueError, match='set BSIM_OUT_PATH'):
+    with pytest.raises(ValueError, match='set BSIM_OUT_PATH or pass directory='):
         find_phy()
 
 
@@ -131,3 +133,77 @@ def test_phy_command_selects_channel_arguments_without_overriding_defaults(tmp_p
         '-dump',
         '-dump_imm',
     ]
+
+
+@pytest.mark.parametrize('mode', [None, 0o644])
+def test_missing_outputs_checks_only_requested_paths(tmp_path, mode):
+    executable = tmp_path / 'bin' / 'phy'
+    library = tmp_path / 'lib' / 'channel.so'
+    executable.parent.mkdir()
+    library.parent.mkdir()
+    library.touch()
+    if mode is not None:
+        executable.touch(mode=mode)
+
+    assert missing_outputs(tmp_path, ['lib/channel.so']) == []
+    assert missing_outputs(tmp_path, ['bin/phy', 'lib/channel.so']) == [str(executable)]
+
+
+@pytest.mark.parametrize(
+    'options',
+    [
+        {},
+        {
+            'attenuation_db': 37,
+            'extra_attenuation_db': 3,
+            'dump': True,
+            'modem': 'other',
+        },
+    ],
+)
+def test_phy_process_passes_channel_and_modem_options(tmp_path, monkeypatch, options):
+    binary = tmp_path / 'bin' / 'bs_2G4_phy_v1'
+    binary.parent.mkdir()
+    binary.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    binary.chmod(0o755)
+    monkeypatch.setattr(
+        'bs2g4phy.process.simulation_directory',
+        lambda sim_id, *, root=None: (tmp_path if root is None else root) / sim_id,
+    )
+    if options:
+        options = {**options, 'matrix_file': tmp_path / 'matrix.txt'}
+
+    with PhyProcess('sim', 2, directory=tmp_path, log_dir=tmp_path, **options):
+        pass
+
+    expected = phy_command(binary, 'sim', 2, **options)
+    assert (tmp_path / 'phy.log').read_text().splitlines() == expected[1:]
+
+
+@pytest.mark.parametrize('terminate_times_out', [False, True])
+def test_phy_process_terminates_immediately_on_error(
+    tmp_path, monkeypatch, terminate_times_out
+):
+    binary = tmp_path / 'bin' / 'bs_2G4_phy_v1'
+    binary.parent.mkdir()
+    binary.touch(mode=0o755)
+    monkeypatch.setattr(
+        'bs2g4phy.process.simulation_directory',
+        lambda sim_id, *, root=None: (tmp_path if root is None else root) / sim_id,
+    )
+    process = Mock()
+    process.poll.return_value = None
+    expected = [call.poll(), call.terminate(), call.wait(timeout=1)]
+    if terminate_times_out:
+        process.wait.side_effect = [TimeoutExpired(binary, 1), -9]
+        expected.extend((call.kill(), call.wait()))
+    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', Mock(return_value=process))
+    failure = RuntimeError('simulation failed')
+
+    with pytest.raises(RuntimeError) as error:
+        with PhyProcess('sim', 2, directory=tmp_path, log_dir=tmp_path) as phy:
+            raise failure
+
+    assert error.value is failure
+    assert process.mock_calls == expected
+    assert not phy.state_dir.exists()

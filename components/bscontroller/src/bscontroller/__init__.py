@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from .radio.base import Radio as Radio
     from .radio.base import Received as Received
     from .runtime.capture import EllisysCapture as EllisysCapture
-    from .runtime.event_loop import RadioEventLoop as RadioEventLoop
+    from .runtime.event_loop import SimulationEventLoop as SimulationEventLoop
     from .runtime.session import BabbleSimSession as RadioSession
     from .runtime.worker import RadioControllerWorker as RadioController
 
@@ -27,7 +27,7 @@ _EXPORTS = {
     'Phy': ('.radio.base', 'Phy'),
     'Radio': ('.radio.base', 'Radio'),
     'Received': ('.radio.base', 'Received'),
-    'RadioEventLoop': ('.runtime.event_loop', 'RadioEventLoop'),
+    'SimulationEventLoop': ('.runtime.event_loop', 'SimulationEventLoop'),
     'RadioSession': ('.runtime.session', 'BabbleSimSession'),
     'RadioController': ('.runtime.worker', 'RadioControllerWorker'),
 }
@@ -53,7 +53,7 @@ __all__ = [
     'Phy',
     'Radio',
     'RadioController',
-    'RadioEventLoop',
+    'SimulationEventLoop',
     'RadioSession',
     'Received',
     'hci',

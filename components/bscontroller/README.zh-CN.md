@@ -2,15 +2,15 @@
 
 [English](README.md) | 简体中文
 
-BSController 是用 Python 实现的低功耗蓝牙 Controller。Host 通过标准 H4 HCI 接入，多个 Controller 通过同一个 [BabbleSim PHY](https://babblesim.github.io/) 收发空口报文。PHY 按离散步进推进仿真时钟，使协议时序可复现。
+BSController 是用于开发和测试蓝牙 Host 协议栈的软件低功耗蓝牙 Controller。Host 通过标准 H4 HCI 接入。多个 Controller 可以共享一个 [BabbleSim PHY](https://babblesim.github.io/)，测试设备发现、连接或 ISO 数据传输，并同时记录 HCI 和空口报文。
 
 ## 快速开始
 
-BSController 需要 Linux、Python 3.11 或更高版本，以及编译好的 BabbleSim。以 Ubuntu 24.04 x86_64 为例，先安装构建工具。
+BSController 需要 Linux、Python 3.11 或更高版本，以及编译好的 BabbleSim。已有构建时，将 `BSIM_OUT_PATH` 指向包含 `bin/` 和 `lib/` 的输出目录。在 Ubuntu 24.04 x86_64 上从源码编译时，先安装下列工具。
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y git repo build-essential gcc-multilib g++-multilib python3-venv
+sudo apt-get install -y git repo build-essential gcc-multilib g++-multilib gawk python3-venv
 ```
 
 获取 BabbleSim 源码并编译 PHY、调制解调器和信道模型。
@@ -26,13 +26,15 @@ make -j"$(nproc)" ext_2G4_phy_v1 ext_2G4_modem_BLE_simple ext_2G4_channel_multia
 
 在运行 BSController 的终端中保留 `BSIM_OUT_PATH` 环境变量。其他选项见 BabbleSim 的[源码获取](https://babblesim.github.io/fetching.html)和[编译](https://babblesim.github.io/building.html)指南。
 
-返回 BSController 目录安装 Python 包。
+在你的项目环境中通过 PyPI 安装 BSController。
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install .
+python -m pip install bscontroller
 ```
+
+从仓库安装源码的方法见[开发](#开发)。
 
 ## 独立运行 Controller
 
@@ -60,9 +62,10 @@ bscontroller serve --hci-socket /tmp/radio.sock --realtime
 
 ### 接入 BlueZ
 
-要让一个 BlueZ 适配器扫描到另一个适配器的广播，先以实时模式启动两个 Controller。
+安装 BlueZ 和 `socat`，再以实时模式启动两个 Controller，让一个适配器扫描另一个适配器的广播。
 
 ```sh
+sudo apt-get install -y bluez socat
 bscontroller serve --hci-socket /tmp/radio0.sock /tmp/radio1.sock --realtime
 ```
 
@@ -81,25 +84,14 @@ sudo btattach -B "$(readlink -f /tmp/bscontroller-tty1)" -P h4
 
 在运行中的 asyncio 事件循环里创建 `RadioController`。Controller 在独立线程中运行，由 `RadioSession` 管理线程的启动和退出，并接入已启动的 PHY。
 
-运行下面的示例前，先用 `example` 作为 `sim_id` 启动 PHY，并分配两个设备编号。Controller 使用编号 `0`，Host 时钟使用编号 `1`。
+[hci_reset.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/hci_reset.py) 启动本地 PHY，给 Controller 和 Host 时钟各分配一个设备编号。示例通过 HCI socket 发送 HCI Reset，并检查 Command Complete。下载该脚本或使用源码包 `samples/` 下的副本，然后在脚本所在目录运行。
 
-```python
-import asyncio
-from pathlib import Path
+```sh
+python hci_reset.py
+```
 
-from bscontroller import RadioController, RadioEventLoop, RadioSession
-
-
-async def main():
-    controller = RadioController(
-        "controller", "F0:F1:F2:F3:F4:01", hci_socket=Path("/tmp/radio.sock")
-    )
-    async with RadioSession("example", [(0, controller)], clock_dev_id=1):
-        await controller.terminated
-
-
-with asyncio.Runner(loop_factory=RadioEventLoop) as runner:
-    runner.run(main())
+```text
+HCI Reset Command Complete: 04 0e 04 01 03 0c 00
 ```
 
 创建 Controller 时选择 Host 的接入方式。
@@ -119,18 +111,26 @@ with asyncio.Runner(loop_factory=RadioEventLoop) as runner:
 
 从 Python 管理仿真时，PHY 必须在会话期间保持运行。
 
-- 进入 `RadioSession` 前，先用 `bscontroller.runtime.PhyProcess` 启动 PHY。
-- 让 Host 按仿真时间运行时，选择 `RadioEventLoop`，并为 Host 时钟设置一个与 Controller 设备编号不同的 `clock_dev_id`。
+- 进入 `RadioSession` 前，先用 `bs2g4phy.PhyProcess` 启动 PHY。传入 `attenuation_db=45` 可使用与 `bscontroller serve` 相同的信道设置。
+- 让 Host 按仿真时间运行时，选择 `SimulationEventLoop`，并为 Host 时钟设置一个与 Controller 设备编号不同的 `clock_dev_id`。
 - 退出 `RadioSession` 时，会先停止 Controller，再关闭会话的 Host 时钟连接。会话结束后再退出 `PhyProcess`。
 
 在包含外部固件的拓扑中，先注册各个射频设备，再通过
-`BabbleSimClock.for_device(phy.state_dir, clock_id)` 创建时钟。依次执行
-`await clock.connect()` 和 `clock.bind(loop)`，等 PHY 首次放行后开始运行 Host。
-退出时先从事件循环解绑时钟，再停止设备并关闭时钟。时钟类和构造 PHY 命令的
-`phy_command` 都可以从 `bscontroller.runtime` 导入。
+`bs2g4phy.BabbleSimClock.for_device(phy.state_dir, clock_id)` 创建时钟。执行
+`await clock.connect()`，再用 `clock.advance_to_us(0)` 等待 PHY 首次放行，
+最后调用 `loop.bind_clock(clock)` 绑定事件循环。退出时先解绑时钟，再停止设备并关闭时钟。
+构造 PHY 命令的 `phy_command` 可从 `bs2g4phy` 导入。
 仿真时钟以微秒计时，可以用 `bscontroller.radio.PHY_TIME_UNITS_PER_SECOND` 在微秒与秒之间换算。
 
-LE 广播、连接管理、ISO 数据和多角色共存的运行方式见 [Bumble Host 示例](samples/README.zh-CN.md)。
+## Bumble Host 示例
+
+按[示例安装说明](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/README.zh-CN.md#运行示例)准备环境后，在同一目录运行下列命令。示例启动一个广播端和一个扫描端，每个 Host 使用独立的 Controller。
+
+```sh
+python -m samples.advertise_scan
+```
+
+示例会检查扫描端是否发现广播端。GATT、周期广播、ISO 和多角色共存的其他用法参见 [Bumble Host 示例指南](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/README.zh-CN.md)。
 
 ## 配置
 
@@ -278,8 +278,10 @@ PHY 每次只放行一个设备，等它提交下一次请求后再放行其他�
     └── qualification/    # HCI 和 Link Layer 规范用例
 ```
 
+在仓库的 `components/bscontroller` 目录运行以下命令。
+
 ```sh
-python -m pip install -e '.[test]'
+python -m pip install -r requirements-dev.txt
 python -m pytest tests/unit -n auto -q
 python -m pytest tests/qualification -n auto -v -rs     # 射频用例使用 BSIM_OUT_PATH
 python -m build                                        # 在 dist/ 生成 sdist 和 wheel

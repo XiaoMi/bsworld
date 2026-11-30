@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .bscontroller import BSController
@@ -40,7 +39,6 @@ class DeviceLayout:
     publishes cannot drift apart from the device count given to the PHY.
     """
 
-    phy_id: str
     controllers: tuple[BSController, ...]
     interference_refs: tuple[InterferenceRef, ...]
 
@@ -96,13 +94,6 @@ class DeviceLayout:
         if isinstance(endpoint, BSController):
             return self.controller_dev_id(endpoint)
         raise TypeError(f"unsupported attenuation endpoint: {endpoint!r}")
-
-    def lock_paths(self, sim_dir: Path) -> list[Path]:
-        """PHY registration lock files, one per participant."""
-        return [
-            sim_dir / f"{self.phy_id}.d{dev_id}.lock"
-            for dev_id in range(self.device_count)
-        ]
 
 
 __all__ = ["DeviceLayout"]

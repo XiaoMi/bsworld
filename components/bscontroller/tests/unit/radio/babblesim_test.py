@@ -6,20 +6,15 @@
 import asyncio
 import os
 import select
-import sys
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pytest
-
-from bscontroller.linklayer import PDU_ADV_ACCESS_ADDRESS, PDU_HEADER_SIZE
-from bscontroller.radio.babblesim import (
-    BSIM_CODED_CI_S8,
+from bs2g4phy import PhyConnection
+from bs2g4phy.protocol import (
     BSIM_FREQUENCY_BASE_MHZ,
     BSIM_FREQUENCY_SCALE,
     BSIM_RSSI_SCALE,
     BSIM_RX_SYNC_THRESHOLD,
-    DISCONNECT,
     HEADER,
     MODULATION_LE_1M,
     NEVER,
@@ -48,9 +43,10 @@ from bscontroller.radio.babblesim import (
     TX_V2_REQUEST,
     WAIT,
     WAIT_END,
-    BabbleSimRadio,
-    PhyConnection,
 )
+
+from bscontroller.linklayer import PDU_ADV_ACCESS_ADDRESS, PDU_HEADER_SIZE
+from bscontroller.radio.babblesim import BSIM_CODED_CI_S8, BabbleSimRadio
 from bscontroller.radio.base import (
     PHY_1M_ADDRESS_TIME_US,
     PHY_1M_BITRATE_BPS,
@@ -59,6 +55,7 @@ from bscontroller.radio.base import (
     RADIO_SWITCH_TIME_US,
     AirPacket,
     Phy,
+    channel_frequency_mhz,
 )
 from bscontroller.radio.packet import crc24
 from bscontroller.runtime.event_loop import ControllerEventLoop
@@ -163,7 +160,7 @@ def test_controller_shutdown_interrupts_pending_phy_request(endpoints, blocking_
     device, phy = endpoints
     with asyncio.Runner(loop_factory=ControllerEventLoop) as runner:
         loop = runner.get_loop()
-        device.controller_loop = loop
+        device.request_gate = loop
 
         def interrupt():
             assert select.select([phy.read_fd], [], [], 5)[0]
@@ -182,34 +179,6 @@ def test_controller_shutdown_interrupts_pending_phy_request(endpoints, blocking_
             response = executor.submit(interrupt)
             runner.run(exercise())
             response.result(timeout=5)
-
-
-def test_failed_blocking_wait_cannot_reuse_a_late_ack(endpoints):
-    """A timed-out blocking wait disconnects and cannot reuse a late ack.
-
-    Purpose: Verify that when ``wait_sync`` times out, the device tears down its
-    FIFOs, sends a DISCONNECT, and rejects a further wait as not connected, so a
-    late PHY ack is never consumed by a stale request.
-
-    Steps:
-        1. Call ``wait_sync(1000, 0)`` and expect a timeout.
-        2. Inspect the device file descriptors and busy flag.
-        3. Call ``wait_sync(0, 5)`` again and read what the PHY received.
-
-    Expected:
-        - The first wait raises TimeoutError; the fds are None and not busy; the
-          second wait raises RuntimeError 'not connected'; the PHY received the
-          WAIT request followed by a DISCONNECT.
-    """
-    device, phy = endpoints
-    with pytest.raises(TimeoutError, match='waiting for BabbleSim PHY'):
-        device.wait_sync(1000, 0)
-    assert device.read_fd is None and device.write_fd is None and not device._busy
-    with pytest.raises(RuntimeError, match='not connected'):
-        device.wait_sync(0, 5)
-    assert os.read(phy.read_fd, 64) == (
-        HEADER.pack(WAIT) + TIME.pack(1000) + HEADER.pack(DISCONNECT)
-    )
 
 
 @requires_runner
@@ -364,32 +333,6 @@ def test_controller_timer_cannot_interrupt_active_radio_reception(endpoints):
 
 
 @pytest.mark.asyncio
-async def test_wait_packet_and_fragmented_ack(endpoints):
-    """An async wait sends one WAIT and accepts a byte-fragmented ack.
-
-    Purpose: Verify ``device.wait`` sends a single WAIT for the target and
-    completes when the WAIT_END ack arrives one byte at a time.
-
-    Steps:
-        1. On the PHY side, receive the WAIT for 1234, then send WAIT_END byte
-           by byte.
-        2. Await ``device.wait(1234)`` concurrently.
-
-    Expected:
-        - The wait completes once the fragmented ack is fully received.
-    """
-    device, phy = endpoints
-
-    async def respond():
-        assert await phy.receive(12) == HEADER.pack(WAIT) + TIME.pack(1234)
-        for byte in HEADER.pack(WAIT_END):
-            await phy.send(bytes([byte]))
-            await asyncio.sleep(0)
-
-    await asyncio.gather(device.wait(1234), respond())
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('now_us', [0, 1234])
 async def test_synchronize_waits_for_ack_without_advancing_time(endpoints, now_us):
     """synchronize sends a WAIT for the current time and does not advance it.
@@ -422,100 +365,6 @@ async def test_synchronize_waits_for_ack_without_advancing_time(endpoints, now_u
 
     await asyncio.gather(radio.synchronize(), respond())
     assert radio.now_us == now_us
-
-
-@pytest.mark.asyncio
-async def test_blocking_clock_handles_fragmented_ack(endpoints):
-    """The blocking clock wait also reassembles a fragmented ack.
-
-    Purpose: Verify ``device.wait_sync`` (run in a thread) completes when
-    WAIT_END arrives one byte at a time.
-
-    Steps:
-        1. On the PHY side, receive the WAIT for 1234 and send WAIT_END
-           fragmented.
-        2. Run ``wait_sync(1234, 5)`` in a thread concurrently.
-
-    Expected:
-        - The blocking wait completes once the fragmented ack is received.
-    """
-    device, phy = endpoints
-
-    async def respond():
-        assert await phy.receive(12) == HEADER.pack(WAIT) + TIME.pack(1234)
-        for byte in HEADER.pack(WAIT_END):
-            await phy.send(bytes([byte]))
-            await asyncio.sleep(0)
-
-    await asyncio.gather(asyncio.to_thread(device.wait_sync, 1234, 5), respond())
-
-
-def test_blocking_clock_has_wall_watchdog_and_releases_request_state(endpoints):
-    """The blocking clock wait times out on wall time and clears busy state.
-
-    Purpose: Verify ``wait_sync`` enforces a wall-clock watchdog, raising
-    TimeoutError when no ack arrives in time and leaving the device not busy.
-
-    Steps:
-        1. Call ``wait_sync(1234, 0.01)`` with no responder.
-
-    Expected:
-        - It raises TimeoutError mentioning 'waiting for BabbleSim' and
-          ``device._busy`` is cleared.
-    """
-    device, _ = endpoints
-    with pytest.raises(TimeoutError, match='waiting for BabbleSim'):
-        device.wait_sync(1234, 0.01)
-    assert not device._busy
-
-
-@pytest.mark.parametrize('header', [DISCONNECT, 0x1234])
-def test_blocking_clock_rejects_disconnect_or_invalid_ack(endpoints, header):
-    """The blocking clock wait rejects a DISCONNECT or unknown ack.
-
-    Purpose: Verify ``wait_sync`` raises when the PHY responds with a DISCONNECT
-    or an unrecognized header instead of WAIT_END.
-
-    Steps:
-        1. Write the parametrized header (DISCONNECT or 0x1234) to the response
-           FIFO.
-        2. Call ``wait_sync(1234, 5)``.
-
-    Expected:
-        - ``RuntimeError`` is raised for both headers.
-    """
-    device, phy = endpoints
-    os.write(phy.write_fd, HEADER.pack(header))
-    with pytest.raises(RuntimeError):
-        device.wait_sync(1234, 5)
-
-
-@requires_pipe2
-def test_blocking_clock_detects_eof(tmp_path):
-    """The blocking clock wait detects PHY EOF as a disconnection.
-
-    Purpose: Verify ``wait_sync`` raises a disconnection error when the PHY
-    response pipe reaches EOF (its write end is closed).
-
-    Steps:
-        1. Build a PhyConnection over nonblocking pipes and close the response
-           write end to force EOF.
-        2. Call ``wait_sync(1234, 5)``.
-
-    Expected:
-        - ``RuntimeError`` mentioning 'disconnected' is raised.
-    """
-    request_read, request_write = os.pipe2(os.O_NONBLOCK)
-    response_read, response_write = os.pipe2(os.O_NONBLOCK)
-    device = PhyConnection(tmp_path, 0)
-    device.write_fd, device.read_fd = request_write, response_read
-    os.close(response_write)
-    try:
-        with pytest.raises(RuntimeError, match='disconnected'):
-            device.wait_sync(1234, 5)
-    finally:
-        for fd in (request_read, request_write, response_read):
-            os.close(fd)
 
 
 @pytest.mark.asyncio
@@ -954,123 +803,13 @@ async def test_coded_rx_keeps_reservation_deadline_through_fec2(endpoints):
     )
 
 
-@pytest.mark.asyncio
-async def test_pending_request_does_not_block_loop_and_rejects_overlap(endpoints):
-    """A pending wait leaves the loop free but rejects a second request.
-
-    Purpose: Verify that a wait pending on the PHY does not block the event loop
-    and that a second concurrent wait is rejected while the first is pending.
-
-    Steps:
-        1. Start ``device.wait(100)`` as a task and read its WAIT on the PHY.
-        2. Attempt a second ``device.wait(200)``.
-        3. Send WAIT_END and await the first wait.
-
-    Expected:
-        - The first task is not done before the ack; the second wait raises
-          RuntimeError 'one pending request'; the first completes after the ack.
-    """
-    device, phy = endpoints
-    pending = asyncio.create_task(device.wait(100))
-    assert await phy.receive(12) == HEADER.pack(WAIT) + TIME.pack(100)
-    assert not pending.done()
-    with pytest.raises(RuntimeError, match='one pending request'):
-        await device.wait(200)
-    await phy.send(HEADER.pack(WAIT_END))
-    await pending
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize('header', [DISCONNECT, 0x1234])
-async def test_unexpected_response_raises_python_exception(endpoints, header):
-    """An unexpected async wait response raises a Python exception.
-
-    Purpose: Verify ``device.wait`` raises when the PHY answers with a
-    DISCONNECT or an unknown header instead of WAIT_END.
-
-    Steps:
-        1. On the PHY side, consume the WAIT and send the parametrized header.
-        2. Await ``device.wait(100)`` concurrently.
-
-    Expected:
-        - ``RuntimeError`` is raised for both headers.
-    """
-    device, phy = endpoints
-
-    async def respond():
-        await phy.receive(12)
-        await phy.send(HEADER.pack(header))
-
-    with pytest.raises(RuntimeError):
-        await asyncio.gather(device.wait(100), respond())
-
-
-@pytest.mark.skipif(sys.platform != 'linux', reason='PHY registration requires Linux')
-@pytest.mark.asyncio
-async def test_connect_timeout_removes_owned_registration(tmp_path):
-    """A connect timeout removes only the registration this device created.
-
-    Purpose: Verify that when ``connect`` times out, the device removes its own
-    PHY lock file and leaves its file descriptors unset.
-
-    Steps:
-        1. Build a PhyConnection and call ``connect(timeout=0)``.
-
-    Expected:
-        - ``TimeoutError`` 'did not connect' is raised; the ``.lock`` file does
-          not exist; both file descriptors are ``None``.
-    """
-    connection = PhyConnection(tmp_path, 0)
-    with pytest.raises(TimeoutError, match='did not connect'):
-        await connection.connect(timeout=0)
-    assert not Path(f'{connection.prefix}.lock').exists()
-    assert connection.read_fd is None and connection.write_fd is None
-
-
-@pytest.mark.asyncio
-async def test_duplicate_registration_does_not_remove_other_device_lock(tmp_path):
-    """A duplicate registration fails without removing the other device's lock.
-
-    Purpose: Verify that connecting when a lock for the same device id already
-    exists raises ``FileExistsError`` and leaves the existing lock untouched.
-
-    Steps:
-        1. Write an existing lock file for device 0.
-        2. Build a PhyConnection and call ``connect``.
-
-    Expected:
-        - ``FileExistsError`` is raised and the existing lock content is
-          unchanged.
-    """
-    lock = tmp_path / '2G4.d0.lock'
-    lock.write_text('existing device')
-    connection = PhyConnection(tmp_path, 0)
-    with pytest.raises(FileExistsError):
-        await connection.connect()
-    assert lock.read_text() == 'existing device'
-
-
 @pytest.mark.parametrize(
     'channel,mhz',
     [(37, 2402), (38, 2426), (39, 2480), (10, 2424), (11, 2428), (36, 2478)],
 )
 def test_radio_channel(channel, mhz):
-    """Channel numbers map to the BabbleSim modulation and frequency.
-
-    Purpose: Verify ``BabbleSimRadio.params`` returns the LE 1M modulation and
-    the scaled frequency offset for advertising and data channels.
-
-    Steps:
-        1. For each parametrized (channel, MHz) pair, call ``params``.
-
-    Expected:
-        - The result is the 1M modulation and the frequency scaled from the MHz
-          value relative to the base.
-    """
-    assert BabbleSimRadio.params(channel) == (
-        MODULATION_LE_1M,
-        (mhz - BSIM_FREQUENCY_BASE_MHZ) * BSIM_FREQUENCY_SCALE,
-    )
+    """Advertising and data channels map to their BLE carrier frequencies."""
+    assert channel_frequency_mhz(channel) == mhz
 
 
 def test_negative_radio_switch_time_is_rejected():
@@ -1108,7 +847,6 @@ async def test_connect_resets_radio_state_but_preserves_switch_time(
         - After connect the switch time is unchanged, and the switch state is
           ``None`` with end time 0.
     """
-    from bscontroller.radio.babblesim import PhyConnection
 
     async def connect(connection):
         pass

@@ -36,9 +36,6 @@ def test_layout_assigns_and_resolves_participant_ids(tmp_path) -> None:
     assert layout.device_count == 4
     assert layout.resolve_endpoint(0) == 0
     assert layout.resolve_endpoint(3) == 3
-    assert layout.lock_paths(tmp_path) == [
-        tmp_path / f"2G4.d{index}.lock" for index in range(4)
-    ]
 
     with pytest.raises(FrozenInstanceError):
         layout.controllers = ()

@@ -202,6 +202,8 @@ class RadioControllerWorker:
             async with AsyncExitStack() as endpoints:
                 if self._stopping.is_set():
                     raise asyncio.CancelledError
+                # H4 teardown cancels its drain timer before the clock is unbound.
+                endpoints.callback(loop.unbind_clock)
                 endpoint = None
                 radio_ready = asyncio.Event()
                 if self.hci_socket is not None:
@@ -211,46 +213,36 @@ class RadioControllerWorker:
                     # Listen before PHY connection: external Hosts must be able
                     # to start and register while this worker is connecting.
                     self._ready.set_result(None)
-                try:
-                    await radio.connect(sim_id, dev_id)
-                    if endpoint is None:
-                        # The session must start every participant before the
-                        # PHY can acknowledge this worker's startup barrier.
-                        self._ready.set_result(None)
-                    await radio.synchronize()
-                    # Host commands can now schedule against simulation time.
-                    # Opening the socket earlier must not let them run on wall-clock
-                    # time.
-                    radio.bind_loop(loop)
-                    radio_ready.set()
-                    async with asyncio.TaskGroup() as tasks:
-                        if endpoint is not None:
-                            radio_task = tasks.create_task(
-                                self._advance_radio(radio, backend)
-                            )
-                            try:
-                                await endpoint.finished
-                            finally:
-                                radio_task.cancel()
-                        else:
-                            input_task = tasks.create_task(
-                                self._receive_hci(controller)
-                            )
-                            try:
-                                while True:
-                                    # Drain cross-thread commands before choosing RF
-                                    # work;
-                                    # the input task also wakes a radio loop blocked on
-                                    # time.
-                                    self._handle_input(controller)
-                                    await backend.link.advance_to_us(
-                                        radio.now_us + self.max_step_us
-                                    )
-                            finally:
-                                input_task.cancel()
-                finally:
-                    if loop.radio_selector.clock is not None:
-                        loop.unbind_clock()
+                await radio.connect(sim_id, dev_id)
+                if endpoint is None:
+                    # The session must start every participant before the
+                    # PHY can acknowledge this worker's startup barrier.
+                    self._ready.set_result(None)
+                await radio.synchronize()
+                # Enable HCI handling only after binding the simulation clock.
+                radio.bind_loop(loop)
+                radio_ready.set()
+                async with asyncio.TaskGroup() as tasks:
+                    if endpoint is not None:
+                        radio_task = tasks.create_task(
+                            self._advance_radio(radio, backend)
+                        )
+                        try:
+                            await endpoint.finished
+                        finally:
+                            radio_task.cancel()
+                    else:
+                        input_task = tasks.create_task(self._receive_hci(controller))
+                        try:
+                            while True:
+                                # The input task wakes an idle radio loop. Drain
+                                # queued commands before choosing the next RF operation.
+                                self._handle_input(controller)
+                                await backend.link.advance_to_us(
+                                    radio.now_us + self.max_step_us
+                                )
+                        finally:
+                            input_task.cancel()
 
     async def close(self) -> None:
         if self._thread is None:
