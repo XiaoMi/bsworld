@@ -6,10 +6,15 @@ Each sample uses Bumble directly. Every Host connects to its own BSController ov
 
 ## Run a sample
 
-From `components/bscontroller`, install the `bumble` extra and point `BSIM_OUT_PATH` at your BabbleSim build. See the [quick start](../README.md#quick-start) for the build steps.
+In a repository checkout, run the following from `components/bscontroller` to install the local packages with the Bumble extra.
 
 ```sh
-python -m pip install -e '.[bumble]'
+python -m pip install -e ../bs2g4phy -e ../bsclock -e '.[bumble]'
+```
+
+If using the released source distribution, run `python -m pip install '.[bumble]'` from its extracted root. Run the sample from the same directory with `BSIM_OUT_PATH` pointing to your BabbleSim build. See the [quick start](../README.md#quick-start) for the native build steps.
+
+```sh
 export BSIM_OUT_PATH=/path/to/babblesim/build
 python -m samples.advertise_scan
 ```

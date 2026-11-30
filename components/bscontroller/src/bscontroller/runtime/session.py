@@ -6,55 +6,15 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from traceback import format_exception
 from typing import TYPE_CHECKING
 
-from bscontroller.radio.babblesim import (
-    BSIM_CONNECT_TIMEOUT_SECONDS,
-    BSIM_IO_TIMEOUT_SECONDS,
-    NEVER,
-    PhyConnection,
-    simulation_directory,
-)
+from bs2g4phy import BabbleSimClock, simulation_directory
 
 if TYPE_CHECKING:
-    from bscontroller.runtime.event_loop import RadioEventLoop
     from bscontroller.runtime.worker import RadioControllerWorker
 
-
-class BabbleSimClock:
-    """The Host's blocking time endpoint, independent of Controller threads."""
-
-    def __init__(
-        self, connection: PhyConnection, step_timeout: float = BSIM_IO_TIMEOUT_SECONDS
-    ):
-        self.connection = connection
-        self.now_us = 0
-        self.step_timeout = step_timeout
-
-    @classmethod
-    def for_device(cls, directory: Path, dev_id: int) -> BabbleSimClock:
-        """Create the clock participant for a caller-owned topology."""
-        return cls(PhyConnection(directory, dev_id))
-
-    async def connect(self, timeout: float = BSIM_CONNECT_TIMEOUT_SECONDS) -> None:
-        await self.connection.connect(timeout)
-
-    def bind(self, loop: RadioEventLoop) -> None:
-        """Obtain the first PHY grant before starting the Host clock."""
-        self.advance_to_us(0)
-        loop.bind_clock(self)
-
-    def close(self) -> None:
-        self.connection.close()
-
-    def advance_to_us(self, target_us: int) -> int:
-        if not self.now_us <= target_us < NEVER:
-            raise ValueError('clock target must be a finite, nondecreasing uint64 time')
-        self.connection.wait_sync(target_us, self.step_timeout)
-        self.now_us = target_us
-        return target_us
+__all__ = ['BabbleSimClock', 'BabbleSimSession']
 
 
 class BabbleSimSession:
@@ -91,7 +51,8 @@ class BabbleSimSession:
                 await worker.start(self.sim_id, dev_id)
             if self.clock is not None:
                 await self.clock.connect()
-                self.clock.bind(loop)
+                self.clock.advance_to_us(0)
+                loop.bind_clock(self.clock)
                 self.loop = loop
             return self
         except BaseException as error:

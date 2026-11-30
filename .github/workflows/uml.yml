@@ -198,8 +198,7 @@ jobs:
 
   release:
     name: Publish release tag
-    # bscontroller-v* releases publish only the bscontroller package (pypi.yml).
-    if: github.event_name == 'release' && !startsWith(github.event.release.tag_name, 'bscontroller-')
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bscontroller"
-version = "0.1.4"
+version = "0.1.5"
 description = "Standalone Bluetooth LE controller with discrete simulation time"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0 AND ISC"
 license-files = ["LICENSE", "NOTICE"]
-dependencies = ["cryptography>=44.0.3"]
+dependencies = ["bs2g4phy>=0.1,<0.2", "bsclock>=0.1,<0.2", "cryptography>=44.0.3"]
 
 [project.urls]
 Homepage = "https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller"

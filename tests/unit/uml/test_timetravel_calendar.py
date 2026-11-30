@@ -302,7 +302,7 @@ async def test_two_calendars_run_serially_at_the_same_simulated_time(
     guests = {}
 
     with bind_test_clock(lambda: None), ExitStack() as resources:
-        clock = loop.radio_selector.clock
+        clock = loop.clock
         scheduler = TimeTravelScheduler(loop, clock)
         for order, target_ns in ((1, 2_000_400), (0, 2_000_900)):
             calendar = TimeTravelCalendar(tmp_path / f"{order}.tt", order=order)

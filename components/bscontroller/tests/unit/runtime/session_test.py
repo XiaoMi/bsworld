@@ -1,47 +1,28 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""BabbleSim session lifecycle and the standalone simulation clock.
+"""BabbleSim session lifecycle and clock ownership.
 
-Covers ``BabbleSimSession`` and ``BabbleSimClock``:
+Covers ``BabbleSimSession``:
 
 - a session reuses an existing Host loop (no own clock) or, when a clock device
-  is configured, binds a ``RadioEventLoop`` only after the startup barrier and
+  is configured, binds a ``SimulationEventLoop`` only after the startup barrier and
   unbinds it before stopping workers;
 - startup and shutdown order: all workers are started and, on failure or exit,
   every worker is closed before the Host grant is released;
 - duplicate controller or clock device identities are rejected, and an empty
-  topology is rejected;
-- ``BabbleSimClock.advance_to_us`` advances only after the PHY acknowledges and
-  rejects non-monotonic targets.
+  topology is rejected.
 
-Fake workers use ``SimpleNamespace`` with ``AsyncMock``; the ``endpoints``
-fixture supplies a FIFO-backed clock/PHY pair.
+Fake workers use ``SimpleNamespace`` with ``AsyncMock``.
 """
 
 import asyncio
-import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from bscontroller.radio.babblesim import (
-    HEADER,
-    NEVER,
-    TIME,
-    WAIT,
-    WAIT_END,
-)
-from bscontroller.runtime.session import BabbleSimClock, BabbleSimSession
-
-requires_runner = pytest.mark.skipif(
-    not hasattr(asyncio, 'Runner'), reason='Controller loops require Python 3.11'
-)
-
-requires_pipe2 = pytest.mark.skipif(
-    not hasattr(os, 'pipe2'), reason='FIFO tests require os.pipe2'
-)
+from bscontroller.runtime.session import BabbleSimSession
 
 
 @pytest.mark.asyncio
@@ -291,44 +272,6 @@ async def test_session_cleanup_preserves_keyboard_interrupt(stage):
 
     assert interrupted.value is interrupt
     clock.close.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_host_clock_changes_only_after_its_own_ack(endpoints):
-    """The clock advances only after the PHY acknowledges, and stays monotonic.
-
-    Purpose: Verify ``BabbleSimClock.advance_to_us`` sends a WAIT for the target
-    time, holds ``now_us`` until the PHY sends WAIT_END, then reports the target,
-    and rejects any non-monotonic target afterwards.
-
-    Steps:
-        1. Create a clock on the device endpoint and advance it to 1234 us in a
-           thread.
-        2. From the PHY side, receive the WAIT request, assert the clock has not
-           advanced, then send WAIT_END.
-        3. After the ack, request targets 1233, NEVER and -1.
-
-    Expected:
-        - The advance returns 1234 and ``now_us`` becomes 1234 only after the
-          ack.
-        - Each decreasing or invalid target raises ``ValueError`` mentioning
-          'nondecreasing'.
-    """
-    device, phy = endpoints
-    clock = BabbleSimClock(device)
-
-    async def respond():
-        assert await phy.receive(12) == HEADER.pack(WAIT) + TIME.pack(1234)
-        assert clock.now_us == 0
-        await phy.send(HEADER.pack(WAIT_END))
-
-    result, _ = await asyncio.gather(
-        asyncio.to_thread(clock.advance_to_us, 1234), respond()
-    )
-    assert result == clock.now_us == 1234
-    for invalid in (1233, NEVER, -1):
-        with pytest.raises(ValueError, match='nondecreasing'):
-            clock.advance_to_us(invalid)
 
 
 def test_session_rejects_duplicate_controller_or_clock_identity():

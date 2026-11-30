@@ -29,9 +29,9 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install BSWorld and its test tools
+      - name: Install the local packages and test tools
         # Includes the pinned Ruff; a shallow checkout uses the fallback version.
-        run: python -m pip install -e components/bscontroller -e '.[test]'
+        run: python -m pip install -e 'components/bs2g4phy[test]' -e 'components/bsclock[test]' -e components/bscontroller -e '.[test]'
 
       - name: Check all Python source and imports
         run: python -m ruff check --no-cache .
@@ -41,3 +41,11 @@ jobs:
 
       - name: Run unit tests
         run: python -m pytest tests/unit -n auto -q -p no:cacheprovider
+
+      - name: Run BSClock unit tests
+        working-directory: components/bsclock
+        run: python -m pytest -q -p no:cacheprovider
+
+      - name: Run BS2G4PHY unit tests
+        working-directory: components/bs2g4phy
+        run: python -m pytest -q -p no:cacheprovider

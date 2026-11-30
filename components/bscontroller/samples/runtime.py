@@ -12,12 +12,17 @@ from contextlib import AsyncExitStack, ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from bs2g4phy import PhyProcess
 from bumble.device import Device
 from bumble.hci import Address
 from bumble.transport import open_transport
 
-from bscontroller import EllisysCapture, RadioController, RadioEventLoop, RadioSession
-from bscontroller.runtime import PhyProcess
+from bscontroller import (
+    EllisysCapture,
+    RadioController,
+    RadioSession,
+    SimulationEventLoop,
+)
 
 
 def positive_int(value):
@@ -114,6 +119,7 @@ def run(scenario, names, args):
             len(names) + 1,
             directory=args.bsim_dir,
             log_dir=log_dir,
+            attenuation_db=45,
         )
         resources.enter_context(phy)
         capture = (
@@ -121,7 +127,7 @@ def run(scenario, names, args):
             if args.log_dir
             else None
         )
-        with asyncio.Runner(loop_factory=RadioEventLoop) as runner:
+        with asyncio.Runner(loop_factory=SimulationEventLoop) as runner:
             runner.run(_run(scenario, names, args, sim_id, log_dir, temporary, capture))
         if args.log_dir:
             print(f'Logs: {log_dir}')

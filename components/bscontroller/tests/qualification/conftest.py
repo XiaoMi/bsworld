@@ -10,12 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from bs2g4phy import find_phy
+from bs2g4phy.protocol import BSIM_IO_TIMEOUT_SECONDS
 
 from bscontroller import hci
 from bscontroller.hci.backend import RadioBackend
 from bscontroller.hci.controller import Controller
-from bscontroller.radio.babblesim import BSIM_IO_TIMEOUT_SECONDS, BabbleSimRadio
-from bscontroller.runtime.phy import find_phy
+from bscontroller.radio.babblesim import BabbleSimRadio
 from bscontroller.runtime.worker import RadioControllerWorker
 from tests.qualification.cases import protocol_labels
 from tests.qualification.tester import (

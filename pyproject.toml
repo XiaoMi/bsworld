@@ -27,7 +27,9 @@ requires-python = ">=3.12"
 dependencies = [
     "pytest>=8.4",
     "pytest-asyncio>=1.4",
-    "bscontroller>=0.1.4,<0.2",
+    "bs2g4phy>=0.1,<0.2",
+    "bsclock>=0.1,<0.2",
+    "bscontroller>=0.1.5,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -51,7 +53,7 @@ where = ["src"]
 
 [tool.setuptools_scm]
 fallback_version = "0+unknown"
-# Only v* tags version bsworld; bscontroller-v* tags version bscontroller.
+# Only v* tags version bsworld.
 tag_regex = "^v(?P<version>\\d+(?:\\.\\d+)*)$"
 
 [tool.setuptools_scm.scm.git]

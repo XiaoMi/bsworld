@@ -8,6 +8,8 @@ import struct
 from dataclasses import dataclass
 from itertools import pairwise
 
+from bs2g4phy.protocol import BSIM_IO_TIMEOUT_SECONDS
+
 from bscontroller import hci
 from bscontroller.hci import (
     HCI_LE_ADV_INTERVAL_MIN,
@@ -56,23 +58,10 @@ from bscontroller.linklayer import (
     PDU_ADV_TYPE_MASK,
     PDU_CRC_SIZE,
     PDU_HEADER_SIZE,
-    PDU_PREAMBLE_1M_SIZE,
-    PDU_PREAMBLE_2M_SIZE,
     AdvertisingMode,
     AdvertisingPduType,
 )
-from bscontroller.radio.babblesim import (
-    BSIM_IO_TIMEOUT_SECONDS,
-    HEADER,
-    NEVER,
-    TIME,
-    TX,
-    TX_END,
-    TX_REQUEST,
-)
 from bscontroller.radio.base import (
-    PHY_1M_OCTET_TIME_US,
-    PHY_2M_OCTET_TIME_US,
     PHY_CODED_S8_FACTOR,
     PHY_OCTET_BITS,
     Phy,
@@ -275,58 +264,25 @@ class AirTester(HciProbe):
         start_us = self.radio.now_us + 100 if start_us is None else start_us
         self.output.write(f'TX {channel} {start_us} {pdu.hex()} crc_bad={bad_crc}\n')
         self.output.flush()
-        if not bad_crc:
-            end = await asyncio.wait_for(
-                self.radio.transmit(
-                    channel,
-                    pdu,
-                    start_us=start_us,
-                    access_address=access_address,
-                    crc_init=crc_init,
-                    phy=phy,
-                    coding=coding,
-                    power_dbm=power_dbm,
-                ),
-                BSIM_IO_TIMEOUT_SECONDS,
-            )
-            await self.wait(0)
-            return end
-        # Fault injection changes the on-air CRC, not the DUT's receive result.
-
         crc = crc24(pdu, crc_init)
-        # LL.TS common invalid-CRC data inverts all 24 checksum bits.
-        packet = pdu + bytes(octet ^ 0xFF for octet in crc)
-        connection = self.radio.connection
-        connection.begin_request()
-        try:
-            request = TX.pack(
-                start_us,
-                start_us
-                + (
-                    len(packet)
-                    + PDU_ACCESS_ADDRESS_SIZE
-                    + (
-                        PDU_PREAMBLE_2M_SIZE
-                        if phy == Phy.LE_2M
-                        else PDU_PREAMBLE_1M_SIZE
-                    )
-                )
-                * (PHY_2M_OCTET_TIME_US if phy == Phy.LE_2M else PHY_1M_OCTET_TIME_US)
-                - 1,
-                NEVER,
-                NEVER,
-                access_address,
-                *self.radio.params(channel, phy),
-                0,
-                len(packet),
-            )
-            await connection.send(HEADER.pack(TX_REQUEST) + request + packet)
-            await asyncio.wait_for(connection.response(TX_END), BSIM_IO_TIMEOUT_SECONDS)
-            self.radio.now_us = TIME.unpack(await connection.receive(TIME.size))[0]
-        finally:
-            connection.end_request()
+        if bad_crc:
+            # LL.TS common invalid-CRC data inverts all 24 checksum bits.
+            crc = bytes(octet ^ 0xFF for octet in crc)
+        end = await asyncio.wait_for(
+            self.radio.transmit_frame(
+                channel,
+                pdu + crc,
+                start_us=start_us,
+                access_address=access_address,
+                phy=phy,
+                coding=coding,
+                power_dbm=power_dbm,
+                crc_valid=not bad_crc,
+            ),
+            BSIM_IO_TIMEOUT_SECONDS,
+        )
         await self.wait(0)
-        return self.radio.now_us + 1
+        return end
 
 
 class MultiAirTester(AirTester):

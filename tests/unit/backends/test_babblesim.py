@@ -27,11 +27,8 @@ from bsworld.backends.babblesim import BabbleSimBackend
 from bsworld.deps import BSWorldSetupError
 from bsworld.devices import BSController
 from bsworld.interference import (
-    BurstInterference,
-    PlaybackInterference,
     StaticAttenuation,
     TimedAttenuation,
-    WlanInterference,
 )
 from bsworld.topology import BluetoothTopology
 
@@ -47,49 +44,6 @@ def controller_starts(monkeypatch):
     return started
 
 
-def test_interference_argv_builders_cover_burst_wlan_and_playback(tmp_path) -> None:
-    bin_dir = tmp_path / "bin"
-
-    burst = babblesim._build_interf_argv(
-        BurstInterference(
-            2402.0, power_dbm=5, interf_type="CW", windows=[(1, 2)], rand_seed=7
-        ),
-        sim_id="sim",
-        dev_id=3,
-        bin_dir=bin_dir,
-    )
-    wlan = babblesim._build_interf_argv(
-        WlanInterference(channel=6, config_set="VideoConf", rand_seed=9),
-        sim_id="sim",
-        dev_id=4,
-        bin_dir=bin_dir,
-    )
-    playback = babblesim._build_interf_argv(
-        PlaybackInterference(input_file=Path("capture"), rx=False, cca=False),
-        sim_id="sim",
-        dev_id=5,
-        bin_dir=bin_dir,
-    )
-
-    assert burst == [
-        bin_dir / "bs_device_2G4_burst_interf",
-        "-s=sim",
-        "-d=3",
-        "-centerfreq=2402.0",
-        "-power=5",
-        "-type=CW",
-        "-rs=7",
-        "-timestart",
-        "1",
-        "-timeend",
-        "2",
-    ]
-    assert "-channel=6" in wlan
-    assert "-ConfigSet=VideoConf" in wlan
-    assert "-rs=9" in wlan
-    assert playback[-2:] == ["-rxoff", "-ccaoff"]
-
-
 async def test_start_checks_artifacts_before_spawning_phy(tmp_path) -> None:
     backend = BabbleSimBackend(make_env(tmp_path), "sim")
     backend.add_controller()
@@ -98,6 +52,24 @@ async def test_start_checks_artifacts_before_spawning_phy(tmp_path) -> None:
     with pytest.raises(BSWorldSetupError, match="bs_2G4_phy_v1"):
         await backend.start(recorder)
     assert recorder.calls == []
+
+
+def test_backend_preserves_state_directory_owned_by_another_run(tmp_path) -> None:
+    env = make_env(tmp_path)
+    owner = BabbleSimBackend(env, "sim")
+    other = BabbleSimBackend(env, "sim")
+    owner.prepare()
+    state = env.sim_dir("sim") / "owner"
+    state.touch()
+    try:
+        with pytest.raises(BSWorldSetupError, match="already exists"):
+            other.prepare()
+        other.finish()
+        assert state.is_file()
+    finally:
+        owner.finish()
+
+    assert not state.parent.exists()
 
 
 async def test_add_controller_rejects_started_backend(

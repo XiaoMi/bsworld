@@ -26,27 +26,31 @@ from __future__ import annotations
 
 import asyncio
 import shutil
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from bs2g4phy import (
+    BabbleSimClock,
+    device_lock_paths,
+    phy_binary,
+    phy_command,
+    phy_ready_path,
+    simulation_results_directory,
+    write_attenuation_matrix,
+)
+from bs2g4phy.interference import interference_command
 from bscontroller import EllisysCapture
-from bscontroller.runtime import BabbleSimClock, phy_command
 
-from ..deps import check_babblesim_ready
+from ..deps import BSWorldSetupError, check_babblesim_ready
 from ..devices.bscontroller import BSController
 from ..devices.layout import DeviceLayout
 from ..env import Env
 from ..interference import (
-    BurstInterference,
     ChannelAttenuation,
     InterferenceRef,
     InterferenceSource,
-    PlaybackInterference,
-    StaticAttenuation,
-    TimedAttenuation,
-    WlanInterference,
+    PathEndpoint,
 )
 from ..log import log, warn
 from ..runtime.proc import Proc, ProcessManager
@@ -55,20 +59,13 @@ from ..runtime.wait import wait_for_path, wait_for_paths_async
 if TYPE_CHECKING:
     from bscontroller import ControllerConfig
 
-_RESIDUAL_PATTERNS = (
-    "bs_2G4_phy_v1",
-    "bs_device_2G4_",
-)
-
-_PHY_ID = "2G4"
-
 
 @dataclass
 class BabbleSimBackend:
     env: Env
     sim_id: str
     controllers: list[BSController] = field(default_factory=list)
-    channel_attenuation: ChannelAttenuation | None = None
+    channel_attenuation: ChannelAttenuation[PathEndpoint] | None = None
     interference_sources: dict[InterferenceRef, InterferenceSource] = field(
         default_factory=dict, init=False
     )
@@ -78,6 +75,7 @@ class BabbleSimBackend:
     )
     _phy_process: Proc | None = field(default=None, init=False, repr=False)
     _started: bool = False
+    _owns_state_dir: bool = field(default=False, init=False, repr=False)
     clock: BabbleSimClock | None = None
 
     def _ensure_layout_mutable(self) -> None:
@@ -127,30 +125,29 @@ class BabbleSimBackend:
         """
         if self._layout is None:
             self._layout = DeviceLayout(
-                phy_id=_PHY_ID,
                 controllers=tuple(self.controllers),
                 interference_refs=tuple(self.interference_sources),
             )
         return self._layout
 
     def check_deps_ready(self) -> None:
-        check_babblesim_ready(self.env)
+        check_babblesim_ready(
+            self.env,
+            use_attenuation=self.channel_attenuation is not None,
+            interference_sources=self.interference_sources.values(),
+        )
 
     def prepare(self) -> None:
         log(f"preparing bsim sim_id={self.sim_id}")
-        sim_dir = self.env.sim_dir(self.sim_id)
-        sim_dir.mkdir(parents=True, exist_ok=True)
-        for pat in _RESIDUAL_PATTERNS:
-            subprocess.run(
-                ["pkill", "-9", "-f", f"{pat}.*-s={self.sim_id}"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        for ctl in self.controllers:
-            if ctl.hci_sock.exists():
-                log(f"removing stale {ctl.hci_sock}")
-                ctl.hci_sock.unlink()
+        state_dir = self.env.sim_dir(self.sim_id)
+        try:
+            state_dir.mkdir(parents=True)
+        except FileExistsError:
+            raise BSWorldSetupError(
+                f"BabbleSim state already exists at {state_dir}. "
+                "Use a fresh simulation ID."
+            ) from None
+        self._owns_state_dir = True
 
     async def start(
         self,
@@ -170,15 +167,26 @@ class BabbleSimBackend:
         num_devs = layout.device_count
 
         # Spawn phy.
-        phy_bin = self.env.bsim_bin_dir / f"bs_{_PHY_ID}_phy_v1"
+        phy_bin = phy_binary(self.env.bsim_dir)
         ca = self.channel_attenuation
         matrix_file = ca.matrix_file if ca else None
         if ca and (ca.static_paths or ca.timed_paths):
-            matrix_file = _write_attenuation_matrix(
-                static_paths=ca.static_paths,
-                timed_paths=ca.timed_paths,
-                out_dir=bsim_log_dir,
-                layout=layout,
+            resolve = layout.resolve_endpoint
+            matrix_file = write_attenuation_matrix(
+                bsim_log_dir,
+                static_paths=[
+                    (resolve(path.tx), resolve(path.rx), path.attenuation_db)
+                    for path in ca.static_paths
+                ],
+                timed_paths=[
+                    (
+                        resolve(path.tx),
+                        resolve(path.rx),
+                        path.times_us,
+                        path.attenuation_db,
+                    )
+                    for path in ca.timed_paths
+                ],
             )
         phy_argv = phy_command(
             phy_bin,
@@ -190,13 +198,13 @@ class BabbleSimBackend:
         )
         self.prepare()
         self._phy_process = pm.spawn(
-            "bs_2G4_phy_v1",
+            phy_bin.name,
             phy_argv,
-            cwd=self.env.bsim_bin_dir,
+            cwd=phy_bin.parent,
             log_dir=bsim_log_dir,
         )
         sim_dir = self.env.sim_dir(self.sim_id)
-        wait_for_path(sim_dir / "2G4.phy.lock", timeout=ready_timeout)
+        wait_for_path(phy_ready_path(sim_dir), timeout=ready_timeout)
         log("phy ready")
 
         self.clock = BabbleSimClock.for_device(sim_dir, layout.clock_dev_id)
@@ -207,13 +215,13 @@ class BabbleSimBackend:
 
         for ref, src in self.interference_sources.items():
             dev_id = layout.interference_dev_id(ref)
-            argv = _build_interf_argv(
-                src, sim_id=self.sim_id, dev_id=dev_id, bin_dir=self.env.bsim_bin_dir
+            argv = interference_command(
+                src, sim_id=self.sim_id, dev_id=dev_id, bin_dir=phy_bin.parent
             )
             pm.spawn(
                 f"interf_{dev_id}",
                 argv,
-                cwd=self.env.bsim_bin_dir,
+                cwd=phy_bin.parent,
                 log_dir=bsim_log_dir,
             )
         self._started = True
@@ -228,7 +236,9 @@ class BabbleSimBackend:
                 raise result
 
     def device_lock_paths(self) -> list[Path]:
-        return self.plan_devices().lock_paths(self.env.sim_dir(self.sim_id))
+        return device_lock_paths(
+            self.env.sim_dir(self.sim_id), self.plan_devices().device_count
+        )
 
     async def wait_for_devices_registered(self, *, timeout: float = 30.0) -> None:
         locks = self.device_lock_paths()
@@ -278,112 +288,10 @@ class BabbleSimBackend:
             self.cleanup_sim_artifacts()
 
     def cleanup_sim_artifacts(self) -> None:
-        sim_state_dir = self.env.sim_dir(self.sim_id)
-        if sim_state_dir.exists():
-            log(f"removing sim state {sim_state_dir}")
-            shutil.rmtree(sim_state_dir, ignore_errors=True)
-
-        results_dir = (
-            self.env.bsim_dir / "results" / self.sim_id if self.env.bsim_dir else None
-        )
-        if results_dir is not None and results_dir.exists():
-            log(f"removing bsim results {results_dir}")
+        if not self._owns_state_dir:
+            return
+        self._owns_state_dir = False
+        shutil.rmtree(self.env.sim_dir(self.sim_id), ignore_errors=True)
+        if self.env.bsim_dir is not None:
+            results_dir = simulation_results_directory(self.env.bsim_dir, self.sim_id)
             shutil.rmtree(results_dir, ignore_errors=True)
-
-        for ctl in self.controllers:
-            ctl.hci_sock.unlink(missing_ok=True)
-
-
-def _write_attenuation_matrix(
-    *,
-    static_paths: list[StaticAttenuation],
-    timed_paths: list[TimedAttenuation],
-    out_dir: Path,
-    layout: DeviceLayout,
-) -> Path:
-    """Write per-path static/timed attenuation files + matrix_file into out_dir.
-
-    Files are placed in the test log directory so they survive cleanup and are
-    available for post-mortem inspection alongside bsworld.log and HCI snoops.
-    Returns the path to the generated matrix file ready for -file=<path>.
-    """
-    resolve = layout.resolve_endpoint
-    matrix_lines = [
-        f"{resolve(path.tx)} {resolve(path.rx)} : {path.attenuation_db}"
-        for path in static_paths
-    ]
-    timed = [(resolve(path.tx), resolve(path.rx), path) for path in timed_paths]
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for i, (tx, rx, path) in enumerate(timed):
-        timed_file = out_dir / f"timed_att_{tx}_{rx}_{i}.txt"
-        with open(timed_file, "w") as fh:
-            for t, att in zip(path.times_us, path.attenuation_db, strict=True):
-                fh.write(f"{t}    {att}\n")
-        matrix_lines.append(f'{tx} {rx} : "{timed_file}"')
-
-    matrix_file = out_dir / "att_matrix.txt"
-    with open(matrix_file, "w") as fh:
-        fh.write("\n".join(matrix_lines) + "\n")
-    return matrix_file
-
-
-def _build_interf_argv(
-    src: InterferenceSource,
-    *,
-    sim_id: str,
-    dev_id: int,
-    bin_dir: Path,
-) -> list:
-    common = [f"-s={sim_id}", f"-d={dev_id}"]
-
-    if isinstance(src, BurstInterference):
-        argv: list = [bin_dir / "bs_device_2G4_burst_interf"] + common
-        argv += [
-            f"-centerfreq={src.center_freq_mhz}",
-            f"-power={src.power_dbm}",
-            f"-type={src.interf_type}",
-        ]
-        if src.rand_seed is not None:
-            argv.append(f"-rs={src.rand_seed}")
-        _append_windows(argv, src.windows)
-        return argv
-
-    if isinstance(src, WlanInterference):
-        argv = [bin_dir / "bs_device_2G4_WLAN_actmod"] + common
-        if src.channel is not None:
-            argv.append(f"-channel={src.channel}")
-        else:
-            argv.append(f"-centerfreq={src.center_freq_mhz}")
-        argv += [
-            f"-power={src.power_dbm}",
-            f"-mod={src.mod_type}",
-            f"-ConfigSet={src.config_set}",
-        ]
-        if src.rand_seed is not None:
-            argv.append(f"-rs={src.rand_seed}")
-        _append_windows(argv, src.windows)
-        return argv
-
-    if isinstance(src, PlaybackInterference):
-        argv = [bin_dir / "bs_device_2G4_playbackv2"] + common
-        argv.append(f"-inputf={Path(src.input_file).resolve()}")
-        if not src.tx:
-            argv.append("-txoff")
-        if not src.rx:
-            argv.append("-rxoff")
-        if not src.rssi:
-            argv.append("-rssioff")
-        if not src.cca:
-            argv.append("-ccaoff")
-        return argv
-
-    raise TypeError(f"unknown interference source type: {type(src)}")
-
-
-def _append_windows(argv: list, windows: list[tuple[int, int]]) -> None:
-    if not windows:
-        return
-    argv.append("-timestart")
-    argv.extend(str(start) for start, _ in windows)
-    argv.append("-timeend")
-    argv.extend(str(end) for _, end in windows)

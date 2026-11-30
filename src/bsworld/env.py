@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from bscontroller.runtime import simulation_root
+from bs2g4phy import simulation_directory, simulation_root
 
 
 def env_path(name: str) -> Path | None:
@@ -107,9 +107,9 @@ class Env:
             out_dir=run_dir,
             log_dir=log_dir,
             bsim_dir=bsim_dir,
-            # Native layout shared with the Controllers; bscontroller owns it.
+            # Use the same native state directory as the PHY participants.
             bs_state_dir=simulation_root(),
         )
 
     def sim_dir(self, sim_id: str) -> Path:
-        return self.bs_state_dir / sim_id
+        return simulation_directory(sim_id, root=self.bs_state_dir)

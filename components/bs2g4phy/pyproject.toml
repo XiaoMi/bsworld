@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bs2g4phy"
+version = "0.1.0"
+description = "Python transport for the BabbleSim 2.4 GHz PHY"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+classifiers = ["Operating System :: POSIX :: Linux"]
+
+[project.urls]
+Homepage = "https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy"
+Issues = "https://github.com/XiaoMi/bsworld/issues"
+
+[project.optional-dependencies]
+test = ["pytest>=8.4", "pytest-asyncio>=1.4", "ruff==0.14.10", "build>=1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bs2g4phy = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-ra"
+
+[tool.ruff]
+required-version = "==0.14.10"
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+
+[tool.ruff.format]
+quote-style = "preserve"

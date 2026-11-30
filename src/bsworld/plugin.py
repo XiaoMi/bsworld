@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
-from bscontroller import RadioEventLoop
+from bsclock import SimulationEventLoop
 
 from .env import Env, resolve_run_identity
 from .topology import BluetoothTopology
@@ -31,7 +31,7 @@ from .topology import BluetoothTopology
 def pytest_asyncio_loop_factories(config, item):  # noqa: ANN001, ARG001
     """Run every async test on a loop that can switch to BabbleSim time."""
 
-    return {"bsim": RadioEventLoop}
+    return {"bsim": SimulationEventLoop}
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

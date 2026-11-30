@@ -6,10 +6,15 @@
 
 ## 运行示例
 
-在 `components/bscontroller` 目录安装 `bumble` 扩展，并将 `BSIM_OUT_PATH` 指向 BabbleSim 构建目录。编译步骤见[快速开始](../README.zh-CN.md#快速开始)。
+在仓库的 `components/bscontroller` 目录执行下列命令，以可编辑模式安装本地组件和 Bumble 扩展。
 
 ```sh
-python -m pip install -e '.[bumble]'
+python -m pip install -e ../bs2g4phy -e ../bsclock -e '.[bumble]'
+```
+
+如果使用已发布的源码包，在解压后的根目录执行 `python -m pip install '.[bumble]'`。在同一目录运行示例，并将 `BSIM_OUT_PATH` 指向 BabbleSim 构建目录。编译步骤见[快速开始](../README.zh-CN.md#快速开始)。
+
+```sh
 export BSIM_OUT_PATH=/path/to/babblesim/build
 python -m samples.advertise_scan
 ```

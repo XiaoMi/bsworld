@@ -16,18 +16,12 @@
 
 from __future__ import annotations
 
-import os
+from collections.abc import Iterable
+
+from bs2g4phy import missing_outputs, phy_binary
+from bs2g4phy.interference import InterferenceSource, interference_binary
 
 from .env import Env
-
-_BABBLESIM_OUTPUTS = (
-    "bin/bs_2G4_phy_v1",
-    "bin/bs_device_2G4_burst_interf",
-    "bin/bs_device_2G4_WLAN_actmod",
-    "lib/lib_2G4Channel_NtNcable.so",
-    "lib/lib_2G4Channel_multiatt.so",
-    "lib/lib_2G4Modem_BLE_simple.so",
-)
 
 
 class BSWorldSetupError(RuntimeError):
@@ -38,7 +32,12 @@ class BSWorldSetupError(RuntimeError):
     """
 
 
-def check_babblesim_ready(env: Env) -> None:
+def check_babblesim_ready(
+    env: Env,
+    *,
+    use_attenuation: bool = False,
+    interference_sources: Iterable[InterferenceSource] = (),
+) -> None:
     """Validate the selected BabbleSim runtime outputs."""
     if env.bsim_dir is None:
         raise BSWorldSetupError(
@@ -47,12 +46,22 @@ def check_babblesim_ready(env: Env) -> None:
                 "and lib/. See README.md."
             )
         )
-    missing = [
-        str(env.bsim_dir / rel)
-        for rel in _BABBLESIM_OUTPUTS
-        if not (env.bsim_dir / rel).is_file()
-        or (rel.startswith("bin/") and not os.access(env.bsim_dir / rel, os.X_OK))
+    build_dir = env.bsim_dir
+    channel = "multiatt" if use_attenuation else "NtNcable"
+    required = [
+        phy_binary(build_dir).relative_to(build_dir).as_posix(),
+        "lib/lib_2G4Modem_BLE_simple.so",
+        f"lib/lib_2G4Channel_{channel}.so",
     ]
+    required.extend(
+        dict.fromkeys(
+            interference_binary(source, build_dir / "bin")
+            .relative_to(build_dir)
+            .as_posix()
+            for source in interference_sources
+        )
+    )
+    missing = missing_outputs(build_dir, required)
     if missing:
         raise BSWorldSetupError(
             "BabbleSim build outputs are missing.\nMissing:\n    "

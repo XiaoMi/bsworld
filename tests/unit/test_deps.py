@@ -16,54 +16,57 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from bsworld import deps
+from bsworld.interference import (
+    BurstInterference,
+    PlaybackInterference,
+    WlanInterference,
+)
 
 
-def _bsim_env(tmp_path: Path) -> SimpleNamespace:
-    bsim_dir = tmp_path / "build" / "babblesim" / "bsim"
-    return SimpleNamespace(bsim_dir=bsim_dir, bsim_bin_dir=bsim_dir / "bin")
+def _build_outputs(build_dir, channel):
+    binary = build_dir / "bin" / "bs_2G4_phy_v1"
+    binary.parent.mkdir()
+    binary.touch(mode=0o755)
+    libraries = build_dir / "lib"
+    libraries.mkdir()
+    for name in ("lib_2G4Modem_BLE_simple.so", f"lib_2G4Channel_{channel}.so"):
+        (libraries / name).touch()
 
 
-def _write_bsim_outputs(env: SimpleNamespace) -> None:
-    for rel in deps._BABBLESIM_OUTPUTS:
-        path = env.bsim_dir / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("output\n")
-        if rel.startswith("bin/"):
-            path.chmod(0o755)
+def test_babblesim_check_accepts_basic_phy_without_interference_outputs(
+    tmp_path,
+) -> None:
+    _build_outputs(tmp_path, "NtNcable")
 
-
-def test_babblesim_check_accepts_runtime_without_source(tmp_path) -> None:
-    env = _bsim_env(tmp_path)
-    _write_bsim_outputs(env)
-
-    # Only the selected build output matters; no source workspace is consulted.
-    deps.check_babblesim_ready(env)
+    deps.check_babblesim_ready(SimpleNamespace(bsim_dir=tmp_path))
 
 
 @pytest.mark.parametrize(
-    "break_output",
+    "source, binary",
     [
-        lambda env: (env.bsim_dir / "lib" / "lib_2G4Channel_multiatt.so").unlink(),
-        lambda env: (env.bsim_bin_dir / "bs_2G4_phy_v1").unlink(),
-        lambda env: (env.bsim_bin_dir / "bs_2G4_phy_v1").chmod(0o644),
+        (BurstInterference(2402), "bs_device_2G4_burst_interf"),
+        (WlanInterference(channel=6), "bs_device_2G4_WLAN_actmod"),
+        (PlaybackInterference("capture"), "bs_device_2G4_playbackv2"),
     ],
-    ids=["missing-radio-module", "missing-phy", "non-executable-phy"],
 )
-def test_babblesim_check_names_the_unusable_output(tmp_path, break_output) -> None:
-    env = _bsim_env(tmp_path)
-    _write_bsim_outputs(env)
-    break_output(env)
+def test_babblesim_check_requires_only_the_selected_interference_model(
+    tmp_path, source, binary
+) -> None:
+    _build_outputs(tmp_path, "multiatt")
+    env = SimpleNamespace(bsim_dir=tmp_path)
+    path = tmp_path / "bin" / binary
+    options = {"use_attenuation": True, "interference_sources": [source]}
 
-    with pytest.raises(
-        deps.BSWorldSetupError, match="BabbleSim build outputs are missing"
-    ):
-        deps.check_babblesim_ready(env)
+    with pytest.raises(deps.BSWorldSetupError, match=binary):
+        deps.check_babblesim_ready(env, **options)
+
+    path.touch(mode=0o755)
+    deps.check_babblesim_ready(env, **options)
 
 
 def test_babblesim_check_rejects_unset_path() -> None:

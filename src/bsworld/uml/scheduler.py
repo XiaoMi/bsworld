@@ -13,7 +13,7 @@ from bscontroller.radio import PHY_TIME_UNITS_PER_SECOND
 if TYPE_CHECKING:
     import asyncio
 
-    from bscontroller.runtime import RadioClock
+    from bsclock import SimulationClock
 
     from .timetravel import TimeTravelCalendar
 
@@ -24,7 +24,7 @@ UML_TIMEOUT = 60.0
 class TimeTravelScheduler:
     """Share one PHY turn across a topology's UML guests."""
 
-    def __init__(self, loop: asyncio.AbstractEventLoop, clock: RadioClock) -> None:
+    def __init__(self, loop: asyncio.AbstractEventLoop, clock: SimulationClock) -> None:
         self.loop = loop
         self.clock = clock
         self._guests: dict[int, TimeTravelCalendar] = {}
