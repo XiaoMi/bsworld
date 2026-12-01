@@ -36,11 +36,11 @@ def _option(default: int, low: int, high: int) -> Any:
 class ControllerConfig:
     """Controller-defined values; comments cite Core Vol 4, Part E."""
 
-    # 7.4.1 Read Local Version Information. Default Core 6.1 includes
-    # decision filtering and the v2 randomized RPA timeout command.
-    hci_version: int = _option(0x0F, 0x06, 0x10)
+    # 7.4.1 Read Local Version Information. The default is Core 6.3, the
+    # newest version whose features the Controller reports.
+    hci_version: int = _option(0x11, 0x06, 0x11)
     hci_revision: int = _option(0, 0, 0xFFFF)
-    lmp_version: int = _option(0x0F, 0x06, 0x10)
+    lmp_version: int = _option(0x11, 0x06, 0x11)
     lmp_subversion: int = _option(0, 0, 0xFFFF)
     manufacturer: int = _option(0xFFFF, 0, 0xFFFF)
     # 7.8.2 LE Read Buffer Size.
