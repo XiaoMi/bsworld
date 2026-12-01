@@ -1,76 +1,81 @@
-# Development Checks
+# Development
 
-[English](development.md) | [简体中文](zh-CH/development.md)
+English | [简体中文](zh-CN/development.md)
 
-Prepare the [local Linux environment](../README.md#local-linux) and run the development checks from the repository root. For Docker, see how to select an image under [Verifying Changes](#verifying-changes).
+This guide is for changing BSWorld: which test suites cover which code, the code and documentation rules, and what CI and releases do. Set up the checkout and BabbleSim as in the [README](../README.md#install), and run the commands from the repository root with `.venv` active.
 
-## Unit Tests
+## Tests
 
-Activate the local virtual environment and run the unit suite.
+| Suite | Command | Requires |
+|---|---|---|
+| BSWorld unit tests | `pytest tests/unit` | Nothing else |
+| BabbleSim integration | `pytest tests/integration/babblesim -n auto` | `BSIM_OUT_PATH` |
+| UML Host suites | `pytest tests/integration/uml --require-integration -n auto` | The [UML environment](../tests/integration/uml/README.md) |
+| All integration tests | `pytest tests/integration --require-integration -n auto` | Both of the above |
+| Components | `pytest` in `components/<name>` | See [BS2G4PHY](../components/bs2g4phy/README.md#develop-from-source), [BSClock](../components/bsclock/README.md#develop-from-source) and [BSController](../components/bscontroller/README.md#develop-from-source) |
+
+Without `--require-integration`, a UML test whose kernel, root filesystem or Host program is missing is skipped. With it, any skipped integration test fails the run.
+
+Measure unit-test coverage of `src/bsworld` with branch coverage:
 
 ```sh
-cd "$BSWORLD_ROOT"
-source .venv/bin/activate
-pytest tests/unit -q
+pytest --cov=bsworld tests/unit
 ```
 
-To check a mounted checkout in Docker, run pytest in the test image.
+For a change to scheduling, radio behavior, Host setup or topology lifecycle, run the affected integration suites as well as the unit tests.
 
-```sh
-sudo docker run --rm \
-  --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-  --env PYTHONDONTWRITEBYTECODE=1 \
-  ghcr.io/xiaomi/bsworld-linux:latest pytest tests/unit -q -p no:cacheprovider
-```
+## Code style
 
-The unit suite exercises the framework in `src/bsworld/`, including topology and Controller lifecycle, RF configuration, simulation clock binding, UML Guest lifecycle and time-travel, and log collection.
-
-## Code Style
-
-Both Python packages pin Ruff 0.14.10. Use it to check the Python source, examples, and tests maintained in this repository. Ruff sorts imports and formats Python with an 88-character target line width, four-space indentation, and the existing quote style.
-
-`E501` checks long lines, including comments and strings. Ruff allows unbreakable words and trailing URLs. Two public Bluetooth error identifiers use inline `# noqa: E501` to preserve their API names. Wrap explanatory prose by hand and keep exemptions scoped to individual lines.
-
-Run Ruff from the repository root in the development environment.
+Ruff checks and formats all Python in the repository. Its version is pinned in `pyproject.toml`.
 
 ```sh
 ruff check .
 ruff format --check .
 ```
 
-To sort imports and apply formatting locally, run Ruff in fix mode and then format the code.
+To fix import order and formatting:
 
 ```sh
 ruff check --select I --fix .
 ruff format .
 ```
 
-CI runs both Ruff checks and the unit suite in `Checks` for pull requests to `main` and pushes to `main`.
+The line limit of 88 characters also applies to comments and strings, so wrap prose by hand.
 
-## Coverage
+## Documentation
 
-`pyproject.toml` configures branch coverage for the `bsworld` package. Run the unit suite under coverage in the local environment.
+These guides have a Chinese edition, which must change in the same pull request as the English one:
 
-```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
-python -m coverage run -m pytest \
-  -p pytest_asyncio.plugin -p bsworld.plugin tests/unit
-python -m coverage report
-```
-
-## Verifying Changes
-
-To verify end-to-end Bluetooth behavior locally, build the required firmware and run the integration suite.
-
-```sh
-pytest tests/integration/ -n auto
-```
-
-When you mount a checkout at `/workspace`, the container runs its tests using the executables from the image. Pass the [UML seccomp profile](../docker/uml-seccomp.json) for UML integration tests in Docker.
-
-| Change | Verify with |
+| English | Chinese |
 |---|---|
-| Python framework, tests or scenarios | The image for the checkout's commit, with the checkout mounted. See [Run Tests](../docker/README.md#run-tests). |
-| Firmware, its build inputs, or the Dockerfile | [Build the image](../docker/README.md#build) from the checkout or use the pull request's CI build. |
+| `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `THIRD_PARTY_NOTICES.md` | `docs/zh-CN/` |
+| `docs/*.md` | `docs/zh-CN/` |
+| `docker/README.md`, `tests/integration/uml/README.md` | `README.zh-CN.md` in the same directory |
 
-If a local result differs from CI, reproduce it in the image for the same commit, `sha-<commit>`. Compare the compiler and Python versions and check the i386 BlueZ and D-Bus package versions in the Guest root filesystem.
+All other documentation, including everything under `components/`, is English only.
+
+## CI
+
+Pull requests to `main` and pushes to `main` run these workflows.
+
+| Workflow | Runs |
+|---|---|
+| `Checks` | Ruff, `tests/unit`, and the BSClock and BS2G4PHY tests |
+| `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, its Bumble samples, and two coexistence runs whose captures must match |
+| `UML image` | Builds the Docker image and runs `tests/integration` in it. Uploads the reports, logs and captures as `bsworld-results-uml-<run-id>-<attempt>` for 14 days. |
+| `PyPI` | Builds the component distributions and runs `twine check --strict` |
+
+## Releases
+
+A published GitHub release acts on its tag.
+
+| Tag | Result |
+|---|---|
+| `bs2g4phy-v<version>` | Publishes `bs2g4phy` to PyPI |
+| `bsclock-v<version>` | Publishes `bsclock` to PyPI |
+| `bscontroller-v<version>` | Publishes `bscontroller` to PyPI |
+| `v<version>` | Adds the tag to the Docker image that CI built for the tagged commit |
+
+A component tag must match `version` in that component's `pyproject.toml`, and the package publishes from the `pypi-<package>` environment. PyPI rejects a version that already exists, so raise the version before releasing a change to a component's code or README.
+
+A `v<version>` release needs the `sha-<commit>` image, which exists once CI has passed for that commit on `main`.

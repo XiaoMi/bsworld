@@ -1,31 +1,9 @@
 # BSWorld unit tests
 
-The unit suite exercises `src/bsworld` with deterministic fakes for BabbleSim and UML.
+These tests cover `src/bsworld`: registration, lifecycle and cleanup, radio endpoint mapping, artifact isolation and UML scheduling. They need no BabbleSim build or UML kernel. Run them with `pytest tests/unit`.
 
-| Tests | Coverage |
-|---|---|
-| `test_topology.py` | Participant registration, clock binding, startup rollback, and teardown ordering. |
-| `test_interference.py` | Declarative RF input validation, numeric boundaries, window ordering, and defaults. |
-| `backends/test_babblesim.py` | PHY and participant startup, RF input and device ID mapping, registration barriers, and capture finalization. |
-| `devices/test_layout.py` | Immutable device IDs for Controllers, the clock, and interference, plus lock paths and RF endpoint identity. |
-| `devices/test_controller.py`, `devices/test_bscontroller.py` | Controller address validation, worker configuration, transport ownership, and cleanup. |
-| `runtime/test_proc.py` | Spawn failures, process-group termination, reaping, diagnostics, and bookkeeping cleanup. |
-| `runtime/test_pipe.py`, `runtime/test_shell.py`, `runtime/test_wait.py` | Complete-line log matching, command input, path/predicate waiting, cancellation, and timeout diagnostics. |
-| `uml/` | Guest lifecycle and Controller ownership, serial Guest scheduling, time-travel messages, and failure propagation. |
-| `test_plugin.py`, `test_env.py`, `test_deps.py`, `test_log.py` | Pytest artifact isolation, explicit artifact discovery, setup failures, and log routing. |
-| `test_version.py` | Package version from the installed distribution metadata, with a fallback when the metadata is missing. |
-
-## Test Design
-
-- Group tests by the module they exercise under `src/bsworld`.
-- Check that rejected registration or Guest startup leaves the topology usable. Assert Controller ownership and capture placement after a successful retry.
+- Put a new test in the directory of the `src/bsworld` package it exercises.
+- Check that a rejected registration or Guest start leaves the topology usable.
 - Assert one observable behavior per test.
-- Use small deterministic fakes at the process, clock, and RF boundaries. Tests that start a native PHY belong in `tests/integration`.
+- Use small deterministic fakes for processes, clocks and the radio. Tests that start a native PHY belong in `tests/integration`.
 - Derive expected protocol values and file contents independently of the implementation where practical.
-
-## Run
-
-```sh
-pytest tests/unit -q
-ruff check .
-```

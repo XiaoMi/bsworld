@@ -1,34 +1,40 @@
-# UML TrouBLE Tests
+# TrouBLE tests
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+The tests run TrouBLE's upstream Linux Battery Service examples in a Guest. The examples open `hci0` through the Linux HCI User Channel.
 
-The suite runs TrouBLE's upstream Linux Battery Service examples in a 32-bit UML Guest. The examples open the Guest's `hci0` through the Linux HCI User Channel.
-
-## Build and Run
-
-The Linux test image includes both executables. Select `tests/integration/uml/trouble` in the [Docker suite command](../../../../docker/README.md#select-a-suite).
-
-| Role | Default Guest executable | Override |
+| Role | Default Guest program | Override |
 |---|---|---|
 | Central | `/opt/bsworld/trouble/ble_bas_central` | `BSWORLD_UML_TROUBLE_CENTRAL_BIN` |
 | Peripheral | `/opt/bsworld/trouble/ble_bas_peripheral` | `BSWORLD_UML_TROUBLE_PERIPHERAL_BIN` |
 
-Set an override to an absolute path inside the Guest to select a different executable.
+## Build
 
-For a native build, prepare the [local UML environment](../README.md#local-linux) and install `rustup`. Build and install the Linux examples with the Rust 1.97.1 i686 toolchain and the TrouBLE revision pinned in the [Dockerfile](../../../../docker/linux.Dockerfile).
+Install [rustup](https://rustup.rs/). These steps follow the `trouble-uml` stage of the [Dockerfile](../../../../docker/linux.Dockerfile).
+
+Install the pinned Rust toolchain for i686.
 
 ```sh
-rustup toolchain install 1.97.1 --profile minimal --target i686-unknown-linux-gnu
+TROUBLE_RUST_VERSION=$(sed -n 's/^ARG TROUBLE_RUST_VERSION=//p' "$BSWORLD_ROOT/docker/linux.Dockerfile")
+rustup toolchain install "${TROUBLE_RUST_VERSION:?}" --profile minimal --target i686-unknown-linux-gnu
+```
+
+Fetch the pinned TrouBLE revision.
+
+```sh
 TROUBLE_DIR="$BSWORLD_ROOT/.cache/trouble"
 TROUBLE_REVISION=$(sed -n 's/^ARG TROUBLE_REVISION=//p' "$BSWORLD_ROOT/docker/linux.Dockerfile")
 git init "$TROUBLE_DIR"
 git -C "$TROUBLE_DIR" fetch --depth=1 https://github.com/embassy-rs/trouble.git "${TROUBLE_REVISION:?}"
 git -C "$TROUBLE_DIR" checkout --detach FETCH_HEAD
+```
 
+Build both examples and install them into the Guest root filesystem.
+
+```sh
 (
   cd "$TROUBLE_DIR/examples/linux" &&
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-    cargo +1.97.1 build --locked --release --target i686-unknown-linux-gnu \
+    cargo "+$TROUBLE_RUST_VERSION" build --locked --release --target i686-unknown-linux-gnu \
       --bin ble_bas_central --bin ble_bas_peripheral &&
   install -Dm755 -t "${BSWORLD_UML_ROOTFS:?}/opt/bsworld/trouble" \
     target/i686-unknown-linux-gnu/release/ble_bas_central \
@@ -36,19 +42,17 @@ git -C "$TROUBLE_DIR" checkout --detach FETCH_HEAD
 )
 ```
 
-Run the suite from the repository root in the BSWorld virtual environment.
+## Run
 
 ```sh
-pytest tests/integration/uml/trouble --require-integration -q
+pytest tests/integration/uml/trouble --require-integration
 ```
 
-## Test Coverage
+Each test writes `trouble.log` and the TrouBLE Controller captures to `uml/trouble/`, and the Bumble captures to `bumble/central/` or `bumble/peripheral/`, in its [log directory](../../../../docs/artifacts.md).
 
-[test_trouble.py](test_trouble.py) exercises the Battery Service with both Host roles.
+## Coverage
 
-- With TrouBLE as Peripheral, Bumble connects, discovers the Battery Service, reads Battery Level, and receives notifications.
-- With TrouBLE as Central, the TrouBLE example connects to Bumble and performs the same discovery, read, and notification flow.
+[test_trouble.py](test_trouble.py) uses the Battery Service in both roles.
 
-## Artifacts
-
-The Guest console log is `uml/trouble/trouble.log`. TrouBLE's Controller captures are in the same directory, and the Bumble captures are in `bumble/central/` or `bumble/peripheral/`. See [Logs, Traces, and Captures](../../../../docs/artifacts.md) for the per-test output directory and file formats.
+- TrouBLE as Peripheral: Bumble connects, discovers the service, reads Battery Level and receives notifications.
+- TrouBLE as Central: TrouBLE connects to Bumble, subscribes to Battery Level, reads it and receives a notification.

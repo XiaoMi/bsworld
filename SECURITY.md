@@ -1,8 +1,8 @@
 # Security Policy
 
-[English](SECURITY.md) | [简体中文](docs/zh-CH/SECURITY.md)
+English | [简体中文](docs/zh-CN/SECURITY.md)
 
-## Supported Versions
+## Supported versions
 
 Security fixes are developed on the default branch and included in the next release. The maintainers evaluate whether those fixes also apply to the latest published release.
 
@@ -12,7 +12,7 @@ Security fixes are developed on the default branch and included in the next rele
 | Latest release | Supported |
 | Earlier releases | No routine maintenance |
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
 Do not report a suspected vulnerability in a public issue, pull request, discussion, or log attachment.
 
@@ -40,6 +40,6 @@ Vulnerabilities that exist independently in BabbleSim, Zephyr, NuttX, Linux, or 
 
 Ordinary functional bugs without a security impact should be reported through the public issue tracker.
 
-## Coordinated Disclosure
+## Coordinated disclosure
 
 Please allow time to reproduce the issue, prepare a fix, and update affected release artifacts before public disclosure. The maintainers will share status with the reporter and publish an advisory when users need to take action.

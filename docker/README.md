@@ -1,114 +1,90 @@
-# BSWorld UML Test Image
+# Docker image
 
 English | [简体中文](README.zh-CN.md)
 
-`ghcr.io/xiaomi/bsworld-linux` packages BSWorld, BabbleSim, and the 32-bit UML test environment. For the programs included in the Guest root filesystem and the tests they run, see the [UML test environment guide](../tests/integration/uml/README.md).
+The BSWorld test image contains BSWorld, BabbleSim, the UML kernel and a Guest root filesystem with every Host program the [UML suites](../tests/integration/uml/README.md) use, all built from the revisions pinned in the [Dockerfile](linux.Dockerfile). It is published as `ghcr.io/xiaomi/bsworld-linux`. CI runs `tests/integration` in this image and publishes every passing commit on `main` as `sha-<commit>`. Because the simulation is deterministic, the same image and test code give the same results locally as in CI, so you can run the integration suites without a local setup, reproduce a CI failure with the image of that commit, or validate a change against every Host before opening a pull request.
 
-## Use a Published Image
+## Run the tests
 
-Install [Docker Engine](https://docs.docker.com/engine/install/ubuntu/) on a Linux/x86_64 host. From the repository root, run the integration tests with the [UML seccomp profile](uml-seccomp.json).
+Use [Docker Engine](https://docs.docker.com/engine/install/ubuntu/) on Linux x86_64. The commands below run without `sudo` once your user is in the `docker` group. Add it once, then log out and back in, or run `newgrp docker` in the current shell. Members of this group have root-equivalent access to the host machine.
 
 ```sh
-sudo docker pull ghcr.io/xiaomi/bsworld-linux:latest
+sudo usermod -aG docker "$USER"
+```
+
+Run the following commands from the repository root. Pull the latest image.
+
+```sh
+docker pull ghcr.io/xiaomi/bsworld-linux:latest
+```
+
+Create the output directory. The image user may have a different UID from yours, so let every user write to it.
+
+```sh
 mkdir -p .cache/docker-results
-# The published images run as UID/GID 1000.
-sudo chown 1000:1000 .cache/docker-results
-sudo docker run --rm \
+chmod a+rwx .cache/docker-results
+```
+
+Run all integration tests. The run fails if any test is skipped. `.cache/docker-results` receives `pytest.xml` and the [log directories](../docs/artifacts.md).
+
+```sh
+docker run --rm \
   --security-opt seccomp=docker/uml-seccomp.json \
   --mount "type=bind,src=$PWD/.cache/docker-results,dst=/output" \
   ghcr.io/xiaomi/bsworld-linux:latest
 ```
 
-The default command runs the integration suites in parallel and fails if a selected test is skipped.
+### Test your checkout
 
-Find `pytest.xml`, logs, and captures under `.cache/docker-results`. For the directory layout, see [Test artifacts](../docs/artifacts.md).
+Mount the checkout over the image's copy to run its tests with the image's Python packages and Host programs.
 
-### Select a Version
-
-| Version | Image tag |
-|---|---|
-| Latest tested main | `latest` |
-| Full commit ID | `sha-<40-character-commit>` |
-| Release tag | `v<version>`, e.g. `v1.1.5` |
-
-CI publishes `sha-<commit>` for each tested main commit. It updates `latest` when that commit is still the tip of main. A release adds its Git tag to the tested image for that commit.
-
-Pull the tested image for the current checkout.
+Choose the image and the tests, and create the output directory. `TEST_SUITE` can be any test directory, such as `tests/integration/uml/zephyr`.
 
 ```sh
-SOURCE_COMMIT="$(git rev-parse HEAD)"
-sudo docker pull "ghcr.io/xiaomi/bsworld-linux:sha-$SOURCE_COMMIT"
+TEST_IMAGE="${TEST_IMAGE:-ghcr.io/xiaomi/bsworld-linux:latest}"
+TEST_SUITE="${TEST_SUITE:-tests/integration}"
+mkdir -p .cache/docker-results && chmod a+rwx .cache/docker-results
 ```
 
-## Run Tests
-
-To test your checkout, mount it at `/workspace` and use the image for the same commit. Run the command from the repository root.
+Run the tests with the checkout mounted read-only at `/workspace`. Logs, captures and `pytest.xml` go to `.cache/docker-results`.
 
 ```sh
-TEST_IMAGE="ghcr.io/xiaomi/bsworld-linux:sha-$(git rev-parse HEAD)"
-mkdir -p .cache/docker-results
-sudo chown 1000:1000 .cache/docker-results
-sudo docker run --rm \
+docker run --rm \
   --security-opt seccomp=docker/uml-seccomp.json \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
   --mount "type=bind,src=$PWD/.cache/docker-results,dst=/output" \
-  "$TEST_IMAGE" pytest tests/integration \
-    --require-integration -n auto -p no:cacheprovider \
+  --env PYTHONDONTWRITEBYTECODE=1 \
+  "$TEST_IMAGE" pytest "$TEST_SUITE" --require-integration -n auto -p no:cacheprovider \
     --out-dir /output --junitxml=/output/pytest.xml
 ```
 
-If you change the Guest executables, their build inputs, or the Dockerfile, [build a local image](#build) and set `TEST_IMAGE=bsworld-linux:dev`.
+The checkout's dependencies must match the image. If pytest reports `ModuleNotFoundError`, or the change touches dependencies, Host programs or the Dockerfile, [build a local image](#build).
 
-### Select a Suite
-
-Select a suite by passing its directory to pytest. `--require-integration` fails the run if any selected integration test is skipped.
+Unit tests need neither the seccomp profile nor the output directory. To run Ruff instead, replace `pytest tests/unit -q -p no:cacheprovider` with `ruff check --no-cache .`.
 
 ```sh
-sudo docker run --rm \
-  --security-opt seccomp=docker/uml-seccomp.json \
-  --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-  --mount "type=bind,src=$PWD/.cache/docker-results,dst=/output" \
-  "$TEST_IMAGE" pytest tests/integration/uml/zephyr \
-    --require-integration -n auto -p no:cacheprovider \
-    --out-dir /output --junitxml=/output/zephyr-shell.xml
-```
-
-Run the unit tests.
-
-```sh
-sudo docker run --rm \
+docker run --rm \
   --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
   --env PYTHONDONTWRITEBYTECODE=1 \
-  ghcr.io/xiaomi/bsworld-linux:latest pytest tests/unit -q -p no:cacheprovider
+  "${TEST_IMAGE:-ghcr.io/xiaomi/bsworld-linux:latest}" pytest tests/unit -q -p no:cacheprovider
 ```
 
-Check the code with Ruff.
+## Image tags
 
-```sh
-sudo docker run --rm \
-  --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-  ghcr.io/xiaomi/bsworld-linux:latest ruff check --no-cache .
-```
+| Tag | Image |
+|---|---|
+| `latest` | The latest commit on `main` that passed CI |
+| `sha-<40-character-commit>` | A commit on `main` that passed CI |
+| `v<version>` | A release |
+| `dev` | A local build, named `bsworld-linux:dev` |
 
 ## Build
 
-Run Buildx Bake from the repository root. `BUILD_UID` and `BUILD_GID` set the image user's IDs. `BUILD_JOBS` controls build parallelism. For the build settings, see the [Bake configuration](docker-bake.hcl).
+Build the image from the checkout when a change touches dependencies, Host programs or the Dockerfile. `BUILD_UID` and `BUILD_GID` set the image user's IDs, and `BUILD_JOBS` sets the build parallelism.
 
 ```sh
-sudo BUILD_UID="$(id -u)" BUILD_GID="$(id -g)" BUILD_JOBS=4 \
+BUILD_UID="$(id -u)" BUILD_GID="$(id -g)" BUILD_JOBS=4 \
   docker buildx bake -f docker/docker-bake.hcl --load
 ```
 
-The build tags the image `bsworld-linux:dev`. Run its default integration suites with the following command.
-
-```sh
-mkdir -p .cache/docker-results
-sudo chown "$(id -u):$(id -g)" .cache/docker-results
-sudo docker run --rm \
-  --security-opt seccomp=docker/uml-seccomp.json \
-  --mount "type=bind,src=$PWD,dst=/workspace,readonly" \
-  --mount "type=bind,src=$PWD/.cache/docker-results,dst=/output" \
-  bsworld-linux:dev
-```
-
-Set `BSWORLD_VERSION` to override the package version. Local builds default to `0+local`, and CI derives the version from Git.
+To test with the local image, set `TEST_IMAGE=bsworld-linux:dev`.

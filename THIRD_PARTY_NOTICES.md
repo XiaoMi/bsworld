@@ -1,13 +1,13 @@
 # Third-Party Notices
 
-[English](THIRD_PARTY_NOTICES.md) | [简体中文](docs/zh-CH/THIRD_PARTY_NOTICES.md)
+English | [简体中文](docs/zh-CN/THIRD_PARTY_NOTICES.md)
 
 Third-party software used by BSWorld retains its own licenses. For attribution specific to BSController, see [BSController's NOTICE](components/bscontroller/NOTICE).
 
 ## BabbleSim
 
 - Source: https://github.com/BabbleSim
-- Usage: [shared RF simulation environment](README.md#build-and-test)
+- Usage: [shared RF simulation environment](README.md#install)
 - License: Apache License 2.0 unless otherwise stated by an individual component.
 
 BSWorld uses the upstream BabbleSim sources with each component's license files.
@@ -21,7 +21,7 @@ BSWorld uses the upstream BabbleSim sources with each component's license files.
 ## Apache NimBLE
 
 - Source: https://github.com/apache/mynewt-nimble
-- Usage: Bluetooth Host stack for the [NuttX NimBLE suite](tests/integration/uml/nuttx/README.md#nimble) and the [NimBLE Linux suite](tests/integration/uml/nimble/README.md)
+- Usage: Bluetooth Host stack for the [NuttX NimBLE suite](tests/integration/uml/nuttx/README.md) and the [NimBLE Linux suite](tests/integration/uml/nimble/README.md)
 - License: Apache License 2.0
 
 ## Bumble

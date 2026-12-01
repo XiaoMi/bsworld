@@ -1,67 +1,49 @@
-# User Mode Linux 测试环境
+# UML Host 测试
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+[English](README.md) | 简体中文
 
-BSWorld 在 64 位 Linux 上运行 32 位 User Mode Linux（UML）Guest。每个 Guest 中的 Host 通过独立的 BSController 与 pytest 中的 Bumble 对测。同一拓扑可以运行多个 Guest，共享仿真时钟。
+这些套件把蓝牙 Host 协议栈作为 32 位 User Mode Linux（UML）Guest 运行，并与 Bumble 对测。[Docker 镜像](../../../docker/README.zh-CN.md)包含所需的全部环境。本文介绍如何在宿主机上搭建环境。
 
 ## 准备环境
 
-### Docker
+先完成 [README 中的安装](../../../docs/zh-CN/README.md#安装)，包括 BabbleSim。
 
-在仓库根目录构建 Linux 测试镜像并运行 UML 套件。挂载后，日志和抓包保存在 `.cache/docker-results`。
-
-```sh
-docker buildx bake -f docker/docker-bake.hcl --load linux
-mkdir -p .cache/docker-results
-sudo chown 1000:1000 .cache/docker-results
-docker run --rm \
-  --security-opt seccomp=docker/uml-seccomp.json \
-  --mount "type=bind,src=$PWD/.cache/docker-results,dst=/output" \
-  bsworld-linux:dev pytest tests/integration/uml --require-integration -n auto -q \
-    --out-dir /output/uml --junitxml=/output/uml.xml
-```
-
-单独运行某个 Host 时，用下表中的路径替换 `tests/integration/uml`。如需挂载本地工作区并使用指定提交的镜像，命令见 [Docker 指南](../../../docker/README.zh-CN.md#运行测试)。
-
-### 本地 Linux
-
-先按[本地 Linux 指南](../../../docs/zh-CH/README.md#本地-linux)准备 BSWorld 和 BabbleSim。在 Ubuntu 24.04 上启用 i386 软件包并安装内核构建工具。
+启用 i386 软件包，并安装内核构建工具。
 
 ```sh
 sudo dpkg --add-architecture i386
 sudo apt-get update
 sudo apt-get install -y bc bison flex
+```
 
+选定内核和 Guest 根文件系统的位置。测试通过 `BSWORLD_UML_KERNEL` 和 `BSWORLD_UML_ROOTFS` 找到它们。
+
+```sh
 UML_DIR="$BSWORLD_ROOT/.cache/uml"
 LINUX_DIR="$UML_DIR/linux-src"
 mkdir -p "$UML_DIR"
-
 export BSWORLD_UML_KERNEL="$LINUX_DIR/linux"
 export BSWORLD_UML_ROOTFS="$UML_DIR/rootfs"
 ```
 
-| 环境变量 | 宿主机路径 |
-|---|---|
-| `BSWORLD_UML_KERNEL` | 应用了测试种子补丁的 i386 UML 内核可执行文件 |
-| `BSWORLD_UML_ROOTFS` | 包含 `/init`、i386 程序和库的 Guest 根目录 |
+### 构建内核
 
-#### 编译内核
-
-获取 [Dockerfile](../../../docker/linux.Dockerfile) 固定的 Linux 版本，应用 [UML 测试种子补丁](../../../components/uml/random-seed.patch)，再编译 i386 UML 内核。
+获取 [Dockerfile](../../../docker/linux.Dockerfile) 中固定的 Linux 版本，并应用[测试种子补丁](../../../components/uml/random-seed.patch)。
 
 ```sh
 LINUX_REVISION=$(sed -n 's/^ARG LINUX_REVISION=//p' "$BSWORLD_ROOT/docker/linux.Dockerfile")
-UML_SEED_PATCH="$BSWORLD_ROOT/components/uml/random-seed.patch"
+git init "$LINUX_DIR"
+git -C "$LINUX_DIR" fetch --depth=1 https://github.com/torvalds/linux.git "${LINUX_REVISION:?}"
+git -C "$LINUX_DIR" checkout --detach FETCH_HEAD
+git -C "$LINUX_DIR" apply "$BSWORLD_ROOT/components/uml/random-seed.patch"
+```
+
+用 [BSWorld 配置片段](../../../components/uml/linux.fragment)配置 i386 UML 内核并构建。
+
+```sh
 (
   set -e
-  git init "$LINUX_DIR"
-  git -C "$LINUX_DIR" fetch --depth=1 https://github.com/torvalds/linux.git "${LINUX_REVISION:?}"
-  git -C "$LINUX_DIR" checkout --detach FETCH_HEAD
-  if ! git -C "$LINUX_DIR" apply --reverse --check "$UML_SEED_PATCH" 2>/dev/null; then
-    git -C "$LINUX_DIR" apply "$UML_SEED_PATCH"
-  fi
-
-  cd "${LINUX_DIR:?}"
+  cd "$LINUX_DIR"
   make ARCH=um SUBARCH=i386 defconfig
   scripts/kconfig/merge_config.sh -m .config "$BSWORLD_ROOT/components/uml/linux.fragment"
   make ARCH=um SUBARCH=i386 olddefconfig
@@ -69,56 +51,46 @@ UML_SEED_PATCH="$BSWORLD_ROOT/components/uml/random-seed.patch"
 )
 ```
 
-#### 组装 Guest 根文件系统
+### 构建根文件系统
 
-用当前用户运行[根文件系统脚本](../../../components/uml/rootfs.sh)，解包 Ubuntu i386 运行时软件包，并把 UML 启动脚本安装为 `/init`。
+[rootfs.sh](../../../components/uml/rootfs.sh) 解包 Guest 所需的 Ubuntu i386 软件包，[init.sh](../../../components/uml/init.sh) 安装为 Guest 的 `/init`。两者都以当前用户运行。宿主机必须是未添加额外 apt 源的 Ubuntu 24.04，这样软件包才能与 Docker 镜像一致。
 
 ```sh
 sh "$BSWORLD_ROOT/components/uml/rootfs.sh" "${BSWORLD_UML_ROOTFS:?}" &&
 install -m 0755 "$BSWORLD_ROOT/components/uml/init.sh" "$BSWORLD_UML_ROOTFS/init"
 ```
 
-按下表对应的 Host 指南准备要跑的套件。如需替换程序，覆盖变量使用 **Guest 内的绝对路径**。例如，程序安装到 `$BSWORLD_UML_ROOTFS/opt/bsworld/my-shell` 时，设置 `BSWORLD_UML_ZEPHYR_BIN=/opt/bsworld/my-shell`。
+### 构建 Host 程序
 
-## 测试套件
+各套件的指南说明如何构建其 Host 程序并安装到根文件系统中：[BlueZ](bluez/README.md)、[Zephyr 蓝牙 shell](zephyr/README.md)、[NuttX BTSak 与 NimBLE](nuttx/README.md)、[Apache NimBLE Linux](nimble/README.md) 和 [TrouBLE](trouble/README.md)。
 
-| Host 指南 | 测试入口 |
-|---|---|
-| [BlueZ](bluez/README.zh-CN.md) | `tests/integration/uml/bluez` |
-| [Zephyr 蓝牙 shell](zephyr/README.zh-CN.md) | `tests/integration/uml/zephyr` |
-| [NuttX BTSak 和 NimBLE](nuttx/README.zh-CN.md) | `tests/integration/uml/nuttx` |
-| [Apache NimBLE Linux](nimble/README.zh-CN.md) | `tests/integration/uml/nimble` |
-| [TrouBLE](trouble/README.zh-CN.md) | `tests/integration/uml/trouble` |
-
-准备好所有 Host 后，在 BSWorld 的虚拟环境中运行全套 UML 测试。
+## 运行
 
 ```sh
-cd "$BSWORLD_ROOT"
-source .venv/bin/activate
-pytest tests/integration/uml --require-integration -n auto -q
+pytest tests/integration/uml --require-integration -n auto
 ```
 
-## Guest 运行机制
+传入某个套件的目录即可只运行该套件。每个 Guest 以 256 MiB 内存启动，因此含两个 Guest 的用例最多需要 512 MiB，再乘以 `-n` 的 worker 数。
 
-Guest 从只读根文件系统启动。`/init` 挂载可写的运行目录，并在 virtio 控制台启动 shell。启动步骤见 [init.sh](../../../components/uml/init.sh)。
+| 变量 | 取值 | 未设置或无效时 |
+|---|---|---|
+| `BSWORLD_UML_KERNEL` | 宿主机上的 UML 内核 | 用例跳过 |
+| `BSWORLD_UML_ROOTFS` | 宿主机上包含 `/init` 的 Guest 根目录 | 用例跳过 |
+| `BSWORLD_UML_<HOST>_BIN` | Host 程序在 Guest 内的绝对路径。各套件指南列出了对应的变量和默认值。 | 文件不存在或不可执行时跳过。路径为相对路径或包含 `..` 时失败。 |
+| `BSIM_OUT_PATH` | BabbleSim 构建目录 | 用例失败 |
 
-Virtio Bluetooth 将每个 Guest 的 Controller 注册为 `hci0`。BSWorld 在 Guest 与 Controller 的 H4 socket 之间转发 HCI 报文。
+安装在 `$BSWORLD_UML_ROOTFS/opt/bsworld/my-shell` 的程序，用 `/opt/bsworld/my-shell` 指定。加上 `--require-integration` 时，被跳过的用例会让本次运行失败，pytest 会在 "Required integration tests skipped" 下列出这些用例。
 
-pytest 的事件循环通过 `time-travel=ext` 调度 Guest。同一仿真微秒内到期的 Guest 按 Controller ID 依次运行。测试时钟持有 PHY 调度权，直到当前 Guest 交回控制权。
+## 添加套件
 
-Guest 在空闲时停止调度 tick。收到 HCI 报文或控制台输入时，virtio 通知触发 Guest 的调度请求。
+在 `topo.start()` 之前，为每个 Guest 调用一次 [common.py](common.py) 中的 `add_uml_controller()`。缺少内核或根文件系统时，它会跳过该用例。然后在 `AsyncExitStack` 中用 `open_uml_guest()` 打开各个 Guest，使 Guest 先于拓扑停止。Guest API 见[编写测试](../../../docs/zh-CN/writing-tests.md#uml-guest)。
 
+Guest 运行时代码位于 [src/bsworld/uml](../../../src/bsworld/uml)。它的单元测试无需内核即可运行：`pytest tests/unit/uml`。
 
-BSWorld 根据各 Guest 的标签生成测试种子，并通过环境变量 `UML_RANDOM_SEED` 将无符号十进制种子传给 UML 内核。
+## 工作原理
 
-## 添加场景
+Guest 从只读根文件系统启动。`/init` 挂载可写的运行时目录，并在 Virtio 控制台上启动 shell。Virtio Bluetooth 在 Guest 的 `hci0` 与其 Controller 的 H4 socket 之间传递 HCI 报文。
 
-在 `await topo.start()` 前为每个 Guest 添加一个 Controller。启动拓扑后，在 `AsyncExitStack` 中调用 `open_uml_guest()`，为每个 Guest 指定独立的标签。退出 `AsyncExitStack` 时，Guest 会在 pytest 清理拓扑前关闭。相关函数见 [common.py](common.py)。
+pytest 事件循环通过 UML 的 `time-travel=ext` socket 推进每个 Guest 的时钟。在同一微秒到期的 Guest 按 Controller ID 顺序运行，测试时钟会一直占用 PHY 轮次，直到正在运行的 Guest 交出控制权。空闲的 Guest 会停止调度 tick，收到 HCI 报文或控制台输入时被唤醒。
 
-用 `guest.shell.run()` 发命令，再用 `guest.wait_log()` 检查控制台输出。
-
-启动器和时钟调度代码位于 [bsworld.uml](../../../src/bsworld/uml)。运行 `pytest tests/unit/uml -q` 可检查其[单元测试](../../unit/uml)，无需构建 UML 内核和 BabbleSim。
-
-## 许可证
-
-测试与 BSWorld 的 UML 适配代码使用 Apache License 2.0。Linux 和 Guest 程序的许可证见[第三方声明](../../../docs/zh-CH/THIRD_PARTY_NOTICES.md)。
+BSWorld 根据每个 Guest 的 label 生成随机种子，并以 `UML_RANDOM_SEED` 传给内核。

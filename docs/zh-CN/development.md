@@ -1,0 +1,81 @@
+# 开发
+
+[English](../development.md) | 简体中文
+
+本文面向修改 BSWorld 的开发者，说明各测试套件覆盖哪些代码、代码和文档规范，以及 CI 和发布流程。按 [README](README.md#安装) 准备源码检出目录和 BabbleSim，下面的命令都在仓库根目录、激活 `.venv` 后运行。
+
+## 测试
+
+| 套件 | 命令 | 前提 |
+|---|---|---|
+| BSWorld 单元测试 | `pytest tests/unit` | 无 |
+| BabbleSim 集成测试 | `pytest tests/integration/babblesim -n auto` | `BSIM_OUT_PATH` |
+| UML Host 套件 | `pytest tests/integration/uml --require-integration -n auto` | [UML 环境](../../tests/integration/uml/README.zh-CN.md) |
+| 全部集成测试 | `pytest tests/integration --require-integration -n auto` | 以上两项 |
+| 组件 | 在 `components/<name>` 中运行 `pytest` | 见 [BS2G4PHY](../../components/bs2g4phy/README.md#develop-from-source)、[BSClock](../../components/bsclock/README.md#develop-from-source) 和 [BSController](../../components/bscontroller/README.md#develop-from-source) |
+
+不加 `--require-integration` 时，缺少内核、根文件系统或 Host 程序的 UML 用例会被跳过。加上后，任何集成用例被跳过都会让本次运行失败。
+
+统计单元测试对 `src/bsworld` 的覆盖率，包括分支覆盖率：
+
+```sh
+pytest --cov=bsworld tests/unit
+```
+
+修改调度、无线行为、Host 环境或拓扑生命周期时，除单元测试外，还要运行受影响的集成套件。
+
+## 代码风格
+
+Ruff 检查并格式化仓库中的所有 Python 代码，版本固定在 `pyproject.toml` 中。
+
+```sh
+ruff check .
+ruff format --check .
+```
+
+修正 import 顺序和格式：
+
+```sh
+ruff check --select I --fix .
+ruff format .
+```
+
+88 字符的行宽限制同样适用于注释和字符串，说明性文字需要手动换行。
+
+## 文档
+
+以下文档有中文版，中文版必须与英文版在同一个 Pull Request 中修改：
+
+| 英文版 | 中文版 |
+|---|---|
+| `README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`THIRD_PARTY_NOTICES.md` | `docs/zh-CN/` |
+| `docs/*.md` | `docs/zh-CN/` |
+| `docker/README.md`、`tests/integration/uml/README.md` | 同目录下的 `README.zh-CN.md` |
+
+其他文档只有英文版，包括 `components/` 下的全部文档。
+
+## CI
+
+针对 `main` 的 Pull Request 和向 `main` 的推送会运行以下工作流。
+
+| 工作流 | 运行内容 |
+|---|---|
+| `Checks` | Ruff、`tests/unit`，以及 BSClock 和 BS2G4PHY 的测试 |
+| `BSController` | BSController 的 lint 和单元测试、基于 BabbleSim 的 HCI 和链路层测试、Bumble 示例，以及两次共存示例运行，两次的抓包必须一致 |
+| `UML image` | 构建 Docker 镜像并在其中运行 `tests/integration`。将报告、日志和抓包上传为 `bsworld-results-uml-<run-id>-<attempt>`，保留 14 天。 |
+| `PyPI` | 构建各组件的发行包，并运行 `twine check --strict` |
+
+## 发布
+
+在 GitHub 上发布 release 后，工作流根据其标签执行操作。
+
+| 标签 | 结果 |
+|---|---|
+| `bs2g4phy-v<version>` | 将 `bs2g4phy` 发布到 PyPI |
+| `bsclock-v<version>` | 将 `bsclock` 发布到 PyPI |
+| `bscontroller-v<version>` | 将 `bscontroller` 发布到 PyPI |
+| `v<version>` | 给 CI 为该标签对应提交构建的 Docker 镜像加上此标签 |
+
+组件标签必须与该组件 `pyproject.toml` 中的 `version` 一致，包从 `pypi-<package>` 环境发布。PyPI 不接受已存在的版本号，所以组件的代码或 README 有改动时，发布前要先升版本号。
+
+`v<version>` 发布需要 `sha-<commit>` 镜像。该提交在 `main` 上通过 CI 后，这个镜像才会存在。

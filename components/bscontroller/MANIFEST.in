@@ -1,5 +1,5 @@
-include LICENSE NOTICE README.md README.zh-CN.md
-recursive-include docs *.svg *.md
+include LICENSE NOTICE README.md
+recursive-include docs *.svg *.gif
 recursive-include src *.py py.typed
 recursive-include tests *.py *.md
 recursive-include samples *.py *.md
