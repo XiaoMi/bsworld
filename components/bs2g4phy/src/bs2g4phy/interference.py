@@ -239,6 +239,11 @@ def interference_command(
     dev_id: int,
     bin_dir: Path,
 ) -> list[str | Path]:
+    """Build the command line for `src` as device `dev_id` in `sim_id`.
+
+    Use with `interference_binary()` to launch a source yourself; PhySimulation
+    does this for sources registered with `add_interference()`.
+    """
     argv: list[str | Path] = [
         interference_binary(src, bin_dir),
         f'-s={sim_id}',

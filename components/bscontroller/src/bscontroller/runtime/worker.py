@@ -48,8 +48,41 @@ RADIO_WORKER_JOIN_TIMEOUT_SECONDS = 5.0
 class RadioControllerWorker:
     """An HCI source/sink whose Controller is constructed and used in one thread.
 
+    Exported as ``bscontroller.RadioController``. Construct it inside a running
+    asyncio event loop; that loop receives in-process Host output and
+    ``terminated``.
+
     Socket mode owns H4 reads and writes in the Controller loop. Without a socket,
     in-process Host input is consumed between radio steps through a packet queue.
+
+    Parameters:
+        name: Controller name used in logs and to select the ``controllers``
+            entry of a configuration mapping or file.
+        public_address: Public address in ``AA:BB:CC:DD:EE:FF`` format. Give
+            each Controller that uses its public address a distinct one.
+        max_step_us: Positive maximum idle clock step in microseconds
+            (BSClock ``DEFAULT_MAX_STEP_US``, 1,000 µs); otherwise ``ValueError``.
+        hci_snoop_file: Path for an HCI BTSnoop capture, or ``None``.
+        rf_pcap_file: Path for this Controller's radio PCAPNG capture, or ``None``.
+        ellisys_capture: Shared ``EllisysCapture`` for simulation-wide TX records.
+        hci_socket: Unix-socket path for one external H4 Host. ``None`` selects
+            an in-process Host, see ``set_packet_sink()`` and ``on_packet()``.
+        config: A ``ControllerConfig``, a ``{defaults, controllers}`` mapping,
+            a JSON file path, or ``None`` for the built-in defaults; see
+            ``ControllerConfig.resolve``.
+        tx_filter: Optional ``Callable[[bytes], bytes]`` that replaces each
+            outgoing PDU before CRC generation, radio transmission and capture.
+
+    ``terminated`` is a future on the constructing loop that completes when the
+    worker thread exits, including on failure. Await ``close()`` to join the
+    thread and raise any worker error.
+
+    ``RadioSession`` normally reserves endpoints and starts the workers. For a
+    caller-managed topology, reserve endpoints with ``simulation.add_device()``
+    before entering the ``PhySimulation`` context, ``await start(endpoint)``
+    for each Controller, connect the other participants, then
+    ``await simulation.synchronize()``. Close the Controllers before leaving the
+    PHY context.
     """
 
     def __init__(
@@ -91,6 +124,12 @@ class RadioControllerWorker:
         self.terminated: asyncio.Future[None] = self._host_loop.create_future()
 
     def set_packet_sink(self, sink) -> None:
+        """Attach an in-process Host before ``start()``.
+
+        The Controller delivers each outgoing H4 packet, including its type
+        byte, through ``sink.on_packet(packet)`` on the constructing event loop.
+        Socket Controllers raise ``RuntimeError``.
+        """
         if self.hci_socket is not None:
             raise RuntimeError('socket Controllers use their H4 endpoint')
         if self._thread is not None:
@@ -98,6 +137,12 @@ class RadioControllerWorker:
         self.sink = sink
 
     def on_packet(self, packet: bytes) -> None:
+        """Queue one complete H4 packet from an in-process Host.
+
+        The worker handles queued packets between radio steps once its radio
+        has synchronized with the PHY. Socket Controllers raise ``RuntimeError``;
+        send their packets over the socket.
+        """
         if self._input is None:
             raise RuntimeError(
                 'socket Controllers receive HCI through their H4 endpoint'
@@ -105,7 +150,12 @@ class RadioControllerWorker:
         self._input.put(bytes(packet))
 
     async def start(self, endpoint: PhyEndpoint) -> None:
-        """Wait for socket listening, or FIFO connection for an in-process Host."""
+        """Start the worker thread once on a reserved PHY endpoint.
+
+        Returns when the Unix socket is listening, or, for an in-process Host,
+        when the radio has connected to the PHY. A second call raises
+        ``RuntimeError``.
+        """
         if self._thread is not None:
             raise RuntimeError('Controller worker is already started')
         self._thread = Thread(
@@ -256,6 +306,11 @@ class RadioControllerWorker:
         self._task.cancel()
 
     async def close(self) -> None:
+        """Stop the worker and release its radio, HCI and capture resources.
+
+        Propagates any worker failure. Raises ``TimeoutError`` if the thread
+        does not stop within ``RADIO_WORKER_JOIN_TIMEOUT_SECONDS`` (5 s).
+        """
         if self._thread is None:
             self._terminate()
             return

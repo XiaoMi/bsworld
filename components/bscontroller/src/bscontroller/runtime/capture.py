@@ -14,7 +14,10 @@ from bscontroller.radio.capture import write_ellisys
 class EllisysCapture:
     """Collect TX from several workers and write a sorted trace on close.
 
-    Close the capture after stopping all Controllers that use it.
+    Pass the same instance as ``ellisys_capture`` to each ``RadioController``
+    whose transmissions belong in the trace. Close the capture after stopping
+    all Controllers that use it, for example after leaving ``RadioSession``.
+    It is also a synchronous context manager that closes on exit.
     """
 
     def __init__(self, path: Path):

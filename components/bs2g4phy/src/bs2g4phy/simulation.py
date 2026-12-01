@@ -20,7 +20,11 @@ from .protocol import BSIM_CONNECT_RETRY_SECONDS, BSIM_CONNECT_TIMEOUT_SECONDS
 
 
 class PhySimulation:
-    """Allocate device IDs in registration order and own the native processes."""
+    """Allocate device IDs in registration order and own the native processes.
+
+    Attributes: `sim_id`, `log_dir` (resolved at construction), and `clock`
+    and `clock_dev_id` for the optional clock registered with add_clock().
+    """
 
     def __init__(
         self,
@@ -53,10 +57,12 @@ class PhySimulation:
 
     @property
     def state_dir(self) -> Path:
+        """The native FIFO directory, /tmp/bs_<user>/<sim_id>."""
         return self._state_dir
 
     @property
     def channel(self) -> ChannelAttenuation[int] | None:
+        """The current attenuation configuration, or None for NtNcable."""
         return self._channel
 
     def configure_channel(self, channel: ChannelAttenuation[int] | None) -> None:
@@ -93,6 +99,7 @@ class PhySimulation:
 
     @property
     def results_dir(self) -> Path:
+        """The native output directory; available only inside the context."""
         if self._phy is None:
             raise RuntimeError('the PHY is not running')
         return self._phy.results_dir

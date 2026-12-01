@@ -47,6 +47,11 @@ def simulation_results_directory(build_dir: Path, sim_id: str) -> Path:
 
 
 def find_phy(directory: Path | str | None = None) -> Path:
+    """Resolve `bin/bs_2G4_phy_v1` under `directory` or `BSIM_OUT_PATH`.
+
+    Raises ValueError when no directory is configured or the executable is
+    missing or not executable.
+    """
     configured = directory or os.environ.get('BSIM_OUT_PATH')
     if not configured:
         raise ValueError(
@@ -72,7 +77,14 @@ def phy_command(
     crc_error_data: bool = False,
     modem: str = 'BLE_simple',
 ) -> list[str | Path]:
-    """Build the PHY command for an independently owned process."""
+    """Build the PHY command for an independently owned process.
+
+    Returns the argument list without launching anything. `channel=None`
+    selects NtNcable; any ChannelAttenuation selects multiatt. Generated paths
+    must be written with `write_attenuation_matrix()` first and passed as
+    `ChannelAttenuation(matrix_file=...)`; PhySimulation and PhyProcess do
+    this automatically.
+    """
     if device_count < 1:
         raise ValueError('device_count must be positive')
     args = [binary, f'-s={sim_id}', f'-D={device_count}', f'-defmodem={modem}']
@@ -100,6 +112,21 @@ def phy_command(
 class PhyProcess:
     """Own one fresh simulation and its process; existing simulations are never
     removed.
+
+    Use as a synchronous context manager when the application allocates device
+    IDs and coordinates startup itself. `device_count` is the total number of
+    PHY participants; the other arguments match PhySimulation. Entering creates
+    the state directory (FileExistsError if it exists), writes any generated
+    attenuation matrix to `log_dir`, and starts the PHY with output in
+    `log_dir/phy.log`. Then wait for `phy_ready_path(state_dir)`, connect the
+    devices, and wait for `device_lock_paths(state_dir, device_count)`. Close
+    the devices before exit. Exit stops the PHY if it is still running (after
+    waiting up to 5 s on a clean exit), raises RuntimeError on a clean exit
+    with a nonzero status, and removes the state directory.
+
+    Attributes: `binary` (resolved executable), `process` (Popen after
+    startup), `state_dir` (FIFO directory), `results_dir` (native output
+    directory), plus the constructor settings.
     """
 
     def __init__(
@@ -133,6 +160,7 @@ class PhyProcess:
 
     @property
     def required_libraries(self) -> tuple[str, str]:
+        """Build-relative paths of the modem and channel libraries."""
         return (
             f'lib/lib_2G4Modem_{self.modem}.so',
             f'lib/lib_2G4Channel_{_channel_model(self.channel)}.so',
