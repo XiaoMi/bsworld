@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from bs2g4phy import PhyEndpoint
-from bs2g4phy.protocol import DISCONNECT, HEADER, TIME, WAIT, WAIT_END
 
 from bscontroller.config import ControllerConfig
 from bscontroller.hci.controller import Controller
@@ -719,7 +718,7 @@ async def test_startup_barrier_gates_hci_and_releases_resources(
         # while this worker is waiting for its first grant.
         await asyncio.wait_for(worker.start(ENDPOINT), 5)
         request = await asyncio.wait_for(phy.receive(12), 5)
-        assert request == HEADER.pack(WAIT) + TIME.pack(0)
+        assert request == struct.pack('=IQ', 0x01, 0)
         if socket_mode:
             client.connect(str(path))
             client.sendall(bytes.fromhex('01030c00'))
@@ -728,13 +727,13 @@ async def test_startup_barrier_gates_hci_and_releases_resources(
         assert handled == []
         assert worker._loop.clock is None
         if outcome == 'ack':
-            await phy.send(HEADER.pack(WAIT_END))
+            await phy.send(struct.pack('=I', 0x81))
             assert await asyncio.to_thread(delivered.wait, 5)
             assert handled == [0]
             if socket_mode:
                 assert client.recv(7) == bytes.fromhex('040e0401030c00')
         elif outcome == 'disconnect':
-            await phy.send(HEADER.pack(DISCONNECT))
+            await phy.send(struct.pack('=I', 0xFFFF))
             await asyncio.wait_for(worker.terminated, 5)
             with pytest.raises(RuntimeError, match='PHY disconnected'):
                 await worker.close()

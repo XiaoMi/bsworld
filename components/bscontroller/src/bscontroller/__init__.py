@@ -49,6 +49,7 @@ except PackageNotFoundError:
     __version__ = '0+unknown'
 
 __all__ = [
+    'ControllerConfig',
     'EllisysCapture',
     'Phy',
     'Radio',

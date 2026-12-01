@@ -8,7 +8,7 @@ import struct
 from dataclasses import dataclass
 from itertools import pairwise
 
-from bs2g4phy.protocol import BSIM_IO_TIMEOUT_SECONDS
+from bs2g4phy import BSIM_IO_TIMEOUT_SECONDS
 
 from bscontroller import hci
 from bscontroller.hci import (
