@@ -13,23 +13,23 @@
 # limitations under the License.
 #
 [build-system]
-requires = ["setuptools>=77", "setuptools-scm>=9.2"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
+# BSWorld is used from a checkout and is not published. requirements-dev.txt
+# installs it together with the components in components/.
 name = "bsworld"
-dynamic = ["version"]
-description = "Deterministic simulation test framework for Bluetooth LE Applications"
-readme = "README.md"
+version = "0"
+description = "Deterministic simulation test framework for Bluetooth LE Hosts"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "pytest>=8.4",
     "pytest-asyncio>=1.4",
-    "bs2g4phy>=0.1,<0.2",
-    "bsclock>=0.1,<0.2",
-    "bscontroller>=0.1.5,<0.2",
+    "bs2g4phy",
+    "bsclock",
+    "bscontroller",
 ]
 
 [project.optional-dependencies]
@@ -44,20 +44,8 @@ test = [
     "ruff==0.14.10",
 ]
 
-[project.urls]
-Homepage = "https://github.com/XiaoMi/bsworld"
-Issues = "https://github.com/XiaoMi/bsworld/issues"
-
 [tool.setuptools.packages.find]
 where = ["src"]
-
-[tool.setuptools_scm]
-fallback_version = "0+unknown"
-# Only v* tags version bsworld.
-tag_regex = "^v(?P<version>\\d+(?:\\.\\d+)*)$"
-
-[tool.setuptools_scm.scm.git]
-describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v[0-9]*"]
 
 [tool.pytest.ini_options]
 addopts = "-ra"
