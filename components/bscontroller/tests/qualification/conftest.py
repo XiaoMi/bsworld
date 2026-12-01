@@ -9,8 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from bs2g4phy import ChannelAttenuation, PhySimulation
-from bs2g4phy.protocol import BSIM_IO_TIMEOUT_SECONDS
+from bs2g4phy import BSIM_IO_TIMEOUT_SECONDS, ChannelAttenuation, PhySimulation
 
 from bscontroller import hci
 from bscontroller.hci.backend import RadioBackend

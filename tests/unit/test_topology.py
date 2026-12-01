@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from bs2g4phy import simulation_directory
 from bsclock import SimulationEventLoop
 from bscontroller import ControllerConfig
 from tests.unit.helpers import make_env
@@ -47,7 +48,7 @@ def test_add_controller_allocates_bscontroller_with_its_configuration(tmp_path) 
     assert ctl.max_step_us == 250
     assert ctl.hci_sock == topo.bsim.socket_dir / "hci0.sock"
     assert ctl.socket_dir.parent == Path("/tmp")
-    assert ctl.socket_dir != tmp_path / "state" / "sim0"
+    assert ctl.socket_dir != simulation_directory("sim0")
 
 
 def test_add_wlan_interference_exposes_full_wlan_parameters(tmp_path) -> None:

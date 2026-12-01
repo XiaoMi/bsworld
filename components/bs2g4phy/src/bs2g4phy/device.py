@@ -267,8 +267,15 @@ class PhyConnection:
             await self.response(WAIT_END)
             return target_us
 
-    def wait_sync(self, target_us: int, timeout: float) -> None:
-        """Block the owning loop until this endpoint receives its WAIT_END."""
+    def wait_sync(
+        self, target_us: int, timeout: float = BSIM_IO_TIMEOUT_SECONDS
+    ) -> None:
+        """Block the owning loop until this endpoint receives its WAIT_END.
+
+        The PHY grants exactly `target_us`. A scheduler uses this to advance a
+        bound clock. Call outside `request()`. Any failure closes the
+        connection, because a late reply could not be matched to a new request.
+        """
         if self.read_fd is None or self.write_fd is None:
             raise RuntimeError('BabbleSim device is not connected')
         self._begin_request()

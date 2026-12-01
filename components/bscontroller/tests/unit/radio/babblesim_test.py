@@ -7,42 +7,16 @@ import asyncio
 import os
 import select
 from concurrent.futures import ThreadPoolExecutor
+from struct import Struct
 
 import pytest
-from bs2g4phy import PhyConnection, PhyEndpoint
-from bs2g4phy.protocol import (
-    BSIM_FREQUENCY_BASE_MHZ,
-    BSIM_FREQUENCY_SCALE,
-    BSIM_RSSI_SCALE,
-    BSIM_RX_SYNC_THRESHOLD,
-    HEADER,
-    MODULATION_LE_1M,
+from bs2g4phy import (
     NEVER,
-    RX,
-    RX_ADDRESS,
-    RX_CONTINUE,
-    RX_DONE,
-    RX_END,
-    RX_REQUEST,
-    RX_STATUS_CRC_ERROR,
-    RX_STATUS_HEADER_ERROR,
-    RX_STATUS_IN_PROGRESS,
-    RX_STATUS_NO_SYNC,
-    RX_STATUS_OK,
-    RX_V2,
-    RX_V2_ADDRESS,
-    RX_V2_CONTINUE,
-    RX_V2_DONE,
-    RX_V2_END,
-    RX_V2_REQUEST,
-    TIME,
-    TX,
-    TX_END,
-    TX_REQUEST,
-    TX_V2,
-    TX_V2_REQUEST,
-    WAIT,
-    WAIT_END,
+    Modulation,
+    PhyConnection,
+    PhyEndpoint,
+    RxStatus,
+    frequency_offset,
 )
 
 from bscontroller.linklayer import PDU_ADV_ACCESS_ADDRESS, PDU_HEADER_SIZE
@@ -59,6 +33,20 @@ from bscontroller.radio.base import (
 )
 from bscontroller.radio.packet import crc24
 from bscontroller.runtime.event_loop import ControllerEventLoop
+
+# Native message layouts used by the test peer on the other end of the pipe.
+HEADER = Struct('=I')
+TIME = Struct('=Q')
+TX = Struct('=QQQQIHhhH')
+RX = Struct('=QIIHhhHHHHIQQ')
+RX_DONE = Struct('=HHQQi')
+TX_V2 = Struct('=QQQQQQQHhhHH')
+RX_V2 = Struct('=QQQIIIHhhHHHHHHBBB')
+RX_V2_DONE = Struct('=QQQHiHH')
+WAIT, WAIT_END = 0x01, 0x81
+TX_REQUEST, TX_V2_REQUEST, TX_END = 0x02, 0x22, 0x100
+RX_REQUEST, RX_CONTINUE, RX_ADDRESS, RX_END = 0x11, 0x12, 0x102, 0x103
+RX_V2_REQUEST, RX_V2_CONTINUE, RX_V2_ADDRESS, RX_V2_END = 0x31, 0x16, 0x112, 0x113
 
 requires_runner = pytest.mark.skipif(
     not hasattr(asyncio, 'Runner'), reason='Controller loops require Python 3.11'
@@ -402,9 +390,8 @@ async def test_tx_packet_layout_crc_and_completion_time(endpoints):
             NEVER,
             NEVER,
             PDU_ADV_ACCESS_ADDRESS,
-            MODULATION_LE_1M,
-            (PHY_ADV_CHANNEL_FREQUENCIES_MHZ[37] - BSIM_FREQUENCY_BASE_MHZ)
-            * BSIM_FREQUENCY_SCALE,
+            Modulation.LE_1M,
+            frequency_offset(PHY_ADV_CHANNEL_FREQUENCIES_MHZ[37]),
             0,
             len(packet),
         )
@@ -525,7 +512,7 @@ async def test_rx_switching_prevents_reception_before_radio_is_ready(
         request = RX.unpack(await phy.receive(RX.size))
         assert request[:2] == (ready_us, 1000 - ready_us)
         await phy.send(
-            HEADER.pack(RX_END) + RX_DONE.pack(RX_STATUS_NO_SYNC, 0, 1000, 1000, 0)
+            HEADER.pack(RX_END) + RX_DONE.pack(RxStatus.NO_SYNC, 0, 1000, 1000, 0)
         )
 
     result, _ = await asyncio.gather(
@@ -613,9 +600,9 @@ async def test_rx_window_inside_switching_interval_submits_only_wait(endpoints):
 @pytest.mark.parametrize(
     'status,accept_bad_crc,received',
     [
-        (RX_STATUS_OK, False, True),
-        (RX_STATUS_CRC_ERROR, False, False),
-        (RX_STATUS_CRC_ERROR, True, True),
+        (RxStatus.OK, False, True),
+        (RxStatus.CRC_ERROR, False, False),
+        (RxStatus.CRC_ERROR, True, True),
     ],
 )
 async def test_rx_address_handshake_and_crc(
@@ -648,10 +635,8 @@ async def test_rx_address_handshake_and_crc(
     radio.on_air_packet = capture.append
     pdu = b'\x02\x00'
     packet = pdu + crc24(pdu)
-    done = RX_DONE.pack(status, len(packet), 139, 179, -45 * BSIM_RSSI_SCALE)
-    acquired = RX_DONE.pack(
-        RX_STATUS_IN_PROGRESS, len(packet), 139, 139, -45 * BSIM_RSSI_SCALE
-    )
+    done = RX_DONE.pack(status, len(packet), 139, 179, -45 << 16)
+    acquired = RX_DONE.pack(RxStatus.IN_PROGRESS, len(packet), 139, 139, -45 << 16)
 
     async def respond():
         assert await phy.receive(HEADER.size) == HEADER.pack(RX_REQUEST)
@@ -660,11 +645,10 @@ async def test_rx_address_handshake_and_crc(
             1,
             search_until_us - 1,
             PDU_ADV_ACCESS_ADDRESS,
-            MODULATION_LE_1M,
-            (PHY_ADV_CHANNEL_FREQUENCIES_MHZ[37] - BSIM_FREQUENCY_BASE_MHZ)
-            * BSIM_FREQUENCY_SCALE,
+            Modulation.LE_1M,
+            frequency_offset(PHY_ADV_CHANNEL_FREQUENCIES_MHZ[37]),
             0,
-            BSIM_RX_SYNC_THRESHOLD,
+            2,
             0,
             PHY_1M_ADDRESS_TIME_US,
             PDU_HEADER_SIZE * PHY_1M_OCTET_TIME_US,
@@ -698,7 +682,7 @@ async def test_rx_address_handshake_and_crc(
             0,
             packet,
             rssi=-45,
-            crc_valid=status == RX_STATUS_OK,
+            crc_valid=status == RxStatus.OK,
         )
     ]
     assert (result is not None) == received
@@ -709,16 +693,16 @@ async def test_rx_address_handshake_and_crc(
             100,
             180,
         )
-        assert result.valid_crc == (status == RX_STATUS_OK)
+        assert result.valid_crc == (status == RxStatus.OK)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'status',
     [
-        RX_STATUS_CRC_ERROR,
-        RX_STATUS_HEADER_ERROR,
-        RX_STATUS_NO_SYNC,
+        RxStatus.CRC_ERROR,
+        RxStatus.HEADER_ERROR,
+        RxStatus.NO_SYNC,
     ],
 )
 async def test_rx_failure_has_no_packet_payload(endpoints, status):
@@ -767,8 +751,8 @@ async def test_coded_rx_keeps_reservation_deadline_through_fec2(endpoints):
 
     async def respond():
         for data, start, sync, end, status in (
-            (b'\x00', 1, 376, 400, RX_STATUS_OK),
-            (pdu + crc24(pdu), 401, 401, deadline, RX_STATUS_CRC_ERROR),
+            (b'\x00', 1, 376, 400, RxStatus.OK),
+            (pdu + crc24(pdu), 401, 401, deadline, RxStatus.CRC_ERROR),
         ):
             assert await peer.receive(HEADER.size) == HEADER.pack(RX_V2_REQUEST)
             request = RX_V2.unpack(await peer.receive(RX_V2.size))
@@ -779,7 +763,7 @@ async def test_coded_rx_keeps_reservation_deadline_through_fec2(endpoints):
                 )
             await peer.send(
                 HEADER.pack(RX_V2_ADDRESS)
-                + RX_V2_DONE.pack(sync, sync, 0, 0, 0, RX_STATUS_IN_PROGRESS, len(data))
+                + RX_V2_DONE.pack(sync, sync, 0, 0, 0, RxStatus.IN_PROGRESS, len(data))
                 + data
             )
             assert await peer.receive(HEADER.size + 2 * TIME.size) == (
