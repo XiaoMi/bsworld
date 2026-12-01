@@ -134,9 +134,9 @@ The sample checks that the scanner discovers the advertiser. The [sample guide](
 
 | JSON key | Default | Range | Spec (Vol 4, Part E) |
 |---|---|---|---|
-| `hciVersion` | `0x0F` (6.1) | `0x06`–`0x10` | 7.4.1 |
+| `hciVersion` | `0x11` (6.3) | `0x06`–`0x11` | 7.4.1 |
 | `hciRevision` | `0` | `0`–`0xFFFF` | 7.4.1 |
-| `lmpVersion` | `0x0F` (6.1) | `0x06`–`0x10` | 7.4.1 |
+| `lmpVersion` | `0x11` (6.3) | `0x06`–`0x11` | 7.4.1 |
 | `lmpSubversion` | `0` | `0`–`0xFFFF` | 7.4.1 |
 | `manufacturer` | `0xFFFF` | `0`–`0xFFFF` | 7.4.1 |
 | `aclPacketCount` | `8` | `1`–`255` | 7.8.2 |

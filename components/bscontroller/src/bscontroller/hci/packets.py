@@ -146,6 +146,7 @@ class SpecificationVersion(SpecableEnum):
     BLUETOOTH_CORE_6_0 = 14
     BLUETOOTH_CORE_6_1 = 15
     BLUETOOTH_CORE_6_2 = 16
+    BLUETOOTH_CORE_6_3 = 17
 
 
 # LE parameter units: Core Vol 4, Part E, 7.8.5, 7.8.10, 7.8.53 and 7.8.64-67.

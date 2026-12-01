@@ -20,9 +20,9 @@ ErrorCode = hci.HCI_ErrorCode
 RADIO_CASES = {'HCI/CIN/BV-14-C'}
 
 EXPECTED_LOCAL_VERSION = (
-    hci.SpecificationVersion.BLUETOOTH_CORE_6_1,
+    hci.SpecificationVersion.BLUETOOTH_CORE_6_3,
     0,
-    hci.SpecificationVersion.BLUETOOTH_CORE_6_1,
+    hci.SpecificationVersion.BLUETOOTH_CORE_6_3,
     0xFFFF,
     0,
 )
