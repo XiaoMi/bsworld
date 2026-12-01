@@ -17,7 +17,13 @@ class TransportSink(Protocol):
 
 
 class H4Parser:
-    """Deliver complete H4 packets to the sink as byte chunks arrive."""
+    """Deliver complete H4 packets to the sink as byte chunks arrive.
+
+    Call ``feed_data(data)`` for each received chunk. The parser keeps a
+    partial frame in ``buffer`` and calls ``sink.on_packet(packet)`` once per
+    complete packet, including its H4 type byte. An unknown H4 packet type
+    raises ``ValueError``.
+    """
 
     def __init__(self, sink: TransportSink):
         self.sink = sink

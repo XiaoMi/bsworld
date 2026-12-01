@@ -19,7 +19,23 @@ __all__ = ['BabbleSimSession']
 
 
 class BabbleSimSession:
-    """Own radio worker threads and optionally bind a standalone Host clock."""
+    """Own radio worker threads and optionally bind a standalone Host clock.
+
+    Exported as ``bscontroller.RadioSession``. Pass a ``bs2g4phy.PhySimulation``
+    and a nonempty list of ``RadioController`` instances; an empty list raises
+    ``ValueError``. Construction reserves one PHY endpoint per Controller with
+    ``simulation.add_device()``, in list order, and with ``with_clock=True`` the
+    simulation's time-only clock participant (``simulation.clock`` or
+    ``simulation.add_clock()``).
+
+    Run the Host inside ``async with RadioSession(simulation, controllers):``.
+    Entry starts the PHY, starts every worker, and synchronizes the
+    participants. Exit stops the workers, then closes the PHY.
+
+    With ``with_clock=True``, run the session on a ``SimulationEventLoop``: the
+    clock is bound to the running loop after synchronization and unbound on
+    exit. Set ``with_clock=False`` if the application manages Host timing.
+    """
 
     def __init__(
         self,

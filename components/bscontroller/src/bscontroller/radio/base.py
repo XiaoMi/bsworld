@@ -71,12 +71,15 @@ def channel_frequency_mhz(channel: int) -> int:
 
 
 class Phy(IntEnum):
+    """LE PHY selection: ``LE_1M``, ``LE_2M`` or ``LE_CODED``."""
+
     LE_1M = 1
     LE_2M = 2
     LE_CODED = 3
 
     @property
     def address_us(self) -> int:
+        """Preamble plus Access Address airtime in µs (Coded: S=8, without CI)."""
         return {
             Phy.LE_1M: PHY_1M_ADDRESS_TIME_US,
             Phy.LE_2M: PHY_2M_ADDRESS_TIME_US,
@@ -84,7 +87,11 @@ class Phy(IntEnum):
         }[self]
 
     def airtime_us(self, pdu_size: int, coding: int = PHY_CODED_S8_FACTOR) -> int:
-        """Preamble through CRC (and TERM2 for Coded), Core Vol 6, Part B, 2."""
+        """Preamble through CRC (and TERM2 for Coded), Core Vol 6, Part B, 2.
+
+        ``pdu_size`` is the PDU length in octets including its header and
+        excluding the CRC. ``coding`` (2 or 8) applies to ``LE_CODED`` only.
+        """
         if (
             not PDU_HEADER_SIZE
             <= pdu_size
@@ -110,7 +117,13 @@ class Phy(IntEnum):
 
 @dataclass(frozen=True)
 class Received:
-    """Packet bounds are half-open; now_us remains the actual PHY grant time."""
+    """Packet bounds are half-open; now_us remains the actual PHY grant time.
+
+    ``pdu`` excludes the CRC, ``rssi`` is in dBm, ``start_us`` and ``end_us``
+    bound the frame from the preamble, ``valid_crc`` reports the CRC check with
+    the requested CRCInit, and ``coding`` is 2 or 8 on ``LE_CODED`` and 0
+    otherwise.
+    """
 
     pdu: bytes
     rssi: float
@@ -139,12 +152,26 @@ class AirPacket:
 
 
 class Radio(Protocol):
+    """The Link Layer's radio interface (implemented by ``BabbleSimRadio``).
+
+    Timestamps and durations are integer microseconds of simulation time
+    (``PHY_TIME_UNITS_PER_SECOND`` is 1,000,000). ``channel`` is the logical LE
+    channel index 0-39. ``access_address`` and ``crc_init`` default to the
+    primary advertising values.
+    """
+
     @property
-    def now_us(self) -> int: ...
+    def now_us(self) -> int:
+        """Current radio grant time."""
+        ...
 
-    def earliest_start_us(self, channel: int, phy: Phy, *, transmit: bool) -> int: ...
+    def earliest_start_us(self, channel: int, phy: Phy, *, transmit: bool) -> int:
+        """Earliest start for this channel, PHY and TX/RX direction."""
+        ...
 
-    async def advance_to_us(self, target_us: int) -> int: ...
+    async def advance_to_us(self, target_us: int) -> int:
+        """Advance toward an absolute time and return the granted time."""
+        ...
 
     async def transmit(
         self,
@@ -157,7 +184,14 @@ class Radio(Protocol):
         phy: Phy = Phy.LE_1M,
         coding: int = PHY_CODED_S8_FACTOR,
         power_dbm: int = 0,
-    ) -> int: ...
+    ) -> int:
+        """Send ``pdu`` (before CRC) and return the exclusive frame end time.
+
+        ``start_us`` is an absolute start time; ``None`` uses the earliest
+        start. ``coding`` is the LE Coded factor (2 or 8) and ``power_dbm`` the
+        TX power in dBm.
+        """
+        ...
 
     async def receive(
         self,
@@ -171,7 +205,11 @@ class Radio(Protocol):
         accept_bad_crc: bool = False,
         phy: Phy = Phy.LE_1M,
     ) -> Received | None:
-        """Bound address search by ``until_us`` and reception by ``deadline_us``."""
+        """Bound address search by ``until_us`` and reception by ``deadline_us``.
+
+        Returns ``None`` when no frame is received. ``accept_bad_crc`` also
+        returns a matching frame whose CRC failed, with ``valid_crc=False``.
+        """
         ...
 
 

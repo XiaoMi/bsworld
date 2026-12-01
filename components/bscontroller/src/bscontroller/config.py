@@ -81,7 +81,10 @@ class ControllerConfig:
     def merged(
         self, values: dict[str, Any] | None, source: str = 'config'
     ) -> ControllerConfig:
-        """Apply ``values``; invalid entries keep the current value."""
+        """Apply ``values``; invalid entries keep the current value.
+
+        Returns a new configuration. ``source`` labels the warnings.
+        """
         changes = {}
         for key, value in (values or {}).items():
             name = _NAMES.get(key) if isinstance(key, str) else None
@@ -106,7 +109,10 @@ class ControllerConfig:
     def from_mapping(
         cls, document: Any, name: str | None = None, **overrides
     ) -> ControllerConfig:
-        """Build a configuration from a ``{defaults, controllers}`` document."""
+        """Build a configuration from a ``{defaults, controllers}`` document.
+
+        Applies ``defaults``, then ``controllers[name]``, then ``overrides``.
+        """
         if document is None:
             document = {}
         elif not isinstance(document, dict):
@@ -124,8 +130,10 @@ class ControllerConfig:
     def load(
         cls, path: str | PathLike[str], name: str | None = None, **overrides
     ) -> ControllerConfig:
-        """Read a JSON file. A missing or unreadable file raises ``OSError``;
-        malformed JSON raises ``ValueError``.
+        """Read a JSON file and apply it as ``from_mapping`` does.
+
+        A missing or unreadable file raises ``OSError``; malformed JSON raises
+        ``ValueError``.
         """
         with open(path, encoding='utf-8') as source:
             document = json.load(source)

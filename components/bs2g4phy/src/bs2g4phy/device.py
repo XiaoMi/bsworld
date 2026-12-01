@@ -59,7 +59,12 @@ from .protocol import (
 
 
 class Reception(NamedTuple):
-    """PHY response and any frame bytes delivered during address detection."""
+    """PHY response and any frame bytes delivered during address detection.
+
+    `packet` holds the bytes read when the address was acquired, so it can be
+    nonempty even when the PHY reports no frame. Use it only when `has_frame`
+    is true.
+    """
 
     packet: bytes
     size: int
@@ -84,14 +89,30 @@ def frequency_offset(frequency_mhz: float) -> int:
 
 
 class PhyRequestGate(Protocol):
-    """Integrate PHY requests with a participant's scheduler."""
+    """Integrate PHY requests with a participant's scheduler.
+
+    Assign an implementation to `PhyConnection.request_gate` to control when
+    requests are admitted and how admitted I/O waits.
+    """
 
     async def before_phy_request(self, start_us: int) -> int | None:
-        """Admit the request and return the next simulation deadline, if any."""
+        """Admit the request and return the next simulation deadline, if any.
+
+        Runs before any FIFO access. Return the next software timer deadline in
+        absolute simulation microseconds, or None. `request()` yields this
+        value and `wait()` caps its target at it.
+        """
         ...
 
     def wait_for_phy_io(self, fd: int, *, write: bool, deadline: float) -> None:
-        """Wait for FIFO readiness until the monotonic deadline, or raise."""
+        """Wait for FIFO readiness until the monotonic deadline, or raise.
+
+        Runs during admitted I/O and blocking waits. Wait until `fd` is
+        writable if `write` is true, or readable otherwise. `deadline` is an
+        absolute `time.monotonic()` value in seconds; raise TimeoutError when
+        it passes. Block without dispatching scheduler callbacks so the
+        admitted transaction keeps its turn.
+        """
         ...
 
 
@@ -104,7 +125,14 @@ def device_lock_path(sim_dir: Path, dev_id: int, phy_id: str = '2G4') -> Path:
 
 
 class PhyConnection:
-    """One device's FIFO descriptors and native registration lock."""
+    """One device's FIFO descriptors and native registration lock.
+
+    `sim_dir` is the simulation state directory and `dev_id` a nonnegative
+    device ID. `phy_id` is the PHY name used to form the FIFO and lock paths
+    `<sim_dir>/<phy_id>.d<dev_id>.{ptd,dtp,lock}`; `prefix` holds that base
+    path. `read_fd` and `write_fd` are the connection-owned descriptors, or
+    None when closed. A connection allows one pending request at a time.
+    """
 
     def __init__(self, sim_dir: Path, dev_id: int, phy_id: str = '2G4'):
         if dev_id < 0:
@@ -121,6 +149,11 @@ class PhyConnection:
         self._io_deadline = 0.0
 
     async def connect(self, timeout: float = BSIM_CONNECT_TIMEOUT_SECONDS) -> None:
+        """Register the device and open its FIFOs.
+
+        Raises TimeoutError if the PHY does not open the FIFOs within
+        `timeout` wall-clock seconds.
+        """
         if self.write_fd is not None:
             return
         deadline = time.monotonic() + timeout
@@ -235,12 +268,19 @@ class PhyConnection:
             unregister(fd)
 
     async def send(self, packet: bytes) -> None:
+        """Write encoded command or payload bytes inside `request()`.
+
+        Extensions that implement a native PHY command use `send()`,
+        `receive()` and `response()`, and consume the complete reply before
+        leaving the request block.
+        """
         if self.write_fd is None:
             raise RuntimeError('BabbleSim device is not connected')
         for _ in self._write_steps(self.write_fd, packet):
             await self._ready(self.write_fd, write=True)
 
     async def receive(self, size: int) -> bytes:
+        """Read exactly `size` bytes; raise RuntimeError if the PHY disconnects."""
         if self.read_fd is None:
             raise RuntimeError('BabbleSim device is not connected')
         packet = bytearray()
@@ -249,6 +289,10 @@ class PhyConnection:
         return bytes(packet)
 
     async def response(self, expected: int) -> None:
+        """Read one response header and check its message code.
+
+        Raises RuntimeError on disconnect or an unexpected code.
+        """
         header = HEADER.unpack(await self.receive(HEADER.size))[0]
         if header == DISCONNECT:
             raise RuntimeError('BabbleSim PHY disconnected')
@@ -260,6 +304,11 @@ class PhyConnection:
     async def wait(
         self, target_us: int, *, timeout: float = BSIM_IO_TIMEOUT_SECONDS
     ) -> int:
+        """Request a time grant at an absolute timestamp.
+
+        Returns the granted target, capped at the gate's deadline when one is
+        present. Call outside `request()`; this method makes its own request.
+        """
         async with self.request(timeout=timeout) as limit:
             if limit is not None:
                 target_us = min(target_us, limit)
@@ -316,7 +365,15 @@ class PhyConnection:
     async def request(
         self, start_us: int = 0, *, timeout: float = BSIM_IO_TIMEOUT_SECONDS
     ) -> AsyncIterator[int | None]:
-        """Admit a PHY request and yield the scheduler's optional time limit."""
+        """Admit a PHY request and yield the scheduler's optional time limit.
+
+        Use as `async with connection.request(start_us) as limit:` around one
+        transaction's frame operations. `start_us` is the earliest simulation
+        time at which the gate should admit the work. `timeout` is an I/O
+        watchdog in wall-clock seconds that starts on admission. Without a
+        `request_gate`, the event loop must run on wall time. An exception or
+        cancellation after the request reaches the FIFO closes the connection.
+        """
         if self._busy:
             raise RuntimeError('a BabbleSim device can have only one pending request')
         if self.write_fd is None:
@@ -408,7 +465,13 @@ class PhyConnection:
         packet_size: tuple[int, int],
         on_address: Callable[[int], None],
     ) -> Reception:
-        """Receive a v1 frame or return its address response if rejected by size."""
+        """Receive a v1 frame or return its address response if rejected by size.
+
+        `packet_size` is an inclusive (minimum, maximum) byte range. A frame
+        outside it returns status IN_PROGRESS with an empty `packet` and leaves
+        the connection ready. `on_address` is called synchronously with the
+        address timestamp when the address matches.
+        """
         request = RX.pack(
             start_us,
             until_us - start_us,
@@ -463,7 +526,13 @@ class PhyConnection:
         prelocked: bool,
         max_packet_size: int,
     ) -> Reception:
-        """Receive a v2 frame, optionally inheriting the previous transmitter lock."""
+        """Receive a v2 frame, optionally inheriting the previous transmitter lock.
+
+        Accepts frames of 1 through `max_packet_size` bytes; other sizes are
+        stopped and return the address response with an empty `packet`. With
+        `prelocked`, the PHY continues with the transmitter locked by the
+        previous reception and ignores `address` and `until_us`.
+        """
         request = RX_V2.pack(
             start_us,
             deadline_us,
@@ -514,6 +583,7 @@ class PhyConnection:
         )
 
     def close(self) -> None:
+        """Close the FIFOs and release the registration lock."""
         # With a partial message, EOF is safer than appending a header to its payload.
         if self.write_fd is not None and not self._partial_write:
             try:
@@ -548,6 +618,11 @@ def simulation_root() -> Path:
 
 
 def simulation_directory(sim_id: str, *, root: Path | None = None) -> Path:
+    """Return the state directory for `sim_id` under `root` or the native root.
+
+    `root` changes only the returned path; the native PHY always uses
+    `simulation_root()`.
+    """
     if not sim_id or Path(sim_id).name != sim_id or sim_id in ('.', '..'):
         raise ValueError('simulation id must be a nonempty path component')
     return (simulation_root() if root is None else root) / sim_id

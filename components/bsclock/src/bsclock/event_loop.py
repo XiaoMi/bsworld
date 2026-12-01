@@ -23,9 +23,17 @@ class SimulationClock(Protocol):
     """A clock with integer microsecond timestamps and advance targets."""
 
     @property
-    def now_us(self) -> int: ...
+    def now_us(self) -> int:
+        """Current absolute time; `loop.time()` reads it while the clock is bound."""
+        ...
 
-    def advance_to_us(self, target_us: int) -> int: ...
+    def advance_to_us(self, target_us: int) -> int:
+        """Advance to `target_us`, update `now_us`, and return the granted time.
+
+        The result must be greater than the time before the call, or the loop
+        raises RuntimeError. Implementations may block while waiting.
+        """
+        ...
 
 
 class _SimulationSelector(selectors.BaseSelector):
@@ -144,6 +152,7 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
         return self._simulation_selector.max_step_us
 
     def time(self) -> float:
+        """Return `clock.now_us` in seconds while bound, or wall time otherwise."""
         clock = self._simulation_selector.clock
         return (
             time.monotonic() + self._wall_offset
@@ -170,6 +179,12 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
         return super().call_at(when, callback, *args, context=context)
 
     def bind_clock(self, clock: SimulationClock) -> None:
+        """Drive the loop from `clock`.
+
+        Raises RuntimeError if a clock is already bound or the loop has active
+        timers. While bound, an idle loop advances the clock by up to
+        `max_step_us`, even with no pending timer.
+        """
         if self._simulation_selector.clock is not None:
             raise RuntimeError('a simulation clock is already bound')
         # Wall-time deadlines must not cross into the simulation time domain.
