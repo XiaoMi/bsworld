@@ -104,15 +104,20 @@ def test_static_attenuation_rejects_non_finite_value() -> None:
         StaticAttenuation(tx=0, rx=1, attenuation_db=float("nan"))
 
 
-def test_write_attenuation_matrix_accepts_typed_paths(tmp_path) -> None:
+@pytest.mark.parametrize("relative", [False, True])
+def test_write_attenuation_matrix_accepts_typed_paths(
+    tmp_path, monkeypatch, relative
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    out_dir = Path("attenuation") if relative else tmp_path / "attenuation"
     matrix = write_attenuation_matrix(
-        tmp_path,
+        out_dir,
         static_paths=[StaticAttenuation(tx=0, rx=1, attenuation_db=50.0)],
         timed_paths=[
             TimedAttenuation(tx=1, rx=0, times_us=[0, 10], attenuation_db=[40.0, 60.0])
         ],
     )
 
-    curve = tmp_path / "timed_att_1_0_0.txt"
+    curve = tmp_path / "attenuation" / "timed_att_1_0_0.txt"
     assert matrix.read_text() == f'0 1 : 50.0\n1 0 : "{curve}"\n'
     assert curve.read_text() == "0    40.0\n10    60.0\n"
