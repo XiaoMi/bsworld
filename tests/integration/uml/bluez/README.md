@@ -1,33 +1,27 @@
-# UML BlueZ Tests
+# BlueZ tests
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+The tests drive Ubuntu 24.04's i386 BlueZ with `bluetoothctl`. Each Guest runs its own D-Bus and `bluetoothd`. [rootfs.sh](../../../../components/uml/rootfs.sh) already installs BlueZ in the [UML root filesystem](../README.md#build-the-root-filesystem).
 
-The tests drive Ubuntu 24.04's i386 BlueZ with `bluetoothctl`. Each UML Guest runs its own D-Bus and `bluetoothd`.
+## Build
 
-## Run the Tests
-
-After assembling a root filesystem on [local Linux](../README.md#local-linux), install the test configuration that `bluetoothd` reads at startup. Run the commands from the repository root.
+Install the configuration that `bluetoothd` reads at startup.
 
 ```sh
-install -Dm644 tests/integration/uml/bluez/main.conf \
+install -Dm644 "$BSWORLD_ROOT/tests/integration/uml/bluez/main.conf" \
   "${BSWORLD_UML_ROOTFS:?}/opt/bsworld/bluez.conf"
 ```
 
-Run the BlueZ suite.
+## Run
 
 ```sh
-pytest tests/integration/uml/bluez --require-integration -q
+pytest tests/integration/uml/bluez --require-integration
 ```
 
-To run the suite in Docker and keep its output on the host, see [Select a Suite](../../../../docker/README.md#select-a-suite).
+Each test writes its Guest logs and captures to `uml/bluez/` in its [log directory](../../../../docs/artifacts.md), with one subdirectory per Guest in the advertising test.
 
-## Test Coverage
+## Coverage
 
-| Test | Verified behavior |
+| Test | Checks |
 |---|---|
-| `test_uml_bluez_guests_advertise_to_bumble_observer` | Both Guests register and power on `hci0`. One Bumble observer receives advertisements with the expected name and address of each Guest. |
+| `test_uml_bluez_guests_advertise_to_bumble_observer` | In two Guests, `bluetoothctl` lists the Controller as powered. One Bumble observer receives each Guest's advertisements with the expected name and address. |
 | `test_uml_bluez_scans_and_connects_bumble_peripheral` | BlueZ discovers a Bumble peripheral, connects and disconnects. |
-
-## Artifacts
-
-Each test saves console logs, HCI BTSnoop files, and Controller PCAPNG captures under `uml/bluez/` in its log directory. The advertising test creates a subdirectory for each Guest. For the full directory layout, see [Test artifacts](../../../../docs/artifacts.md).

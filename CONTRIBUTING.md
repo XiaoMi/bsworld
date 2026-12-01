@@ -1,12 +1,8 @@
 # Contributing to BSWorld
 
-[English](CONTRIBUTING.md) | [简体中文](docs/zh-CH/CONTRIBUTING.md)
+English | [简体中文](docs/zh-CN/CONTRIBUTING.md)
 
-BSWorld welcomes bug fixes, tests, documentation, Bluetooth LE application environments, platform integrations, and improvements to the deterministic runtime or RF orchestration.
-
-BSWorld's own code uses Apache License 2.0. Third-party components retain the licenses recorded in their sources and in the [Third-Party Notices](THIRD_PARTY_NOTICES.md).
-
-## Before You Start
+## Before you start
 
 - Search existing issues before opening a new one.
 - Report vulnerabilities privately using the [security reporting process](SECURITY.md).
@@ -14,51 +10,25 @@ BSWorld's own code uses Apache License 2.0. Third-party components retain the li
 - Small fixes, focused tests, and documentation corrections may be submitted directly as a pull request.
 - Follow the [Code of Conduct](CODE_OF_CONDUCT.md) in all project spaces.
 
-## Development Setup
+## Development setup
 
-Set up the [local Linux environment](README.md#local-linux) for development.
+Set up a checkout as in the [README](README.md#install). The [Docker image](docker/README.md) runs the integration suites without a local UML setup.
 
-To test a checkout in Docker, mount it when running a [published image](docker/README.md#run-tests). For firmware or Dockerfile changes, [build the image from your checkout](docker/README.md#build).
-
-## Making Changes
+## Making changes
 
 - Keep each change focused on one behavior or problem. Leave unrelated refactoring and generated file changes out of the pull request.
-- Keep reusable framework code in `src/bsworld/`. Put application-specific profiles, build files, and scenarios under `tests/`.
+- Keep reusable framework code in `src/bsworld/`. Put Host-specific configuration, build files and scenarios under `tests/`.
 - Use standard asyncio APIs, such as `asyncio.sleep()` for waits, in async tests.
 - Add or update tests for externally visible behavior and assert the public results where possible.
-- Update English and Chinese documentation together when behavior, commands, or public interfaces change.
+- Follow the [documentation rules](docs/development.md#documentation), including which guides need a Chinese edition.
 - Keep locally compiled binaries, caches, and test logs out of commits.
 - Use the Apache-2.0 copyright header from neighboring files for new first-party source, configuration, and scripts. Preserve upstream license headers and update `THIRD_PARTY_NOTICES*` when introducing an external component.
 
 ## Validation
 
-Run the checks relevant to your change locally or in Docker. See [Verifying Changes](docs/development.md#verifying-changes) for how to select an image.
+Run the [tests](docs/development.md#tests) for the code you changed and Ruff. If you could not run a suite, say so in the pull request.
 
-Framework changes need to pass at least the lint, formatting, and unit checks.
-
-```sh
-ruff check --no-cache .
-ruff format --check --no-cache .
-pytest tests/unit
-```
-
-Follow the repository's [Python code style](docs/development.md#code-style). CI runs `Checks` for pull requests to `main` and pushes to `main`, covering lint, formatting, and unit tests.
-
-Run the affected integration tests when changing process startup, scheduling, HCI, RF behavior, platform configuration, or test applications. With the integration environment prepared, run the suite from the repository root.
-
-```sh
-pytest tests/integration -n auto
-```
-
-For changes that cross subsystem boundaries, run all tests under `tests/`.
-
-```sh
-pytest tests/ -n auto
-```
-
-If a required suite cannot be run locally, state that explicitly in the pull request and explain why.
-
-## Pull Requests
+## Pull requests
 
 - Explain the problem and why the change is needed.
 - Describe the resulting behavior and any compatibility implications.

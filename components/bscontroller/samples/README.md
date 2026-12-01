@@ -1,8 +1,6 @@
 # Bumble Host samples
 
-English | [简体中文](README.zh-CN.md)
-
-Each sample uses Bumble directly. Every Host connects to its own BSController over H4 on a Unix socket. The shared launcher starts the BabbleSim PHY and runs the Hosts on the simulation clock.
+Each sample uses Bumble directly. Every Host connects to its own BSController over H4 on a Unix socket. The shared launcher starts the BabbleSim PHY and runs the Hosts on the simulation clock. `hci_reset.py` in this directory uses raw H4 without Bumble. See [Verify the installation](../README.md#verify-the-installation).
 
 ## Run a sample
 
@@ -12,14 +10,14 @@ In a repository checkout, run the following from `components/bscontroller` to in
 python -m pip install -e ../bs2g4phy -e ../bsclock -e '.[bumble]'
 ```
 
-If using the released source distribution, run `python -m pip install '.[bumble]'` from its extracted root. Run the sample from the same directory with `BSIM_OUT_PATH` pointing to your BabbleSim build. See the [quick start](../README.md#quick-start) for the native build steps.
+If using the released source distribution, run `python -m pip install '.[bumble]'` from its extracted root. Run the sample from the same directory with `BSIM_OUT_PATH` pointing to your BabbleSim build. See [Install the Python package](../README.md#install-the-python-package) for the native build steps.
 
 ```sh
 export BSIM_OUT_PATH=/path/to/babblesim/build
 python -m samples.advertise_scan
 ```
 
-The sample prints a JSON result on success. Use `--bsim-dir` to override `BSIM_OUT_PATH` and `--timeout` to set the time limit in simulation seconds, including Host initialization.
+The sample prints a JSON result on success. Use `--bsim-dir` to override `BSIM_OUT_PATH` and `--timeout` to set the time limit in simulation seconds, including Host initialization. The default is 30.
 
 ## Scenarios
 
@@ -42,7 +40,7 @@ The sample prints a JSON result on success. Use `--bsim-dir` to override `BSIM_O
 | `python -m samples.public_key_validation` | Read the local P-256 public key and check rejection of an invalid peer public key. |
 | `python -m samples.coexistence` | Five devices keep five ACL links, two periodic advertisers, and four periodic synchronizations while scanning, advertising, and exchanging GATT data. |
 
-`broadcast_iso` accepts `--encrypted`, `--framed`, `--phy 1|2|3` (1M, 2M, Coded) and `--receivers N`.
+`broadcast_iso` accepts `--encrypted`, `--framed`, `--phy 1|2|3` (1M, 2M, Coded; default 2) and `--receivers N` (default 2).
 
 ### Concurrent roles
 
@@ -52,6 +50,6 @@ The hubs each transmit a periodic train and synchronize with the other. An indep
 
 ## Logs
 
-Use `--log-dir /tmp/bscontroller-samples` to keep artifacts in a separate subdirectory for each run. `phy.log` contains the PHY process output. Open a device's `.snoop` for HCI traffic and its `.pcapng` for radio traffic. The shared `ellisys.bttrp` records transmissions from all Controllers.
+Use `--log-dir /tmp/bscontroller-samples` to keep artifacts. Each run writes to its own subdirectory and prints it as `Logs: <path>`. Each Controller writes `<name>.snoop` (HCI BTSnoop) and `<name>.pcapng` (radio), named after its device, for example `advertiser.snoop` and `observer.pcapng` in `advertise_scan`. `ellisys.bttrp` holds the shared Ellisys trace and `phy.log` the PHY process output. See [HCI and Radio Captures](../README.md#hci-and-radio-captures) for the capture formats.
 
 Use `devices.json` to look up names, addresses and capture files by PHY device ID. A successful run also saves `result.json`.

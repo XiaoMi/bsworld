@@ -1,213 +1,161 @@
-# Writing Tests
+# Writing tests
 
-English | [简体中文](zh-CH/writing-tests.md)
+English | [简体中文](zh-CN/writing-tests.md)
 
-Use the pytest `topo` fixture to configure Controllers and RF conditions, connect Bluetooth Hosts, and verify their behavior on a shared simulation clock. For the components behind the fixture, see the [BSWorld architecture](../README.md#technical-architecture).
+A BSWorld test is an async pytest test. It builds a topology with one Controller per Bluetooth Host on a shared simulated radio, optionally adds interference and path attenuation, then drives the Hosts and checks what they report. A Host is either Bumble in the test process or a Host stack in a UML Guest. This guide covers each of these parts and how simulation time affects waits and timeouts.
 
-## Quick Index
+## Test lifecycle
 
-- [Test Lifecycle](#test-lifecycle)
-- [Adding Controllers](#adding-controllers)
-- [Async Waiting and Simulation Time](#async-waiting-and-simulation-time)
-- [Running Hosts in UML](#running-hosts-in-uml)
-- [Process Shell Commands](#process-shell-commands)
-- [RF Conditions and Interference](#rf-conditions-and-interference)
-- [Topology as a pytest Test](#topology-as-a-pytest-test)
+The `topo` fixture gives each test its own `BluetoothTopology`.
 
-## Test Lifecycle
+1. Add Controllers, interference sources and channel attenuation.
+2. `await topo.start()` starts the PHY, the Controllers and the interference sources, and moves the event loop to simulation time. The topology cannot be changed after this.
+3. Connect the Hosts: [Bumble](#bumble-hosts) through `controller.hci_sock`, a UML Guest through [`UmlGuest`](#uml-guests).
+4. At teardown, the fixture stops the Guests, the Controllers and the PHY.
 
-The `topo` fixture gives each test a `BluetoothTopology`.
+Each test has its own simulation ID, socket directory and [log directory](artifacts.md), so tests can run in parallel with `pytest -n auto`.
 
-1. Register one Controller per Host with `topo.add_controller()` and configure RF conditions.
-2. Call `await topo.start()` to start the PHY, Controllers, interference sources, and simulation clock.
-3. Boot UML Guests and check their behavior through their consoles. For Python Hosts such as Bumble, connect to the Controller's HCI socket from the test's asyncio event loop.
-4. The fixture stops the Guests, Controllers, and PHY at teardown and saves the logs and captures.
+## Controllers
 
-The fixture assigns each test a simulation ID and separate Unix socket and log directories. Parallel runs keep their Controller state, RF state, and artifacts isolated.
-
-## Adding Controllers
-
-Allocate a virtual Controller per Host with `topo.add_controller()`. Connect the Host to the Controller's `hci_sock` once `topo.start()` has returned.
+Add one Controller per Host.
 
 ```python
-ctl = topo.add_controller(public_address="F0:F1:F2:F3:F4:01")
-await topo.start()
-# Connect the Host to ctl.hci_sock.
+from bscontroller import ControllerConfig
+
+controller = topo.add_controller(
+    public_address="F0:F1:F2:F3:F4:01",
+    config=ControllerConfig(max_connections=1),
+)
 ```
 
-To adjust the Controller's address, buffers, or other limits, see [BSController configuration](controllers.md).
+| Argument | Meaning |
+|---|---|
+| `public_address` | `AA:BB:CC:DD:EE:FF`. Defaults to `F0:F1:F2` followed by the 24-bit PHY device ID. Controllers get device IDs 0, 1, 2 and so on in the order they are added. |
+| `config` | Controller parameters such as buffer sizes and list sizes. See [BSController configuration](../components/bscontroller/README.md#configuration). |
+| `log_subdir` | Capture directory relative to the test log directory. Defaults to `controllers/hci<N>`. |
+| `max_step_us` | Longest idle step of this Controller's clock, in microseconds. |
 
-## Async Waiting and Simulation Time
+## Bumble Hosts
 
-Tests use standard asyncio tasks, futures, queues, events, streams, and sockets. The event loop follows wall-clock time during setup. After the PHY participants register, `await topo.start()` binds the `bsclock` event loop to the clock provided by `bs2g4phy`.
-
-From then on, `loop.time()`, `asyncio.sleep()`, and `asyncio.wait_for()` use simulation time. The example's `timeout=30` allows 30 simulated seconds.
+A Bumble Host runs in the test's event loop and opens its Controller's H4 socket. Close the transport before the test returns.
 
 ```python
-import asyncio
+from bumble.device import Device
+from bumble.transport import open_transport
 
+controller = topo.add_controller()
 await topo.start()
 
-await dev.wait_log("ready", timeout=30)
-await asyncio.sleep(0.2)
-result = await asyncio.wait_for(operation(), timeout=5)
+async with await open_transport(f"unix:{controller.hci_sock}") as transport:
+    device = Device.with_hci(
+        "scanner", "F0:F1:F2:00:00:01", transport.source, transport.sink
+    )
+    await device.power_on()
+    await device.start_scanning()
 ```
 
-The scheduler handles ready callbacks and I/O at the current simulated instant before advancing the clock.
+[bumble_peer.py](../tests/integration/uml/bumble_peer.py) has helpers for advertising, scanning and connecting that the UML suites use.
 
-<div align="center"><img src="images/bluetooth-diagram.svg" alt="One BSWorld discrete-time step" width="80%"><br><em>Figure 1: One deterministic simulation-time step</em><br><br></div>
+## Simulation time
 
-`UmlGuest.wait_log()` also measures its timeout in simulation time. It scans buffered and incoming lines in arrival order and returns the first line that matches the regular expression. A line becomes available when its newline arrives. The call consumes every line it scans, so write successive log assertions in the expected event order.
+Until `topo.start()` returns, the event loop runs on wall-clock time. After that, `loop.time()`, `asyncio.sleep()`, `asyncio.wait_for()` and `asyncio.timeout()` count simulation time.
+
+```python
+await topo.start()
+await asyncio.sleep(0.2)  # 200 ms of simulation time
+```
+
+The diagram shows one step of the clock shared by the test and the radio participants. [BSClock](../components/bsclock/README.md#simulationeventloop) describes how the loop chooses its steps.
+
+<div align="center"><img src="images/bluetooth-diagram.svg" alt="One BSWorld discrete-time step" width="80%"></div>
 
 > [!WARNING]
-> Use asynchronous APIs in tests. Calls such as `time.sleep()` block the event loop. Use `asyncio.to_thread()` for unavoidable blocking work on the host that is independent of protocol timing.
+> Keep blocking and threaded work out of the test after `topo.start()`. A blocking call such as `time.sleep()` stops the event loop and every participant with it. Work in `asyncio.to_thread()` lets the loop run on, so the simulation time it takes depends on host speed and the run no longer repeats.
 
-## Running Hosts in UML
+## UML Guests
 
-Add one Controller per Guest before starting the topology. After startup, open each Guest with `bsworld.uml.UmlGuest` as a context manager.
-
-The Guest boots the supplied kernel with a read-only root filesystem. Virtio Bluetooth registers the Controller as `hci0`. Set `init` to an absolute path inside the Guest, such as `/init`.
+`UmlGuest` boots a UML kernel whose Virtio Bluetooth device is connected to one Controller. The Guest sees it as `hci0`. Open the Guest after `topo.start()` with `with`, not `async with`. Starting and stopping block the event loop, and simulation time does not advance meanwhile.
 
 ```python
+import os
+from pathlib import Path
+
 from bsworld.uml import UmlGuest
 
+# Put the Controller captures beside the Guest console log.
 controller = topo.add_controller(log_subdir="uml/host")
 await topo.start()
 
 with UmlGuest(
     topo,
     controller,
-    kernel=kernel,
-    rootfs=rootfs,
+    kernel=Path(os.environ["BSWORLD_UML_KERNEL"]),
+    rootfs=Path(os.environ["BSWORLD_UML_ROOTFS"]),
     init="/init",
     label="host",
-    log_subdir="uml/host",
 ) as guest:
     await guest.wait_log(r"^BSWORLD_UML_READY$")
 ```
 
-Give each Guest its own label and Controller when testing several Guests. Each Guest has a separate console and time-travel socket. All Guests share the topology's clock and use no PHY device IDs of their own.
+| Argument | Meaning |
+|---|---|
+| `kernel` | UML kernel built as described in [UML Host tests](../tests/integration/uml/README.md). |
+| `rootfs` | Guest root directory, mounted read-only. Defaults to `/` of the host machine. |
+| `init` | Absolute path of the init program inside `rootfs`. The test root filesystem's `/init` prints `BSWORLD_UML_READY` and starts a shell on the console. |
+| `label` | Name of the Guest, unique within the topology. |
+| `log_subdir` | Directory of the console log `<label>.log`. Defaults to `uml/<label>`. |
 
-For instructions on preparing the test kernel and root filesystem, see the [UML test environment](../tests/integration/uml/README.md).
+For several Guests, give each one its own label and Controller.
 
-## Process Shell Commands
+### Console output
 
-Once the Guest console is ready, send a command with `shell.run()`. Use `wait_log()` or another observable condition to confirm the command's result.
+`guest.wait_log(pattern, timeout=30.0)` waits for a console line.
+
+- It applies `re.search()` to each complete line in arrival order.
+- Every line it reads is consumed, including the match. The next call sees only later lines, so write successive waits in the order the lines are expected.
+- It returns the matching line without trailing whitespace.
+- The timeout counts simulation seconds and raises `TimeoutError`. If the Guest exits first, `wait_log()` raises that failure instead.
+
+### Shell commands
+
+`guest.shell.run(line)` writes one line to the Guest console, and `guest.shell.run_many(lines)` writes several in order. Confirm the effect with `wait_log()`.
 
 ```python
-await dev.shell.run("...")
-await dev.wait_log(r"...", timeout=5)
+await guest.shell.run('echo "BSWORLD_$((6 * 7))"')
+# The console echoes the command line too, so match only the shell's output.
+await guest.wait_log(r"BSWORLD_42", timeout=5)
 ```
 
-Choose a command and its expected output from the corresponding [UML test suite guide](../tests/integration/uml/README.md#test-suites).
+The commands for each Host and the lines they wait for are in the suite tests, for example [zephyr/shell.py](../tests/integration/uml/zephyr/shell.py), [bluez/test_uml_bluez.py](../tests/integration/uml/bluez/test_uml_bluez.py) and [nuttx/test_btsak.py](../tests/integration/uml/nuttx/test_btsak.py).
 
-## RF Conditions and Interference
+## Radio conditions
 
-Register Controllers and interference sources and configure RF conditions before `await topo.start()`. Controllers and interference sources share one BabbleSim PHY, which uses the `BLE_simple` modem by default. RSSI, SNR, and path attenuation affect packet reception.
-
-### Channel Attenuation
+Add interference sources and set attenuation before `topo.start()`. This example runs a burst interferer from 1 s to 2 s of simulation time and attenuates it by 80 dB toward the scanner. Other paths use 60 dB.
 
 ```python
-topo.set_channel_attenuation(
-    default_db=70.0,
-    extra_db=0.0,
-)
-```
+from bsworld.interference import StaticAttenuation
 
-| Parameter | Default | Meaning |
-|---|---|---|
-| `default_db` | `60.0` | Path loss for every directed `tx -> rx` path not covered by a static or timed override. |
-| `extra_db` | `0.0` | Extra attenuation added on top of every path. |
-| `matrix_file` | `None` | Path to a raw `multiatt` matrix file. Mutually exclusive with generated paths. |
-| `static_paths` | `None` | List of fixed per-path attenuation values. |
-| `timed_paths` | `None` | List of time-varying per-path attenuation curves. |
-
-### Per-Path Attenuation
-
-Use Controllers already registered with the topology for `peripheral` and `central`.
-
-```python
-from bsworld.interference import StaticAttenuation, TimedAttenuation
-
-topo.set_channel_attenuation(
-    default_db=50.0,
-    static_paths=[
-        StaticAttenuation(
-            tx=peripheral,
-            rx=central,
-            attenuation_db=55.0,
-        ),
-    ],
-    timed_paths=[
-        TimedAttenuation(
-            tx=central,
-            rx=peripheral,
-            times_us=[0, 10_000_000, 20_000_000],
-            attenuation_db=[50.0, 80.0, 50.0],
-        ),
-    ],
-)
-```
-
-Paths are directional. Configure both `tx -> rx` and `rx -> tx` when the two directions require distinct loss values. A `TimedAttenuation` curve pairs each timestamp with one attenuation value and linearly interpolates between adjacent points.
-
-`tx` and `rx` accept registered `BSController` objects, `InterferenceRef` objects from `add_*_interference()`, and BabbleSim device IDs in the current topology.
-
-### Burst Interference
-
-```python
+scanner = topo.add_controller()
 jammer = topo.add_burst_interference(
     center_freq_mhz=2402.0,
     power_dbm=10.0,
-    interf_type="CW",
-    windows=[],
-    rand_seed=None,
+    windows=[(1_000_000, 2_000_000)],
+)
+topo.set_channel_attenuation(
+    default_db=60.0,
+    static_paths=[StaticAttenuation(tx=jammer, rx=scanner, attenuation_db=80.0)],
 )
 ```
 
-Use `windows=[]` to keep the source active for the full simulation, or `[(start_us, end_us)]` to specify active windows.
+- `windows` lists `(start_us, end_us)` pairs. Without it, the source is active for the whole run.
+- A path endpoint is a Controller, an interference source or a PHY device ID. Each path has one direction, from `tx` to `rx`.
+- `timed_paths` takes `TimedAttenuation` values for attenuation that changes over time. `extra_db` adds loss to every path, and `matrix_file` passes a native attenuation matrix instead.
+- `topo.add_wlan_interference()` models WLAN traffic, and `topo.add_playback_interference()` replays a recording.
 
-To set the loss from the source to a particular receiver, use the returned `InterferenceRef` as the `tx` endpoint of `StaticAttenuation` or `TimedAttenuation`.
+Value ranges and file formats are in [BS2G4PHY](../components/bs2g4phy/README.md#configure-path-attenuation-and-interference).
 
-### WLAN Activity Model
+## Examples
 
-```python
-topo.add_wlan_interference(
-    channel=6,
-    power_dbm=20.0,
-    config_set="VideoConf",
-)
-```
-
-Specify either a channel from 1 to 14 or a center frequency in MHz. Use `config_set` to select a traffic profile such as `VoIP`, `VideoConf`, `FileDownload`, `100`, `50`, `25`, `10`, or `5`.
-
-### Playback Interference
-
-```python
-topo.add_playback_interference("path/to/recording")
-```
-
-The input path is a prefix. BabbleSim expects `.Txv2.csv`, `.Rxv2.csv`, `.RSSI.csv`, and `.CCA.csv` files with that prefix.
-
-### Parameter Constraints
-
-BSWorld validates these RF inputs before spawning BabbleSim processes.
-
-| Area | Parameter | Accepted range |
-|---|---|---|
-| Burst / WLAN | `center_freq_mhz` | Absolute frequency `> 2273.0` and `< 2527.0` MHz. Bluetooth LE primary advertising channels use 2402, 2426, and 2480 MHz. |
-| Burst / WLAN | `power_dbm` | `-128.0 .. 127.0` dBm. |
-| Burst / WLAN | `windows` | At most 256 windows in integer microseconds. Each `(start_us, end_us)` requires `start_us > 0` and `end_us > start_us`. Each window must start after the previous window ends. `[]` enables the source for the full run. |
-| Burst / WLAN | `rand_seed` | Unsigned 32-bit integer, `0 .. 4294967295`. |
-| Burst / WLAN | `interf_type` / `mod_type` | `"CW"`, `"WLAN"`, `"BLE"`, `"WN1"`, `"WN2"`, `"WN4"`, `"WN8"`, `"WN16"`, `"WN20"`, `"WN40"`, `"WN80"`. |
-| WLAN | `channel` | Wi-Fi channel `1 .. 14`. Channel 14 maps to 2484 MHz. |
-| WLAN | `config_set` | `"VoIP"`, `"VideoConf"`, `"FileDownload"`, `"FileDownload_24M"`, `"FileDownload_12M"`, `"FileDownload_6M"`, `"100"`, `"100_24M"`, `"100_12M"`, `"100_6M"`, `"50"`, `"50_24M"`, `"50_12M"`, `"50_6M"`, `"25"`, `"25_24M"`, `"25_12M"`, `"25_6M"`, `"10"`, `"10_24M"`, `"10_12M"`, `"10_6M"`, `"5"`. |
-| Channel | `default_db` / `extra_db` | `-100.0 .. 100.0` dB. |
-| Channel | `StaticAttenuation.attenuation_db` | Any finite dB value. The value is written to the matrix file for the selected path. |
-| Channel | `TimedAttenuation.times_us` | Integer microseconds, `>= 0`, strictly ascending, with at least two points. |
-| Channel | `TimedAttenuation.attenuation_db` | A sequence of finite dB values with the same length as `times_us`. The PHY interpolates linearly between adjacent points. |
-
-## Topology as a pytest Test
-
-- For two Guests advertising to a shared Bumble scanner, see the [BlueZ multi-Guest test](../tests/integration/uml/bluez/test_uml_bluez.py).
-- For directional attenuation and scan recovery after interference ends, see the [NuttX interference test](../tests/integration/uml/nuttx/test_btsak.py).
+- [BlueZ](../tests/integration/uml/bluez/test_uml_bluez.py): two Guests advertise to one Bumble observer.
+- [NuttX BTSak](../tests/integration/uml/nuttx/test_btsak.py): directional interference blocks one of two scanners until the interference ends.
+- [BabbleSim captures](../tests/integration/babblesim/test_hci_snoop.py): raw H4 traffic without a Host stack.

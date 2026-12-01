@@ -1,14 +1,14 @@
 # Code of Conduct
 
-[English](CODE_OF_CONDUCT.md) | [简体中文](docs/zh-CH/CODE_OF_CONDUCT.md)
+English | [简体中文](docs/zh-CN/CODE_OF_CONDUCT.md)
 
-## Our Pledge
+## Our pledge
 
 We pledge to make participation in the BSWorld community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socioeconomic status, nationality, personal appearance, race, caste, color, religion, or sexual identity and orientation.
 
 We will act and interact in ways that contribute to an open, welcoming, diverse, inclusive, and healthy community.
 
-## Expected Behavior
+## Expected behavior
 
 Examples of behavior that contributes to a positive community include:
 
@@ -31,7 +31,7 @@ Unacceptable behavior includes:
 
 This Code of Conduct applies to project repositories, issues, pull requests, reviews, discussions, chat channels, events, and other spaces managed by the project. It also applies when someone officially represents BSWorld in a public space.
 
-## Reporting and Enforcement
+## Reporting and enforcement
 
 Report abusive, harassing, or otherwise unacceptable behavior privately by emailing [menglingao@xiaomi.com](mailto:menglingao@xiaomi.com). Do not open a public issue containing personal or sensitive details.
 

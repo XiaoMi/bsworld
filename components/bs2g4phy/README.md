@@ -4,23 +4,41 @@ BS2G4PHY lets Python programs participate in a [BabbleSim](https://babblesim.git
 
 ## Build the native PHY
 
-Use Linux and Python 3.11 or newer. If you already have a BabbleSim build with the required PHY, modem, and channel model, set `BSIM_OUT_PATH` to its output directory containing `bin/` and `lib/`. To build them on Ubuntu 24.04 x86-64, install the tools and fetch BabbleSim.
+Use Linux and Python 3.11 or newer. If you already have a BabbleSim build with the outputs listed below, set `BSIM_OUT_PATH` to its output directory containing `bin/` and `lib/`. Otherwise, on Ubuntu 24.04 x86-64, install the tools for fetching and building BabbleSim.
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y git repo build-essential gcc-multilib g++-multilib gawk python3-venv
-
-mkdir -p "$HOME/babblesim"
-cd "$HOME/babblesim"
-repo init -u https://github.com/BabbleSim/manifest.git -m everything.xml -b master
-repo sync
-
-export BSIM_COMPONENTS_PATH="$PWD/components"
-export BSIM_OUT_PATH="$PWD/build"
-make -j"$(nproc)" ext_2G4_phy_v1 ext_2G4_modem_BLE_simple ext_2G4_channel_NtNcable
+sudo apt-get update && sudo apt-get install -y git repo build-essential gcc-multilib g++-multilib gawk python3-venv
 ```
 
-This builds the PHY, the BLE modem, and the default `NtNcable` channel used by the sample. Build `ext_2G4_channel_multiatt` when using configurable path attenuation. Keep `BSIM_OUT_PATH` exported when running Python. Other checkout and build options are in the BabbleSim [fetching guide](https://babblesim.github.io/fetching.html) and [building guide](https://babblesim.github.io/building.html).
+Fetch the BabbleSim revisions this project tests. They are pinned in [babblesim.xml](https://github.com/XiaoMi/bsworld/blob/main/components/babblesim.xml).
+
+```sh
+mkdir -p "$HOME/babblesim" && cd "$HOME/babblesim"
+repo init --standalone-manifest --depth=1 -u https://raw.githubusercontent.com/XiaoMi/bsworld/main/components/babblesim.xml
+repo sync -c --no-tags
+```
+
+Build the PHY, the BLE modem, and the default channel. The table after the commands lists the targets for other features; `PhySimulation` checks for the outputs it needs before it starts the PHY. Without `BSIM_BUILD_FAIL_ASAP=1`, BabbleSim prints a note for a component that fails to build and `make` still exits with status 0.
+
+```sh
+export BSIM_COMPONENTS_PATH="$PWD/components"
+export BSIM_OUT_PATH="$PWD/build"
+export BSIM_BUILD_FAIL_ASAP=1
+make -j"$(nproc)" ext_2G4_phy_v1 ext_2G4_modem_BLE_simple ext_2G4_channel_NtNcable
+test -x "$BSIM_OUT_PATH/bin/bs_2G4_phy_v1"
+```
+
+| Make target | Output under `BSIM_OUT_PATH` | Needed for |
+| --- | --- | --- |
+| `ext_2G4_phy_v1` | `bin/bs_2G4_phy_v1` | Every simulation |
+| `ext_2G4_modem_BLE_simple` | `lib/lib_2G4Modem_BLE_simple.so` | The default `modem='BLE_simple'` |
+| `ext_2G4_channel_NtNcable` | `lib/lib_2G4Channel_NtNcable.so` | The default `channel=None` |
+| `ext_2G4_channel_multiatt` | `lib/lib_2G4Channel_multiatt.so` | Any `ChannelAttenuation` |
+| `ext_2G4_device_burst_interferer` | `bin/bs_device_2G4_burst_interf` | `BurstInterference` |
+| `ext_2G4_device_WLAN_actmod` | `bin/bs_device_2G4_WLAN_actmod` | `WlanInterference` |
+| `ext_2G4_device_playbackv2` | `bin/bs_device_2G4_playbackv2` | `PlaybackInterference` |
+
+`make -j"$(nproc)" everything` builds all of these and the rest of BabbleSim.
 
 ## Install the Python package
 
@@ -30,13 +48,12 @@ python3 -m venv .venv
 python -m pip install bs2g4phy
 ```
 
-The Python package uses the standard library. The PHY and its models are loaded from the native build above.
+## Run the TX/RX sample
 
-## Send and receive a frame
-
-Download [tx_rx.py](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/samples/tx_rx.py) or use the copy at `samples/tx_rx.py` in the source distribution. It starts a PHY, registers two Python devices, sends a raw frame at 100 µs, and checks the bytes returned to the receiving device. Run it from the directory containing the script.
+The sample starts the PHY, connects two Python devices, sends one frame, and checks that the received bytes match. Download [tx_rx.py](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/samples/tx_rx.py) or use `samples/tx_rx.py` from the source distribution.
 
 ```sh
+export BSIM_OUT_PATH="$HOME/babblesim/build"
 python tx_rx.py
 ```
 
@@ -47,62 +64,124 @@ RX frame: 0000555555
 PHY log: tx-rx-logs/phy.log
 ```
 
-## Python API
+## Run a simulation
 
-| Entry point | Use |
+Import the APIs from `bs2g4phy` unless a section names another module. Arguments ending in `_us` are integer simulation microseconds. `timeout` arguments are wall-clock seconds, with defaults `BSIM_CONNECT_TIMEOUT_SECONDS` (30) for connecting and `BSIM_IO_TIMEOUT_SECONDS` (180) for PHY I/O.
+
+```text
+PhySimulation(sim_id, *, log_dir, directory=None, channel=None,
+              modem='BLE_simple', dump=False, crc_error_data=False)
+```
+
+| Parameter | Use |
 | --- | --- |
-| `PhySimulation` | Allocate device IDs, manage native processes, and synchronize startup. |
-| `PhyProcess` | Start a native PHY with an explicitly configured device count. |
-| `find_phy()`, `phy_command()` | Locate the executable and prepare its arguments when your application owns the subprocess. |
-| `PhyEndpoint`, `PhyConnection` | Allocate a participant with `add_device()` and open its transport with `endpoint.connection()`. |
-| `BabbleSimClock` | Join as a time-only participant. `advance_to_us()` updates the clock after the PHY grants the requested time. |
-| `wait()`, `wait_sync()` | Request a PHY grant at an absolute simulation time. Choose the async or blocking call to suit the participant's loop. |
-| `request(start_us)` | Acquire a turn for TX or RX and release it when the async block exits. |
-| `transmit_frame()`, `receive_frame()`, `receive_frame_v2()` | Exchange frames using explicit carrier frequency, modulation, and timing. The radio model supplies the bytes and chooses when to send or listen. |
+| `sim_id` | Unique simulation name: a nonempty directory name without path separators. The PHY keeps its FIFOs in `/tmp/bs_<user>/<sim_id>`. |
+| `log_dir` | Receives `phy.log`, one `interf_<id>.log` per managed interference source, and `att_matrix.txt` and `timed_att_*.txt` when the channel uses generated paths. A relative path is resolved at construction. |
+| `directory` | BabbleSim build directory. `None` uses `BSIM_OUT_PATH`. |
+| `channel` | A `ChannelAttenuation`, or `None` for the native `NtNcable` channel. |
+| `modem` | Native modem name. Requires `lib/lib_2G4Modem_<modem>.so`. |
+| `dump` | Write the native PHY CSV dumps to `results_dir`, which is readable inside the context. |
+| `crc_error_data` | Report frames that fail the CRC check with their size. See [Reception](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#reception). |
 
-Use `async with connection.request(start_us) as limit:` for a radio transaction. The block yields the scheduler's next deadline or `None`. Keep all segments and responses of a transaction inside the same block, including both segments of a coded frame. Times are integer microseconds. A transmit end time is exclusive, and completion timestamps report the last occupied PHY tick.
-
-Requests time out if the PHY stops responding. With a scheduler gate, the gate enforces the I/O deadline. Ungated participants use their event loop's timer and should run on wall time. An exception or cancellation after writing a request closes the transport. When a received frame falls outside the requested size range, the methods reject it at the PHY and return the address response with `RxStatus.IN_PROGRESS` and an empty `packet`. The connection remains ready for the next request.
-
-`bs2g4phy.ble` maps LE Coded frames to the BLE modem's two native transactions. Call `transmit_coded()` or `receive_coded()` inside a single `connection.request()` block. Pass the LE timing and frame bounds from your radio model. TX accepts S=2 or S=8, and RX decodes CI before continuing with a prelocked receive. The `on_time` callback reports the last PHY tick of each transaction. A successful receive returns the frame's `Reception` and its coding.
-
-### Manage PHY startup and shutdown
-
-Use `PhySimulation` to run several Python radios, external radio models, or native interference sources on one PHY. Reserve slots in order with `add_device()`, `add_interference(source)`, and, if needed, `add_clock()` before entering the async context. The allocation order fixes the device IDs for the run. `add_device()` returns a `PhyEndpoint` for a participant you start yourself. For an external simulator, use `simulation.sim_id` and `endpoint.dev_id` as launch arguments.
-
-Entering the context starts the PHY and connects its clock and interference participants. Inside the context, connect the participants you own and call `await simulation.synchronize()`. It waits for all devices to register and obtains the first time grant when a clock is present. A scheduler can bind the returned clock. Unbind the clock and close your participants before leaving the context. For a complete example, see [raw TX and RX](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/samples/tx_rx.py).
-
-To start just the PHY with an explicit device count, use the `PhyProcess` context manager. It accepts the same modem and channel settings as `phy_command()`. With no attenuation settings, the PHY uses its default channel model.
-
-Use these functions when your application starts the PHY in its own process manager. All are available directly from `bs2g4phy`.
-
-| Entry point | Use |
+| Method | Use |
 | --- | --- |
-| `phy_binary(directory)`, `missing_outputs(directory, required)` | Locate the executable and check the build-relative artifact paths selected by your application. Use `find_phy()` to locate and verify the executable alone. |
-| `phy_ready_path(sim_dir)`, `device_lock_paths(sim_dir, device_count)` | Locate the readiness and registration files to wait for during startup. Device IDs range from zero to `device_count - 1`. |
-| `simulation_directory(sim_id)`, `simulation_results_directory(build_dir, sim_id)` | Locate the state and output directories for a simulation. |
+| `add_device() -> PhyEndpoint` | Reserve a participant you start and stop. Call `endpoint.connection()` once in the owning event loop or thread to get a `PhyConnection`, or pass `sim_id` and `endpoint.dev_id` to an external radio model. |
+| `add_clock() -> BabbleSimClock` | Reserve the single optional time-only participant. The simulation connects it and obtains its first grant in `synchronize()`. Bind it to an event loop with [BSClock](https://github.com/XiaoMi/bsworld/tree/main/components/bsclock). |
+| `add_interference(source) -> int` | Reserve a managed interference process and return its device ID. |
+| `configure_channel(channel)` | Set the channel after allocating device IDs and before entering the context. |
+| `await synchronize()` | Call once inside the context after connecting your participants. Waits for every device to register and returns the clock with its first grant, or `None`. |
 
-### Configure path attenuation and interference
+Device IDs start at 0 and follow the order of the `add_*` calls. Reserve every participant before entering the context. Entering starts the PHY and the managed interference processes. Then connect your participants with `await connection.connect()` and call `await simulation.synchronize()`. Unbind any scheduler and close your participants before exiting the context. The PHY keeps waiting for a participant that is still open, so the simulation stops it after 5 s and raises `RuntimeError`.
 
-Use `StaticAttenuation` for a fixed loss and `TimedAttenuation` for attenuation values at successive simulation times. Both describe a directed path between device IDs. Pass a `ChannelAttenuation` to `PhySimulation`, or use `configure_channel()` after resolving device IDs and before startup. For direct use of `phy_command()`, `write_attenuation_matrix()` serializes the paths to a matrix file.
+BabbleSim grants one device at a time and waits for its next request. At the same simulation microsecond it orders events by PHY operation priority, then by ascending device ID. Keep the allocation order, random seeds, and timed inputs fixed to replay a simulation.
 
-Register `BurstInterference`, `WlanInterference`, or `PlaybackInterference` from `bs2g4phy.interference` with `add_interference()`. The simulation owns the process and returns its numeric PHY device ID for attenuation paths. Build `ext_2G4_device_burst_interferer`, `ext_2G4_device_WLAN_actmod`, or `ext_2G4_device_playbackv2` for the sources you use.
+## Transmit and receive frames
 
-### Integrate a scheduler
+Wrap each transaction in `async with connection.request(start_us):`. A connection allows one pending request. `request()` and `wait(target_us)` are described in the `PhyConnection` docstrings.
 
-Import `PhyRequestGate` from `bs2g4phy` and assign an object that implements it to `connection.request_gate` before issuing requests. The gate is optional.
+```text
+await connection.transmit_frame(packet, *, start_us, end_us, address, modulation,
+                                frequency_mhz, power_dbm, coding=None) -> int
+await connection.receive_frame(*, start_us, until_us, deadline_us, address, modulation,
+                               frequency_mhz, sync_us, header_us, bitrate,
+                               packet_size, on_address) -> Reception
+```
 
-- `before_phy_request(start_us)` runs when entering `request()`, before accessing the PHY. Return the next software timer deadline in absolute simulation microseconds, or `None` when no deadline applies. `request()` yields the deadline, and `wait()` uses it to cap its target.
-- `wait_for_phy_io(fd, *, write, deadline)` waits synchronously when an admitted request needs FIFO I/O and during `wait_sync()`. Wait for writability when `write` is true and readability otherwise. Return when the descriptor is ready, or raise `TimeoutError` if the deadline expires. The absolute deadline uses `time.monotonic()` in seconds. Keep scheduler callbacks out of this blocking wait so the admitted transaction retains its turn.
+| Parameter | Use |
+| --- | --- |
+| `start_us`, `end_us` | Absolute start and exclusive end of a transmission. TX returns the last occupied PHY tick, typically `end_us - 1`. |
+| `until_us`, `deadline_us` | End of the RX search window and hard receive deadline. `until_us - start_us` must fit in 32 bits. Use `NEVER` (`2**64 - 1`) for no deadline. |
+| `address`, `modulation` | Synchronization address, such as the BLE access address, and `Modulation.LE_1M`, `LE_2M`, `LE_CODED`, or another native modem identifier. |
+| `frequency_mhz`, `power_dbm` | Carrier frequency in MHz and TX power in dBm. |
+| `sync_us`, `header_us`, `bitrate` | Receiver sync and header durations, and the bit rate in bits per second. |
+| `packet`, `coding` | Frame bytes, including any CRC bytes the modem expects. `coding=None` sends a v1 TX command; an integer sends a v2 command with that coding factor. |
+| `packet_size`, `on_address` | Inclusive `(minimum, maximum)` frame size in bytes, and a synchronous callback that receives the address timestamp when the address matches. |
+
+### Reception
+
+Both methods return a `Reception` with `packet` (bytes), `size` (reported length), `status` (an `RxStatus` value: `OK`, `CRC_ERROR`, `HEADER_ERROR`, `NO_SYNC`, or `IN_PROGRESS`), `address_us`, `last_us` (last PHY tick), and `rssi_dbm`. `has_frame` is true when `size` is nonzero and the status is `OK` or `CRC_ERROR`. `crc_ok` is true for `OK`. Use `packet` only when `has_frame` is true. The bytes are read as soon as the address is acquired, so `packet` can be nonempty after a failed reception. A CRC-error frame reports a nonzero `size` only with `crc_error_data=True`; otherwise the PHY reports size 0. A frame outside `packet_size` returns `IN_PROGRESS` with an empty `packet` and leaves the connection ready.
+
+### LE Coded helpers
+
+`transmit_coded()` and `receive_coded()` in `bs2g4phy.ble` run the BLE modem's two LE Coded transactions, the S=8 coding indicator and then the frame at S=2 or S=8, inside one `connection.request()` block. A `coding` other than 2 or 8 raises `ValueError`. `receive_coded()` returns `(reception, coding)`, or `None` when the coding indicator is not received, its segment ends at or after `deadline_us`, or the frame is missing, truncated, or outside `packet_size`. With `crc_error_data=True` it can return a frame that failed the CRC check, so check `reception.crc_ok`.
+
+## Configure path attenuation and interference
+
+Configure the channel and register interference sources before entering the context. Import the sources from `bs2g4phy.interference` and pass each one to `simulation.add_interference(source)`; its process starts when the context opens. Each attenuation override applies to one directed path from `tx` to `rx`, using IDs from `PhyEndpoint.dev_id` or `add_interference()`. The reverse path uses its own override or the channel default.
+
+| `ChannelAttenuation` parameter | Default | Meaning |
+| --- | --- | --- |
+| `default_attenuation_db` | `60.0` | Loss for paths without an override. `-100.0` to `100.0` dB. |
+| `extra_attenuation_db` | `0.0` | Additional attenuation on every path. `-100.0` to `100.0` dB. |
+| `matrix_file` | `None` | Path to a `multiatt` matrix file. Use either this file or generated paths. |
+| `static_paths` | `[]` | `StaticAttenuation(tx, rx, attenuation_db)` values with one finite value in dB each. |
+| `timed_paths` | `[]` | `TimedAttenuation(tx, rx, times_us, attenuation_db)` values. Supply at least two strictly increasing, nonnegative timestamps and one finite dB value per timestamp. The PHY interpolates linearly between points. |
+
+```text
+BurstInterference(center_freq_mhz, power_dbm=20.0, interf_type='CW', windows=[], rand_seed=None)
+WlanInterference(channel=None, center_freq_mhz=None, power_dbm=20.0,
+                 config_set='5', mod_type='WLAN', windows=[], rand_seed=None)
+PlaybackInterference(input_file, tx=True, rx=True, rssi=True, cca=True)
+```
+
+| Parameter | Accepted values |
+| --- | --- |
+| `center_freq_mhz` | Strictly between `2273.0` and `2527.0` MHz. BLE primary advertising uses 2402, 2426, and 2480 MHz. |
+| `power_dbm` | `-128.0` to `127.0` dBm, inclusive. |
+| `windows` | Up to 256 `(start_us, end_us)` integer pairs with `0 < start_us < end_us`. Each start must be strictly after the previous end. An empty list runs the source for the whole simulation. |
+| `rand_seed` | Unsigned 32-bit integer, or `None` for the native default. |
+| `interf_type`, `mod_type` | `CW`, `WLAN`, `BLE`, `WN1`, `WN2`, `WN4`, `WN8`, `WN16`, `WN20`, `WN40`, `WN80`. |
+| `channel` (WLAN) | 1 to 14. Channel 14 maps to 2484 MHz. Specify exactly one of `channel` and `center_freq_mhz`. |
+| `config_set` (WLAN) | `VoIP`, `VideoConf`, `FileDownload`, `100`, `50`, `25`, `10`, or `5`. `FileDownload`, `100`, `50`, `25`, and `10` also accept the suffixes `_24M`, `_12M`, and `_6M`. |
+| `input_file` (playback) | File prefix without an extension, such as `Path('recordings/run')`. |
+| `tx`, `rx`, `rssi`, `cca` (playback) | Replay the matching `.Txv2.csv`, `.Rxv2.csv`, `.RSSI.csv`, and `.CCA.csv` files. |
+
+## Troubleshooting
+
+- `ValueError: BabbleSim build outputs are missing: ...` or `BabbleSim PHY executable missing`: build the listed targets from the [build table](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#build-the-native-phy) or point `BSIM_OUT_PATH` at the right build.
+- `FileExistsError` for `/tmp/bs_<user>/<sim_id>`: an earlier run left its state directory. Check that no PHY still uses it, then remove it, or use a new `sim_id`.
+- `TimeoutError: timed out waiting for device registration` from `synchronize()` after 30 s: a reserved participant never connected.
+- `RuntimeError: PHY exited with status ...` at context exit: a participant was still open, or the PHY failed. Close every participant before exiting and read `phy.log`.
+
+## Advanced use
+
+To launch the PHY yourself or drive requests from your own scheduler, read the docstrings of `PhyConnection` (raw requests, time grants, v2 receive, and byte-level commands), `PhyRequestGate` (request admission and I/O waits), `PhyProcess` (synchronous process ownership), and `phy_command()` (the PHY command line).
 
 ## Develop from source
 
-From `components/bs2g4phy` in the repository checkout, run the unit tests and build the distributions.
+Install the package and its test tools from `components/bs2g4phy` in the repository checkout.
 
 ```sh
 python -m pip install -e '.[test]'
+```
+
+Run the tests and build the distributions.
+
+```sh
 python -m pytest
 python -m build
 ```
 
-The `bs2g4phy-v<version>` release tag selects this package in the PyPI workflow. Its version must match `pyproject.toml`, and the workflow uses the `pypi-bs2g4phy` Trusted Publisher environment.
+## License
+
+Licensed under the [Apache License 2.0](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/LICENSE).

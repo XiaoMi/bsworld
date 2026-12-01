@@ -1,67 +1,49 @@
-# User Mode Linux Test Environment
+# UML Host tests
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
-BSWorld runs 32-bit User Mode Linux (UML) Guests on 64-bit Linux. Each Guest Host connects to its own BSController and tests against a Bumble peer in pytest. Multiple Guests in a topology share the simulation clock.
+These suites run Bluetooth Host stacks as 32-bit User Mode Linux (UML) Guests and test them against Bumble. The [Docker image](../../../docker/README.md) contains everything they need. This guide sets them up on the host machine.
 
-## Prepare the Environment
+## Set up
 
-### Docker
+Complete the [README installation](../../../README.md#install) first, including BabbleSim.
 
-From the repository root, build the Linux test image and run the UML suites. The output mount keeps logs and captures in `.cache/docker-results`.
-
-```sh
-docker buildx bake -f docker/docker-bake.hcl --load linux
-mkdir -p .cache/docker-results
-sudo chown 1000:1000 .cache/docker-results
-docker run --rm \
-  --security-opt seccomp=docker/uml-seccomp.json \
-  --mount "type=bind,src=$PWD/.cache/docker-results,dst=/output" \
-  bsworld-linux:dev pytest tests/integration/uml --require-integration -n auto -q \
-    --out-dir /output/uml --junitxml=/output/uml.xml
-```
-
-To run one Host, replace `tests/integration/uml` with its pytest path from the suite table below. To mount your checkout or select an image for a specific commit, follow the [Docker guide](../../../docker/README.md#run-tests).
-
-### Local Linux
-
-Set up BSWorld and BabbleSim by following the [local Linux guide](../../../README.md#local-linux). On Ubuntu 24.04, enable i386 packages and install the kernel build tools.
+Enable i386 packages and install the kernel build tools.
 
 ```sh
 sudo dpkg --add-architecture i386
 sudo apt-get update
 sudo apt-get install -y bc bison flex
+```
 
+Choose where the kernel and the Guest root filesystem go. The tests find them through `BSWORLD_UML_KERNEL` and `BSWORLD_UML_ROOTFS`.
+
+```sh
 UML_DIR="$BSWORLD_ROOT/.cache/uml"
 LINUX_DIR="$UML_DIR/linux-src"
 mkdir -p "$UML_DIR"
-
 export BSWORLD_UML_KERNEL="$LINUX_DIR/linux"
 export BSWORLD_UML_ROOTFS="$UML_DIR/rootfs"
 ```
 
-| Variable | Host path |
-|---|---|
-| `BSWORLD_UML_KERNEL` | Executable i386 UML kernel built with the test seed patch |
-| `BSWORLD_UML_ROOTFS` | Guest root directory containing `/init`, the i386 programs and their libraries |
+### Build the kernel
 
-#### Build the Kernel
-
-Fetch the Linux revision pinned in the [Dockerfile](../../../docker/linux.Dockerfile), apply the [UML test seed patch](../../../components/uml/random-seed.patch), and build the i386 UML kernel.
+Fetch the Linux revision pinned in the [Dockerfile](../../../docker/linux.Dockerfile) and apply the [test seed patch](../../../components/uml/random-seed.patch).
 
 ```sh
 LINUX_REVISION=$(sed -n 's/^ARG LINUX_REVISION=//p' "$BSWORLD_ROOT/docker/linux.Dockerfile")
-UML_SEED_PATCH="$BSWORLD_ROOT/components/uml/random-seed.patch"
+git init "$LINUX_DIR"
+git -C "$LINUX_DIR" fetch --depth=1 https://github.com/torvalds/linux.git "${LINUX_REVISION:?}"
+git -C "$LINUX_DIR" checkout --detach FETCH_HEAD
+git -C "$LINUX_DIR" apply "$BSWORLD_ROOT/components/uml/random-seed.patch"
+```
+
+Configure the i386 UML kernel with the [BSWorld fragment](../../../components/uml/linux.fragment) and build it.
+
+```sh
 (
   set -e
-  git init "$LINUX_DIR"
-  git -C "$LINUX_DIR" fetch --depth=1 https://github.com/torvalds/linux.git "${LINUX_REVISION:?}"
-  git -C "$LINUX_DIR" checkout --detach FETCH_HEAD
-  if ! git -C "$LINUX_DIR" apply --reverse --check "$UML_SEED_PATCH" 2>/dev/null; then
-    git -C "$LINUX_DIR" apply "$UML_SEED_PATCH"
-  fi
-
-  cd "${LINUX_DIR:?}"
+  cd "$LINUX_DIR"
   make ARCH=um SUBARCH=i386 defconfig
   scripts/kconfig/merge_config.sh -m .config "$BSWORLD_ROOT/components/uml/linux.fragment"
   make ARCH=um SUBARCH=i386 olddefconfig
@@ -69,56 +51,46 @@ UML_SEED_PATCH="$BSWORLD_ROOT/components/uml/random-seed.patch"
 )
 ```
 
-#### Prepare the Guest Root Filesystem
+### Build the root filesystem
 
-Run the [rootfs script](../../../components/uml/rootfs.sh) as your local user to extract the Ubuntu i386 runtime packages. Install the UML startup script as `/init`.
+[rootfs.sh](../../../components/uml/rootfs.sh) extracts the Ubuntu i386 packages the Guests need, and [init.sh](../../../components/uml/init.sh) becomes the Guest's `/init`. Run both as your own user. The host machine must be Ubuntu 24.04 without extra apt sources, so that the packages match the Docker image.
 
 ```sh
 sh "$BSWORLD_ROOT/components/uml/rootfs.sh" "${BSWORLD_UML_ROOTFS:?}" &&
 install -m 0755 "$BSWORLD_ROOT/components/uml/init.sh" "$BSWORLD_UML_ROOTFS/init"
 ```
 
-Use the Host guides below to prepare the programs for the suites you want to run. Their executable overrides take absolute paths **inside the Guest**. For example, a binary installed at `$BSWORLD_UML_ROOTFS/opt/bsworld/my-shell` is selected with `BSWORLD_UML_ZEPHYR_BIN=/opt/bsworld/my-shell`.
+### Build the Host programs
 
-## Test Suites
+Each suite's guide builds its Host program and installs it into the root filesystem: [BlueZ](bluez/README.md), [Zephyr Bluetooth shell](zephyr/README.md), [NuttX BTSak and NimBLE](nuttx/README.md), [Apache NimBLE Linux](nimble/README.md) and [TrouBLE](trouble/README.md).
 
-| Host guide | Test entry point |
-|---|---|
-| [BlueZ](bluez/README.md) | `tests/integration/uml/bluez` |
-| [Zephyr Bluetooth shell](zephyr/README.md) | `tests/integration/uml/zephyr` |
-| [NuttX BTSak and NimBLE](nuttx/README.md) | `tests/integration/uml/nuttx` |
-| [Apache NimBLE Linux](nimble/README.md) | `tests/integration/uml/nimble` |
-| [TrouBLE](trouble/README.md) | `tests/integration/uml/trouble` |
-
-After preparing all Hosts, run the full UML suite in the BSWorld virtual environment.
+## Run
 
 ```sh
-cd "$BSWORLD_ROOT"
-source .venv/bin/activate
-pytest tests/integration/uml --require-integration -n auto -q
+pytest tests/integration/uml --require-integration -n auto
 ```
 
-## Guest Runtime
+Run one suite by passing its directory. A Guest boots with 256 MiB of memory, so a test with two Guests needs up to 512 MiB, multiplied by the number of `-n` workers.
 
-The Guest boots from a read-only root filesystem. Its `/init` script mounts writable runtime directories and starts a shell on the virtio console. See [init.sh](../../../components/uml/init.sh).
+| Variable | Value | If unset or invalid |
+|---|---|---|
+| `BSWORLD_UML_KERNEL` | UML kernel on the host machine | The test is skipped |
+| `BSWORLD_UML_ROOTFS` | Guest root directory on the host machine, with `/init` | The test is skipped |
+| `BSWORLD_UML_<HOST>_BIN` | Host program, as an absolute path inside the Guest. Each suite guide lists its variable and default. | Skipped if the file is missing or not executable. Fails if the path is relative or contains `..`. |
+| `BSIM_OUT_PATH` | BabbleSim build directory | The test fails |
 
-Virtio Bluetooth registers each Guest's Controller as `hci0`. BSWorld forwards HCI packets between the Guest and the Controller's H4 socket.
+A program installed at `$BSWORLD_UML_ROOTFS/opt/bsworld/my-shell` is selected with `/opt/bsworld/my-shell`. With `--require-integration`, a skipped test fails the run and pytest lists it under "Required integration tests skipped".
 
-The pytest event loop schedules Guests through `time-travel=ext`. Guests due in the same microsecond run in Controller ID order. The test clock holds its PHY turn until the running Guest yields.
+## Adding a suite
 
-The Guest stops the scheduling tick while idle. Virtio notifications request a turn for incoming HCI packets and console input.
+Call `add_uml_controller()` from [common.py](common.py) once per Guest before `topo.start()`. It skips the test when the kernel or the root filesystem is missing. Then open each Guest with `open_uml_guest()` in an `AsyncExitStack`, so the Guests stop before the topology. [Writing tests](../../../docs/writing-tests.md#uml-guests) describes the Guest API.
 
+The Guest runtime is in [src/bsworld/uml](../../../src/bsworld/uml). Its unit tests run without a kernel: `pytest tests/unit/uml`.
 
-BSWorld derives each Guest's test seed from its label and passes it to the UML kernel in `UML_RANDOM_SEED` as an unsigned decimal integer.
+## How it works
 
-## Adding Scenarios
+The Guest boots from the read-only root filesystem. `/init` mounts writable runtime directories and starts a shell on the Virtio console. Virtio Bluetooth carries HCI packets between the Guest's `hci0` and its Controller's H4 socket.
 
-Before `await topo.start()`, add one Controller for each Guest. Then call `open_uml_guest()` within an `AsyncExitStack`, with a distinct label for each Guest. The stack closes the Guests before pytest tears down the topology. See the helpers in [common.py](common.py).
+The pytest event loop drives each Guest's clock through UML's `time-travel=ext` socket. Guests due at the same microsecond run in Controller ID order, and the test clock keeps its PHY turn until the running Guest yields. An idle Guest stops its scheduler tick, and incoming HCI packets or console input wake it.
 
-Send commands with `guest.shell.run()` and check the console output with `guest.wait_log()`.
-
-The reusable launcher and calendar are in [bsworld.uml](../../../src/bsworld/uml). Run their [unit tests](../../unit/uml) with `pytest tests/unit/uml -q`, which requires no UML kernel or BabbleSim build.
-
-## License
-
-The tests and BSWorld's UML adapter use Apache License 2.0. For the licenses of Linux and the Guest programs, see [Third-Party Notices](../../../THIRD_PARTY_NOTICES.md).
+BSWorld derives each Guest's random seed from its label and passes it to the kernel as `UML_RANDOM_SEED`.

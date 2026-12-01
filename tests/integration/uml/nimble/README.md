@@ -1,33 +1,41 @@
-# UML NimBLE Linux Test
+# Apache NimBLE Linux tests
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+The test runs the upstream NimBLE Linux example as a Peripheral in a Guest, with Bumble as the Central.
 
-The suite runs the upstream Apache NimBLE Linux Host example in a UML Guest and uses Bumble as the Central.
+| Default Guest program | Override |
+|---|---|
+| `/opt/bsworld/nimble-linux` | `BSWORLD_UML_NIMBLE_BIN` |
 
-## Build and Run
+## Build
 
-The test starts `/opt/bsworld/nimble-linux` with HCI device index `0`. To use another executable, set `BSWORLD_UML_NIMBLE_BIN` to its absolute path inside the Guest.
-
-For a local build, first prepare the [UML test environment](../README.md#local-linux) and install `libmbedtls-dev:i386`. Set `NIMBLE_DIR` to a checkout of `NIMBLE_REVISION`, pinned in the `nimble-linux` stage of the [Dockerfile](../../../../docker/linux.Dockerfile).
+These steps follow the `nimble-linux` stage of the [Dockerfile](../../../../docker/linux.Dockerfile). Install the 32-bit Mbed TLS headers and fetch the pinned `NIMBLE_REVISION`.
 
 ```sh
-make -C "${NIMBLE_DIR:?}/porting/examples/linux" CC=gcc CXX=g++ -j"$(nproc)" &&
+sudo apt-get install -y libmbedtls-dev:i386
+
+NIMBLE_DIR="$BSWORLD_ROOT/.cache/nimble"
+NIMBLE_REVISION=$(sed -n 's/^ARG NIMBLE_REVISION=//p' "$BSWORLD_ROOT/docker/linux.Dockerfile")
+git init "$NIMBLE_DIR"
+git -C "$NIMBLE_DIR" fetch --depth=1 https://github.com/apache/mynewt-nimble.git "${NIMBLE_REVISION:?}"
+git -C "$NIMBLE_DIR" checkout --detach FETCH_HEAD
+```
+
+Build the example without the Makefile's `ccache` wrapper and install it.
+
+```sh
+make -C "$NIMBLE_DIR/porting/examples/linux" CC=gcc CXX=g++ -j"$(nproc)" &&
 install -Dm755 "$NIMBLE_DIR/porting/examples/linux/nimble-linux" \
   "${BSWORLD_UML_ROOTFS:?}/opt/bsworld/nimble-linux"
 ```
 
-Run the suite from the repository root.
+## Run
 
 ```sh
-pytest tests/integration/uml/nimble --require-integration -q
+pytest tests/integration/uml/nimble --require-integration
 ```
 
-To run the suite in Docker and keep its output on the host, see [Select a Suite](../../../../docker/README.md#select-a-suite).
+The test writes `uml_nimble.log` and the Controller captures to `uml/nimble/` in its [log directory](../../../../docs/artifacts.md).
 
-## Test Coverage
+## Coverage
 
-[test_uml_nimble_linux_advertises_and_accepts_connection](test_uml_nimble_linux.py) checks that a Bumble Central discovers the `nimble` advertiser at `AA:BB:CC:DD:EE:FE`, connects, and disconnects.
-
-## Artifacts
-
-The test saves `uml_nimble.log` alongside the Controller's HCI BTSnoop and radio PCAPNG captures under `uml/nimble/`. For the full directory layout, see [Test artifacts](../../../../docs/artifacts.md).
+[test_uml_nimble_linux_advertises_and_accepts_connection](test_uml_nimble_linux.py): Bumble discovers the `nimble` advertiser at `AA:BB:CC:DD:EE:FE`, connects and disconnects.

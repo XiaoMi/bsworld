@@ -1,33 +1,62 @@
-# UML NuttX Tests
+# NuttX tests
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+The tests run two NuttX `sim` builds in Guests: BTSak, a Bluetooth test shell, and the NuttX port of NimBLE.
 
-BTSak and NimBLE run as NuttX `sim` programs in UML guests and exchange Bluetooth traffic with Bumble peers.
-
-## Prepare the Environment
-
-Both suites use the shared [UML test environment](../README.md#prepare-the-environment). The `nuttx-uml` stage builds both i386 executables from pinned NuttX and NuttX Apps revisions. Find the revisions and build dependencies in the [Dockerfile](../../../../docker/linux.Dockerfile).
-
-| Suite | NuttX configuration | Default Guest executable | Override |
+| Suite | NuttX configuration | Default Guest program | Override |
 |---|---|---|---|
-| BTSak | `sim:bthcisock` | `/opt/bsworld/nuttx-btsak` | `BSWORLD_UML_NUTTX_BIN` |
-| NimBLE | `sim:nimble` | `/opt/bsworld/nuttx-nimble` | `BSWORLD_UML_NUTTX_NIMBLE_BIN` |
+| [BTSak](test_btsak.py) | `sim:bthcisock` | `/opt/bsworld/nuttx-btsak` | `BSWORLD_UML_NUTTX_BIN` |
+| [NimBLE](test_nimble.py) | `sim:nimble` | `/opt/bsworld/nuttx-nimble` | `BSWORLD_UML_NUTTX_NIMBLE_BIN` |
 
-To select another executable, set its override to an absolute path inside the guest.
+## Build
 
-For a local build, prepare separate NuttX and NuttX Apps source trees for BTSak and NimBLE. Use absolute host paths for the source directories and point `BSWORLD_UML_ROOTFS` to a writable guest root filesystem.
-
-Run both suites from the BSWorld repository root.
+These steps follow the `nuttx-uml` stage of the [Dockerfile](../../../../docker/linux.Dockerfile). Install the NuttX build dependencies. `kconfig-frontends` provides `kconfig-tweak`, and `lib32z1-dev` provides the 32-bit zlib that `sim:nimble` needs.
 
 ```sh
-pytest tests/integration/uml/nuttx --require-integration -q
+sudo apt-get install -y \
+  autoconf automake bison flex gettext texinfo gperf libtool pkg-config \
+  libncurses-dev xxd genromfs kconfig-frontends \
+  libgmp-dev libmpc-dev libmpfr-dev libisl-dev binutils-dev libelf-dev \
+  libexpat1-dev picocom u-boot-tools util-linux \
+  cmake ninja-build wget unzip xz-utils lib32z1-dev
 ```
 
-To save logs and captures from Docker on the host, pass `tests/integration/uml/nuttx` to the single-suite command in the [Docker guide](../../../../docker/README.md#select-a-suite).
+Install Kconfiglib in the BSWorld virtual environment.
 
-## BTSak
+```sh
+python -m pip install kconfiglib
+```
 
-Build and install from the prepared `NUTTX_DIR` and `NUTTX_APPS_DIR` worktrees.
+Choose the source directories and read the pinned `NUTTX_REVISION` and `NUTTX_APPS_REVISION`.
+
+```sh
+NUTTX_CACHE="$BSWORLD_ROOT/.cache/nuttx"
+NUTTX_DIR="$NUTTX_CACHE/nuttx"
+NUTTX_APPS_DIR="$NUTTX_CACHE/nuttx-apps"
+NUTTX_NIMBLE_DIR="$NUTTX_CACHE/nuttx-nimble"
+NUTTX_NIMBLE_APPS_DIR="$NUTTX_CACHE/nuttx-nimble-apps"
+NUTTX_REVISION=$(sed -n 's/^ARG NUTTX_REVISION=//p' "$BSWORLD_ROOT/docker/linux.Dockerfile")
+NUTTX_APPS_REVISION=$(sed -n 's/^ARG NUTTX_APPS_REVISION=//p' "$BSWORLD_ROOT/docker/linux.Dockerfile")
+```
+
+Fetch NuttX and NuttX Apps.
+
+```sh
+git init "$NUTTX_DIR"
+git -C "$NUTTX_DIR" fetch --depth=1 https://github.com/apache/nuttx.git "${NUTTX_REVISION:?}"
+git -C "$NUTTX_DIR" checkout --detach FETCH_HEAD
+git init "$NUTTX_APPS_DIR"
+git -C "$NUTTX_APPS_DIR" fetch --depth=1 https://github.com/apache/nuttx-apps.git "${NUTTX_APPS_REVISION:?}"
+git -C "$NUTTX_APPS_DIR" checkout --detach FETCH_HEAD
+```
+
+NuttX builds inside its source tree, so the NimBLE configuration gets its own copies.
+
+```sh
+git clone "$NUTTX_DIR" "$NUTTX_NIMBLE_DIR"
+git clone "$NUTTX_APPS_DIR" "$NUTTX_NIMBLE_APPS_DIR"
+```
+
+Build and install BTSak.
 
 ```sh
 (
@@ -37,16 +66,10 @@ Build and install from the prepared `NUTTX_DIR` and `NUTTX_APPS_DIR` worktrees.
   make olddefconfig &&
   make -j"$(nproc)" &&
   install -Dm755 nuttx "${BSWORLD_UML_ROOTFS:?}/opt/bsworld/nuttx-btsak"
-) && pytest tests/integration/uml/nuttx/test_btsak.py --require-integration -q
+)
 ```
 
-The [BTSak tests](test_btsak.py) verify that Bumble receives connectable NuttX advertising and that NuttX detects one or two Bumble advertisers.
-
-During targeted interference, one NuttX scanner still detects the advertiser. The targeted scanner detects it only after the interference window ends.
-
-## NimBLE
-
-Build and install from the prepared `NUTTX_NIMBLE_DIR` and `NUTTX_NIMBLE_APPS_DIR` worktrees.
+Build and install NimBLE.
 
 ```sh
 (
@@ -59,15 +82,26 @@ Build and install from the prepared `NUTTX_NIMBLE_DIR` and `NUTTX_NIMBLE_APPS_DI
   make olddefconfig &&
   make -j"$(nproc)" &&
   install -Dm755 nuttx "${BSWORLD_UML_ROOTFS:?}/opt/bsworld/nuttx-nimble"
-) && pytest tests/integration/uml/nuttx/test_nimble.py --require-integration -q
+)
 ```
 
-In the [NimBLE tests](test_nimble.py), NuttX runs as Peripheral with `bleprph`. Bumble connects, reads the Battery Level characteristic, and receives a notification.
+## Run
 
-With `blecent`, NuttX runs as Central. It connects to Bumble, discovers services, reads and writes Alert Notification characteristics, and receives a Battery Level notification.
+```sh
+pytest tests/integration/uml/nuttx --require-integration -n auto
+```
 
-## Artifacts
+Run one suite with `tests/integration/uml/nuttx/test_btsak.py` or `test_nimble.py`. Single-Guest tests write their Guest logs and captures to `uml/nuttx/` in the [log directory](../../../../docs/artifacts.md). The interference test uses `uml/nuttx-protected/` and `uml/nuttx-jammed/`.
 
-Single-guest tests save the console log, HCI BTSnoop, and Controller radio PCAPNG capture under `uml/nuttx/`. In the interference test, the two scanners write to `uml/nuttx-protected/` and `uml/nuttx-jammed/`.
+## Coverage
 
-For the Bumble captures and shared RF trace, see the [test artifact directory layout](../../../../docs/artifacts.md#directory-layout).
+BTSak:
+
+- Bumble receives connectable NuttX advertising.
+- NuttX detects one or two Bumble advertisers.
+- With interference aimed at one of two NuttX scanners, the other keeps detecting the advertiser, and the jammed one detects it after the interference ends.
+
+NimBLE:
+
+- With `bleprph`, NuttX is the Peripheral. Bumble connects, reads Battery Level and receives a notification.
+- With `blecent`, NuttX is the Central. It connects to Bumble, discovers services, reads and writes Alert Notification characteristics and receives a Battery Level notification.
