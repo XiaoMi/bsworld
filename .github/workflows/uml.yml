@@ -57,7 +57,6 @@ jobs:
       - name: Check out the commit under test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Free disk space for the firmware build
@@ -70,22 +69,14 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Prepare names, reports and the package version
+      - name: Prepare names and reports
         run: |
-          python -m pip install 'setuptools-scm>=9.2'
-          package_version="$(python -m setuptools_scm)"
-          if [[ -z "$package_version" || "$package_version" == '0+unknown' ]]; then
-            printf 'Could not determine the BSWorld version from Git.\n' >&2
-            exit 1
-          fi
-          printf 'BSWorld package version: %s\n' "$package_version"
           CI_RESULTS="$RUNNER_TEMP/bsworld-results"
           mkdir -p "$CI_RESULTS"
           # The image runs as UID 1000; the runner user differs.
           chmod a+rwx "$CI_RESULTS"
           prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
           {
-            echo "BSWORLD_VERSION=$package_version"
             echo "CI_RESULTS=$CI_RESULTS"
             echo "CANDIDATE_IMAGE=bsworld-linux:$TAG"
             echo "IMAGE_REPOSITORY=$prefix-linux"

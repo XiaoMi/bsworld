@@ -75,10 +75,7 @@ ENV PYTHONPATH=/workspace \
     BSWORLD_ROOT=/workspace
 COPY --chown=$BUILD_UID:$BUILD_GID . /workspace/
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/bsworld/
-# Git metadata is excluded from images; CI supplies the Git-derived version.
-ARG BSWORLD_VERSION=0+local
-RUN SETUPTOOLS_SCM_PRETEND_VERSION_FOR_BSWORLD="$BSWORLD_VERSION" \
-    python -m pip install -r requirements-dev.txt
+RUN python -m pip install -r requirements-dev.txt
 USER root
 # These are the runtime counterparts of the firmware stages' development packages.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -258,7 +255,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 RUN install -d -o "$BUILD_UID" -g "$BUILD_GID" /opt/uml
 USER bsworld
 
-# The kernel revision validated by tests/integration/uml/README.md.
+# The kernel revision tested by the UML Guest suites in tests/integration/uml.
 ARG LINUX_REVISION=f66469d9905b39d2c260a15d7d6db450f4db67c1
 ENV LINUX_DIR=/opt/uml/linux
 RUN git init "$LINUX_DIR" \
@@ -289,7 +286,7 @@ RUN dpkg --add-architecture i386 \
 RUN install -d -o "$BUILD_UID" -g "$BUILD_GID" /opt/nimble
 USER bsworld
 
-# The revision validated by tests/integration/uml/nimble/README.md.
+# The revision tested by tests/integration/uml/nimble/test_uml_nimble_linux.py.
 ARG NIMBLE_REVISION=1e8ed60276f35a80ed4d4b4f8bb9d9c6fee53845
 ENV NIMBLE_DIR=/opt/nimble
 RUN git init "$NIMBLE_DIR" \

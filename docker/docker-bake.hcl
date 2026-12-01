@@ -20,10 +20,6 @@ variable "BUILD_JOBS" {
 }
 
 # Git metadata is excluded from images; CI supplies the Git-derived version.
-variable "BSWORLD_VERSION" {
-  default = "0+local"
-}
-
 # The UML image is tagged bsworld-linux:<TAG>.
 variable "TAG" {
   default = "dev"
@@ -70,8 +66,7 @@ target "linux" {
   args = {
     BUILD_UID       = BUILD_UID
     BUILD_GID       = BUILD_GID
-    BUILD_JOBS      = BUILD_JOBS
-    BSWORLD_VERSION = BSWORLD_VERSION
+    BUILD_JOBS = BUILD_JOBS
   }
   labels = merge(
     SOURCE == "" ? {} : { "org.opencontainers.image.source" = SOURCE },

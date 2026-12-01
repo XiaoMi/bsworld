@@ -16,16 +16,11 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
-_ROOT = Path(__file__).resolve().parent
-_SRC = _ROOT / "src"
-_INTEGRATION_DIR = _ROOT / "tests" / "integration"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
+_INTEGRATION_DIR = Path(__file__).resolve().parent / "tests" / "integration"
 
 pytest_plugins = ["bsworld.plugin"]
 

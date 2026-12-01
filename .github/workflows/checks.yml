@@ -30,8 +30,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install the local packages and test tools
-        # Includes the pinned Ruff; a shallow checkout uses the fallback version.
-        run: python -m pip install -e 'components/bs2g4phy[test]' -e 'components/bsclock[test]' -e components/bscontroller -e '.[test]'
+        run: python -m pip install -r requirements-dev.txt
 
       - name: Check all Python source and imports
         run: python -m ruff check --no-cache .
