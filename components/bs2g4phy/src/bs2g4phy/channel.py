@@ -147,7 +147,8 @@ def write_attenuation_matrix(
         with curve.open('w') as output:
             for at_us, db in zip(times, levels, strict=True):
                 output.write(f'{at_us}    {db}\n')
-        lines.append(f'{tx} {rx} : "{curve}"')
+        # The native PHY reads these paths from its own working directory.
+        lines.append(f'{tx} {rx} : "{curve.resolve()}"')
     matrix = out_dir / 'att_matrix.txt'
     matrix.write_text('\n'.join(lines) + '\n')
     return matrix
