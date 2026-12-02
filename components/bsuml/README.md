@@ -19,9 +19,13 @@ python3 -m venv .venv
 python -m pip install bsuml
 ```
 
+## Run the sample
+
+[samples/README.md](https://github.com/XiaoMi/bsworld/blob/main/components/bsuml/samples/README.md) sets up a UML kernel and runs a guest with a Virtio console. The sample types `date`, `sleep 5` and `echo` into the guest's shell, and the 5 seconds of simulation time pass at once.
+
 ## Run a guest
 
-A guest needs a calendar and, optionally, devices. The calendar listens on a Unix socket, and the kernel connects to it when it boots.
+A guest needs a calendar and, optionally, devices. The calendar listens on a Unix socket, and the kernel connects to it when it boots. The sample follows these steps with one Virtio console.
 
 1. Create a `bsuml.timetravel.TimeTravelCalendar` on a socket path and call `listen()`.
 2. Start a `bsuml.vhost.VhostUserBackend` for each Virtio device and call `listen()` on it.

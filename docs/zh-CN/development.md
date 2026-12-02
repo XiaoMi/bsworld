@@ -62,7 +62,7 @@ ruff format .
 |---|---|
 | `Checks` | Ruff、`tests/unit`，以及 BSClock、BS2G4PHY 和 BSUML 的测试 |
 | `BSController` | BSController 的 lint 和单元测试、基于 BabbleSim 的 HCI 和链路层测试、Bumble 示例，以及两次共存示例运行，两次的抓包必须一致 |
-| `UML image` | 构建 Docker 镜像并在其中运行 `tests/integration`。将报告、日志和抓包上传为 `bsworld-results-uml-<run-id>-<attempt>`，保留 14 天。 |
+| `UML image` | 构建 Docker 镜像并在其中运行 `tests/integration` 和 BSUML 示例。将报告、日志和抓包上传为 `bsworld-results-uml-<run-id>-<attempt>`，保留 14 天。 |
 | `PyPI` | 构建各组件的发行包，并运行 `twine check --strict` |
 
 ## 发布
