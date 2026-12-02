@@ -48,3 +48,7 @@ jobs:
       - name: Run BS2G4PHY unit tests
         working-directory: components/bs2g4phy
         run: python -m pytest -q -p no:cacheprovider
+
+      - name: Run BSUML unit tests
+        working-directory: components/bsuml
+        run: python -m pytest -q -p no:cacheprovider

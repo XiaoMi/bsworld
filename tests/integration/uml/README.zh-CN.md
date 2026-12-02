@@ -85,12 +85,12 @@ pytest tests/integration/uml --require-integration -n auto
 
 在 `topo.start()` 之前，为每个 Guest 调用一次 [common.py](common.py) 中的 `add_uml_controller()`。缺少内核或根文件系统时，它会跳过该用例。然后在 `AsyncExitStack` 中用 `open_uml_guest()` 打开各个 Guest，使 Guest 先于拓扑停止。Guest API 见[编写测试](../../../docs/zh-CN/writing-tests.md#uml-guest)。
 
-Guest 运行时代码位于 [src/bsworld/uml](../../../src/bsworld/uml)。它的单元测试无需内核即可运行：`pytest tests/unit/uml`。
+BSWorld 的 Guest 适配层、Virtio Bluetooth 和控制台设备，以及它在 BabbleSim 时钟上的调度位于 [src/bsworld/uml](../../../src/bsworld/uml)；time-travel 日历和 vhost-user 后端位于 [BSUML](../../../components/bsuml/README.md)。它们的单元测试无需内核即可运行：`pytest tests/unit/uml`，以及在 `components/bsuml` 中运行 `pytest`。
 
 ## 工作原理
 
 Guest 从只读根文件系统启动。`/init` 挂载可写的运行时目录，并在 Virtio 控制台上启动 shell。Virtio Bluetooth 在 Guest 的 `hci0` 与其 Controller 的 H4 socket 之间传递 HCI 报文。
 
-pytest 事件循环通过 UML 的 `time-travel=ext` socket 推进每个 Guest 的时钟。在同一微秒到期的 Guest 按 Controller ID 顺序运行，测试时钟会一直占用 PHY 轮次，直到正在运行的 Guest 交出控制权。空闲的 Guest 会停止调度 tick，收到 HCI 报文或控制台输入时被唤醒。
+pytest 事件循环通过 UML 的 `time-travel=ext` socket 推进每个 Guest 的时钟。每个 Guest 各自调度：仿真时间到达它的请求时，它开始运行，测试时钟一直占用 PHY 轮次，所以 Controller 和其他 PHY 设备都不运行，直到它交出控制权。在同一微秒到期的多个 Guest 依次运行。空闲的 Guest 会停止调度 tick，收到 HCI 报文或控制台输入时被唤醒。
 
 BSWorld 根据每个 Guest 的 label 生成随机种子，并以 `UML_RANDOM_SEED` 传给内核。

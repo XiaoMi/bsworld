@@ -12,7 +12,7 @@ This guide is for changing BSWorld: which test suites cover which code, the code
 | BabbleSim integration | `pytest tests/integration/babblesim -n auto` | `BSIM_OUT_PATH` |
 | UML Host suites | `pytest tests/integration/uml --require-integration -n auto` | The [UML environment](../tests/integration/uml/README.md) |
 | All integration tests | `pytest tests/integration --require-integration -n auto` | Both of the above |
-| Components | `pytest` in `components/<name>` | See [BS2G4PHY](../components/bs2g4phy/README.md#develop-from-source), [BSClock](../components/bsclock/README.md#develop-from-source) and [BSController](../components/bscontroller/README.md#develop-from-source) |
+| Components | `pytest` in `components/<name>` | See [BS2G4PHY](../components/bs2g4phy/README.md#develop-from-source), [BSClock](../components/bsclock/README.md#develop-from-source), [BSController](../components/bscontroller/README.md#develop-from-source) and [BSUML](../components/bsuml/README.md#develop-from-source) |
 
 Without `--require-integration`, a UML test whose kernel, root filesystem or Host program is missing is skipped. With it, any skipped integration test fails the run.
 
@@ -60,7 +60,7 @@ Pull requests to `main` and pushes to `main` run these workflows.
 
 | Workflow | Runs |
 |---|---|
-| `Checks` | Ruff, `tests/unit`, and the BSClock and BS2G4PHY tests |
+| `Checks` | Ruff, `tests/unit`, and the BSClock, BS2G4PHY and BSUML tests |
 | `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, its Bumble samples, and two coexistence runs whose captures must match |
 | `UML image` | Builds the Docker image and runs `tests/integration` in it. Uploads the reports, logs and captures as `bsworld-results-uml-<run-id>-<attempt>` for 14 days. |
 | `PyPI` | Builds the component distributions and runs `twine check --strict` |
@@ -74,6 +74,7 @@ A published GitHub release acts on its tag.
 | `bs2g4phy-v<version>` | Publishes `bs2g4phy` to PyPI |
 | `bsclock-v<version>` | Publishes `bsclock` to PyPI |
 | `bscontroller-v<version>` | Publishes `bscontroller` to PyPI |
+| `bsuml-v<version>` | Publishes `bsuml` to PyPI |
 | `v<version>` | Adds the tag to the Docker image that CI built for the tagged commit |
 
 A component tag must match `version` in that component's `pyproject.toml`, and the package publishes from the `pypi-<package>` environment. PyPI rejects a version that already exists, so raise the version before releasing a change to a component's code or README.

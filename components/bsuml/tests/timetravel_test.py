@@ -3,62 +3,35 @@
 
 """Protocol contracts of the UML time-travel calendar, without a kernel.
 
-A socket client plays the guest. Most tests use a fake loop to inspect the
-calendar's timers and select when to fire them.
+A socket client plays the guest. Each test decides when the guest runs and
+calls the calendar the way a scheduler would.
 """
 
 from __future__ import annotations
 
-import asyncio
 import os
-import select
 import socket
 import threading
+import time
 from collections.abc import Callable
-from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from tests.unit.helpers import bind_test_clock
 
-from bsworld.runtime.pipe import LogCapture
-from bsworld.uml import scheduler as scheduler_module
-from bsworld.uml import timetravel
-from bsworld.uml.scheduler import TimeTravelScheduler
-from bsworld.uml.timetravel import TimeTravelCalendar, _Op
+from bsuml import timetravel
+from bsuml.timetravel import TimeTravelCalendar, _Op
 
 _MESSAGE = timetravel._MESSAGE
 _WAIT_FOREVER = 2**64 - 1
 
 
-class _Timer:
-    def __init__(self, when: float, callback: Callable[[], None]) -> None:
-        self.when = when
-        self.callback = callback
-        self.cancelled = False
-        self.fired = False
-
-    def cancel(self) -> None:
-        self.cancelled = True
-
-    def fire(self) -> None:
-        """Run the callback as the loop would at self.when, even if cancelled."""
-        self.fired = True
-        self.callback()
-
-
 class _Loop:
-    """The part of an event loop the calendar uses, driven by the test."""
+    """The part of an event loop the calendar uses, with a settable time."""
 
     def __init__(self) -> None:
-        self.timers: list[_Timer] = []
+        self.now_ns = 0
         self.readers: dict[object, Callable[[], None]] = {}
-
-    def call_at(self, when: float, callback: Callable[[], None]) -> _Timer:
-        timer = _Timer(when, callback)
-        self.timers.append(timer)
-        return timer
 
     def add_reader(self, fd: object, callback: Callable[[], None]) -> None:
         self.readers[fd] = callback
@@ -68,9 +41,6 @@ class _Loop:
 
     def is_closed(self) -> bool:
         return False
-
-    def pending(self) -> list[_Timer]:
-        return [t for t in self.timers if not (t.cancelled or t.fired)]
 
 
 class _Guest:
@@ -131,41 +101,37 @@ def loop():
 
 
 @pytest.fixture
-def console(tmp_path):
-    capture = LogCapture.open(tmp_path / "guest.log")
-    yield capture
-    capture.stop()
-
-
-@pytest.fixture
 def guest(calendar):
     guest = _Guest(calendar.path)
     yield guest
     guest.close()
 
 
-def _connect(calendar, loop, console, clock) -> None:
+def _connect(calendar, loop, devices=None, on_ready=None) -> None:
     calendar.connect(
-        TimeTravelScheduler(loop, clock), alive=lambda: True, console=console
+        loop,
+        now_ns=lambda: loop.now_ns,
+        alive=lambda: True,
+        devices=devices,
+        on_ready=on_ready,
     )
 
 
-def _us(value: int) -> float:
-    """The loop time of a simulated microsecond."""
-    return value / 1_000_000
+def _deadline() -> float:
+    return time.monotonic() + timetravel.UML_TIMEOUT
 
 
 def test_boot_answers_the_handshake_at_the_launch_instant(
-    calendar, loop, console, guest
+    calendar, loop, guest
 ) -> None:
-    clock = SimpleNamespace(now_us=1_000)
+    loop.now_ns = 1_000_000
     start = guest.send(_Op.START)
     tod = guest.send(_Op.GET_TOD)
     get = guest.send(_Op.GET)
     request = guest.send(_Op.REQUEST, 1_500_000)
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
 
-    _connect(calendar, loop, console, clock)
+    _connect(calendar, loop)
 
     data, fds, _, _ = socket.recv_fds(guest.sock, _MESSAGE.size, 2)
     for fd in fds:
@@ -175,72 +141,49 @@ def test_boot_answers_the_handshake_at_the_launch_instant(
     assert guest.receive() == (_Op.ACK, tod, timetravel._TIME_OF_DAY_NS + 1_000_000)
     assert guest.receive() == (_Op.ACK, get, 1_000_000)
     assert guest.acks(2) == [request, wait]
-    assert [timer.when for timer in loop.pending()] == [_us(1_500)]
+    assert (calendar.request_ns, calendar.next_ns) == (1_500_000, 1_500_000)
     assert not calendar.path.exists()
 
 
-def test_request_is_due_at_its_microsecond_and_resumed_at_its_nanosecond(
-    calendar, loop, console, guest
+def test_resume_runs_the_guest_at_its_request_until_the_free_limit(
+    calendar, loop, guest
 ) -> None:
-    clock = SimpleNamespace(now_us=1_000)
+    loop.now_ns = 1_000_000
     guest.send(_Op.REQUEST, 2_000_999)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, console, clock)
+    _connect(calendar, loop)
     guest.acks(2)
-    (timer,) = loop.pending()
-    assert timer.when == _us(2_000)
 
-    # The guest acknowledges the grant and requests the next microsecond.
+    # The guest acknowledges the grant, reads its time and asks for more.
     guest.send(_Op.ACK)
     guest.send(_Op.ACK)
     get = guest.send(_Op.GET)
     request = guest.send(_Op.REQUEST, 2_001_000)
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-    clock.now_us = 2_000
-    timer.fire()
+    loop.now_ns = 2_000_000
+    calendar.resume(2_001_000, _deadline())
 
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
     assert guest.receive() == (_Op.RUN, 2, 2_000_999)
     assert guest.receive() == (_Op.ACK, get, 2_000_999)
     assert guest.acks(2) == [request, wait]
-    (next_timer,) = loop.pending()
-    assert next_timer.when == _us(2_001)
+    assert calendar.request_ns == 2_001_000
 
+    # A limit before the requested time cannot hold the guest back.
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-    clock.now_us = 2_001
-    next_timer.fire()
+    calendar.resume(2_000_500, _deadline())
 
-    assert guest.receive() == (_Op.FREE_UNTIL, 3, 2_002_000)
+    assert guest.receive() == (_Op.FREE_UNTIL, 3, 2_001_000)
     assert guest.receive() == (_Op.RUN, 4, 2_001_000)
     assert guest.acks(1) == [wait]
-    assert loop.pending() == []
+    assert calendar.request_ns is None
 
 
-def test_request_within_the_current_microsecond_runs_without_a_timer(
-    calendar, loop, console, guest
+def test_virtio_notification_after_a_run_waits_for_the_free_limit(
+    calendar, loop, guest
 ) -> None:
-    clock = SimpleNamespace(now_us=2_000)
-    guest.send(_Op.REQUEST, 2_000_400)
-    guest.send(_Op.WAIT, _WAIT_FOREVER)
-    guest.send(_Op.ACK)
-    guest.send(_Op.ACK)
-    guest.send(_Op.REQUEST, 5_000_000)
-    guest.send(_Op.WAIT, _WAIT_FOREVER)
-
-    _connect(calendar, loop, console, clock)
-
-    guest.acks(2)
-    assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
-    assert guest.receive() == (_Op.RUN, 2, 2_000_400)
-    guest.acks(2)
-    assert [timer.when for timer in loop.pending()] == [_us(5_000)]
-
-
-def test_virtio_notification_after_a_run_uses_the_next_microsecond(
-    calendar, loop, console, guest
-) -> None:
-    clock = SimpleNamespace(now_us=0)
     requests = []
+    ready = []
 
     def notify():
         if devices.has_notifications:
@@ -263,82 +206,30 @@ def test_virtio_notification_after_a_run_uses_the_next_microsecond(
     )
     guest.send(_Op.REQUEST, 2_000_768)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    calendar.connect(
-        TimeTravelScheduler(loop, clock),
-        alive=lambda: True,
-        console=console,
-        devices=devices,
-    )
+    _connect(calendar, loop, devices, on_ready=lambda: ready.append(True))
     guest.acks(2)
 
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-    clock.now_us = 2_000
-    (turn,) = loop.pending()
-    turn.fire()
+    loop.now_ns = 2_000_768
+    calendar.resume(2_001_000, _deadline())
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
     assert guest.receive() == (_Op.RUN, 2, 2_000_768)
     assert guest.acks(1) == [wait]
 
     devices.has_notifications = True
     calendar.devices_changed()
-    (io_ready,) = loop.pending()
-    io_ready.fire()
+    assert ready == [True]
+    # The guest may have run unseen up to its FREE_UNTIL limit, so an
+    # interrupt is due no earlier than that.
+    assert calendar.next_ns == 2_001_000
+    calendar.service_idle(_deadline())
     assert requests == []
-    (notification,) = loop.pending()
-    assert notification.when == _us(2_001)
 
-    clock.now_us = 2_001
-    notification.fire()
+    loop.now_ns = 2_001_000
+    calendar.service_idle(_deadline())
     (get,) = requests
     assert guest.receive() == (_Op.ACK, get, 2_001_000)
-    assert loop.pending() == []
-
-
-async def test_two_calendars_run_serially_at_the_same_simulated_time(
-    tmp_path, monkeypatch
-) -> None:
-    monkeypatch.setattr(scheduler_module, "UML_TIMEOUT", 1)
-    loop = asyncio.get_running_loop()
-    guests = {}
-
-    with bind_test_clock(lambda: None), ExitStack() as resources:
-        clock = loop.clock
-        scheduler = TimeTravelScheduler(loop, clock)
-        for order, target_ns in ((1, 2_000_400), (0, 2_000_900)):
-            calendar = TimeTravelCalendar(tmp_path / f"{order}.tt", order=order)
-            calendar.listen()
-            resources.callback(calendar.close)
-            guest = _Guest(calendar.path)
-            resources.callback(guest.close)
-            guest.sock.settimeout(1)
-            console = LogCapture.open(tmp_path / f"{order}.log")
-            resources.callback(console.stop)
-            request = guest.send(_Op.REQUEST, target_ns)
-            wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-            calendar.connect(scheduler, alive=lambda: True, console=console)
-            assert guest.acks(2) == [request, wait]
-            guests[guest.sock] = (guest, target_ns)
-
-        def exchange_turns() -> None:
-            ready, _, _ = select.select(list(guests), [], [], 1)
-            (first_sock,) = ready
-            (second_sock,) = (sock for sock in guests if sock is not first_sock)
-            assert guests[first_sock][1] == 2_000_900
-
-            for sock in (first_sock, second_sock):
-                guest, target_ns = guests[sock]
-                assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
-                assert guest.receive() == (_Op.RUN, 2, target_ns)
-                get = guest.send(_Op.GET)
-                assert guest.receive() == (_Op.ACK, get, target_ns)
-                assert clock.now_us == 2_000
-                if sock is first_sock:
-                    # Keep the first guest running long enough to detect another grant.
-                    assert not select.select([second_sock], [], [], 0.05)[0]
-                wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-                assert guest.acks(1) == [wait]
-
-        await asyncio.to_thread(exchange_turns)
+    assert calendar.next_ns is None
 
 
 @pytest.mark.parametrize(
@@ -347,34 +238,33 @@ async def test_two_calendars_run_serially_at_the_same_simulated_time(
     ids=["later", "earlier"],
 )
 def test_each_request_replaces_the_previous_one(
-    calendar, loop, console, guest, requests, resumed_ns
+    calendar, loop, guest, requests, resumed_ns
 ) -> None:
-    clock = SimpleNamespace(now_us=1_000)
+    loop.now_ns = 1_000_000
     for request in requests:
         guest.send(_Op.REQUEST, request)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, console, clock)
+    _connect(calendar, loop)
     guest.acks(3)
 
-    (timer,) = loop.pending()
-    assert timer.when == _us(resumed_ns // 1_000)
+    assert calendar.request_ns == resumed_ns
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    clock.now_us = resumed_ns // 1_000
-    timer.fire()
+    loop.now_ns = resumed_ns
+    calendar.resume(resumed_ns + 1_000, _deadline())
     assert guest.receive() == (_Op.FREE_UNTIL, 1, resumed_ns + 1_000)
     assert guest.receive() == (_Op.RUN, 2, resumed_ns)
 
 
-def test_wait_without_a_request_arms_no_timer(calendar, loop, console, guest) -> None:
+def test_wait_without_a_request_is_never_due(calendar, loop, guest) -> None:
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, console, SimpleNamespace(now_us=0))
+    _connect(calendar, loop)
     guest.acks(1)
-    assert loop.pending() == []
+    assert (calendar.request_ns, calendar.next_ns) == (None, None)
     assert list(loop.readers) == [calendar._conn]
 
 
 def test_reads_a_frame_across_short_socket_reads(
-    calendar, loop, console, guest, monkeypatch
+    calendar, loop, guest, monkeypatch
 ) -> None:
     def short_read(fd: int, size: int) -> bytes:
         return os.read(fd, min(size, 5))
@@ -382,30 +272,32 @@ def test_reads_a_frame_across_short_socket_reads(
     monkeypatch.setattr(timetravel, "os", SimpleNamespace(read=short_read))
     request = guest.send(_Op.REQUEST, 5_000_000)
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, console, SimpleNamespace(now_us=1_000))
+    loop.now_ns = 1_000_000
+    _connect(calendar, loop)
 
     assert guest.acks(2) == [request, wait]
-    assert [timer.when for timer in loop.pending()] == [_us(5_000)]
+    assert calendar.request_ns == 5_000_000
 
 
-def test_close_disconnects_the_guest(calendar, loop, console, guest) -> None:
+def test_close_disconnects_the_guest(calendar, loop, guest) -> None:
     guest.send(_Op.REQUEST, 5_000_000)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, console, SimpleNamespace(now_us=1_000))
+    loop.now_ns = 1_000_000
+    _connect(calendar, loop)
     guest.acks(2)
 
     calendar.close()
 
-    assert loop.pending() == []
+    assert calendar.next_ns is None
     assert loop.readers == {}
     assert guest.disconnected()
 
 
 def test_guest_exit_while_waiting_closes_quietly(
-    calendar, loop, console, guest, failures, capsys
+    calendar, loop, guest, failures, capsys
 ) -> None:
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, console, SimpleNamespace(now_us=0))
+    _connect(calendar, loop)
     guest.acks(1)
 
     guest.close()
@@ -420,10 +312,10 @@ def test_guest_exit_while_waiting_closes_quietly(
 
 
 def test_message_from_a_waiting_guest_disconnects_it(
-    calendar, loop, console, guest, failures
+    calendar, loop, guest, failures
 ) -> None:
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, console, SimpleNamespace(now_us=0))
+    _connect(calendar, loop)
     guest.acks(1)
 
     guest.send(_Op.GET)
@@ -438,18 +330,16 @@ def test_message_from_a_waiting_guest_disconnects_it(
 
 
 def test_guest_exit_during_a_turn_reports_failure(
-    calendar, loop, console, guest, failures
+    calendar, loop, guest, failures
 ) -> None:
-    clock = SimpleNamespace(now_us=0)
     request = guest.send(_Op.REQUEST, 2_000_000)
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, console, clock)
+    _connect(calendar, loop)
     assert guest.acks(2) == [request, wait]
 
-    (timer,) = loop.pending()
     guest.sock.shutdown(socket.SHUT_WR)
-    clock.now_us = 2_000
-    timer.fire()
+    loop.now_ns = 2_000_000
+    calendar.resume(2_001_000, _deadline())
 
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
     assert guest.receive() == (_Op.RUN, 2, 2_000_000)
@@ -460,31 +350,25 @@ def test_guest_exit_during_a_turn_reports_failure(
     assert "closed its time-travel socket" in str(failure)
 
 
-def test_unexpected_operation_fails_the_boot(calendar, loop, console, guest) -> None:
+def test_unexpected_operation_fails_the_boot(calendar, loop, guest) -> None:
     guest.send(_Op.FREE_UNTIL, 1_000)
     with pytest.raises(RuntimeError, match="unexpected UML time-travel message"):
-        _connect(calendar, loop, console, SimpleNamespace(now_us=0))
+        _connect(calendar, loop)
 
 
-def test_guest_that_exits_before_connecting_fails_at_once(
-    calendar, loop, console
-) -> None:
+def test_guest_that_exits_before_connecting_fails_at_once(calendar, loop) -> None:
     with pytest.raises(RuntimeError, match="exited before it connected"):
-        calendar.connect(
-            TimeTravelScheduler(loop, SimpleNamespace(now_us=0)),
-            alive=lambda: False,
-            console=console,
-        )
+        calendar.connect(loop, now_ns=lambda: loop.now_ns, alive=lambda: False)
 
 
-def test_silent_guest_times_out(calendar, loop, console, guest, monkeypatch) -> None:
+def test_silent_guest_times_out(calendar, loop, guest, monkeypatch) -> None:
     monkeypatch.setattr(timetravel, "UML_TIMEOUT", 0.2)
     with pytest.raises(TimeoutError, match="did not yield"):
-        _connect(calendar, loop, console, SimpleNamespace(now_us=0))
+        _connect(calendar, loop)
 
 
 def test_guest_must_yield_even_when_it_keeps_requesting_time(
-    calendar, loop, console, guest, monkeypatch
+    calendar, loop, guest, monkeypatch
 ) -> None:
     wall_clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(
@@ -502,36 +386,61 @@ def test_guest_must_yield_even_when_it_keeps_requesting_time(
     guest.send(_Op.WAIT, _WAIT_FOREVER)
 
     with pytest.raises(TimeoutError, match="did not yield within 2 s"):
-        _connect(calendar, loop, console, SimpleNamespace(now_us=0))
+        _connect(calendar, loop)
 
     assert guest.acks(2) == requests[:2]
 
 
-def test_console_is_drained_while_the_guest_runs(
-    calendar, loop, console, guest, monkeypatch
+def test_devices_are_serviced_while_the_guest_runs(
+    calendar, loop, guest, monkeypatch
 ) -> None:
-    # Without draining, the guest blocks on the full FIFO until the timeout.
+    # Without servicing, the guest blocks on its full device pipe until timeout.
     monkeypatch.setattr(timetravel, "UML_TIMEOUT", 5)
     line = b"x" * 1023 + b"\n"
     lines = 256
-    # Like UML in external time-travel mode: blocking writes, then WAIT.
-    output = os.dup(console.write_fd)
-    os.set_blocking(output, True)
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)
+    received = bytearray()
 
+    def service(readable, writable):
+        if read_fd in readable:
+            while True:
+                try:
+                    chunk = os.read(read_fd, 65536)
+                except BlockingIOError:
+                    return
+                if not chunk:
+                    return
+                received.extend(chunk)
+
+    devices = SimpleNamespace(
+        read_fds=(),
+        transport_read_fds=(read_fd,),
+        write_fds=(),
+        has_notifications=False,
+        notifications_pending=False,
+        service=service,
+        flush_notifications=lambda: None,
+    )
+
+    # Like UML in external time-travel mode: blocking writes, then WAIT.
     def run_guest() -> None:
         try:
             data = memoryview(line * lines)
             while data:
-                data = data[os.write(output, data) :]
+                data = data[os.write(write_fd, data) :]
             guest.send(_Op.WAIT, _WAIT_FOREVER)
         finally:
-            os.close(output)
+            os.close(write_fd)
 
     thread = threading.Thread(target=run_guest, daemon=True)
     thread.start()
-    _connect(calendar, loop, console, SimpleNamespace(now_us=0))
-    thread.join(timeout=5)
-    console.drain()
+    try:
+        _connect(calendar, loop, devices)
+        thread.join(timeout=5)
+        service((read_fd,), ())
+    finally:
+        os.close(read_fd)
 
     assert not thread.is_alive()
-    assert console.log_path.read_bytes() == line * lines
+    assert received == line * lines

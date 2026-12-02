@@ -1,7 +1,7 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bridge a UML guest's Virtio Bluetooth and console queues."""
+"""A UML guest's Virtio Bluetooth and console, on BSUML's vhost-user backend."""
 
 from __future__ import annotations
 
@@ -13,8 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bscontroller.hci import H4Parser
-
-from .vhost import VhostUserBackend
+from bsuml.vhost import VhostUserBackend
 
 if TYPE_CHECKING:
     from bsworld.runtime.pipe import LogCapture
@@ -30,7 +29,11 @@ _BT_CONFIG = bytes(5)
 
 
 class GuestVirtio:
-    """Two vhost-user endpoints coupled to the guest's calendar turn."""
+    """A Controller's H4 socket and the guest's log, as the guest's devices.
+
+    Implements BSUML's GuestDevices. The guest's console output and its UML
+    stdout both go to `log`; the log FIFO is drained while the guest runs.
+    """
 
     def __init__(
         self, state_dir: Path, name: str, hci_path: Path, log: LogCapture
@@ -76,18 +79,21 @@ class GuestVirtio:
 
     @property
     def transport_read_fds(self) -> tuple[int, ...]:
-        """Virtio descriptors that need servicing during the guest's turn."""
-        return (*self._bluetooth.read_fds, *self._console.read_fds)
+        """Descriptors that need servicing during the guest's turn."""
+        # Without draining, the guest blocks on a full log FIFO.
+        log_fd = () if self._log.read_fd is None else (self._log.read_fd,)
+        return (*self._bluetooth.read_fds, *self._console.read_fds, *log_fd)
 
     @property
     def read_fds(self) -> tuple[int, ...]:
-        # Apply socket backpressure until UML replenishes the receive buffers.
+        # The log watches its own FIFO in the event loop. Apply socket
+        # backpressure until UML replenishes the receive buffers.
         hci_fd = (
             (self._hci.fileno(),)
             if self._hci is not None and not self._hci_input
             else ()
         )
-        return (*self.transport_read_fds, *hci_fd)
+        return (*self._bluetooth.read_fds, *self._console.read_fds, *hci_fd)
 
     @property
     def write_fds(self) -> tuple[int, ...]:
@@ -103,7 +109,7 @@ class GuestVirtio:
     @property
     def notifications_pending(self) -> bool:
         return (
-            self._bluetooth.notification_pending or self._console.notification_pending
+            self._bluetooth.notifications_pending or self._console.notifications_pending
         )
 
     def flush_notifications(self) -> None:
@@ -117,6 +123,8 @@ class GuestVirtio:
 
     def service(self, readable: Collection[int], writable: Collection[int]) -> None:
         """Drain ready I/O without advancing simulation time."""
+        if self._log.read_fd in readable:
+            self._log.drain()
         bt_kicks = self._bluetooth.service(readable, writable)
         if _BT_TX in bt_kicks:
             self._drain_bluetooth()

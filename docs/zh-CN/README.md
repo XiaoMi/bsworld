@@ -4,7 +4,7 @@
 
 [English](../../README.md) | 简体中文
 
-[![CI](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml) [![PyPI bscontroller](https://img.shields.io/pypi/v/bscontroller?label=pypi%20bscontroller)](https://pypi.org/project/bscontroller/) [![PyPI bsclock](https://img.shields.io/pypi/v/bsclock?label=pypi%20bsclock)](https://pypi.org/project/bsclock/) [![PyPI bs2g4phy](https://img.shields.io/pypi/v/bs2g4phy?label=pypi%20bs2g4phy)](https://pypi.org/project/bs2g4phy/) [![许可证](https://img.shields.io/github/license/XiaoMi/bsworld)](../../LICENSE)
+[![CI](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml) [![PyPI bscontroller](https://img.shields.io/pypi/v/bscontroller?label=pypi%20bscontroller)](https://pypi.org/project/bscontroller/) [![PyPI bsclock](https://img.shields.io/pypi/v/bsclock?label=pypi%20bsclock)](https://pypi.org/project/bsclock/) [![PyPI bs2g4phy](https://img.shields.io/pypi/v/bs2g4phy?label=pypi%20bs2g4phy)](https://pypi.org/project/bs2g4phy/) [![PyPI bsuml](https://img.shields.io/pypi/v/bsuml?label=pypi%20bsuml)](https://pypi.org/project/bsuml/) [![许可证](https://img.shields.io/github/license/XiaoMi/bsworld)](../../LICENSE)
 
 </div>
 
@@ -69,13 +69,14 @@ pytest tests/integration/babblesim -q
 
 <div align="center"><img src="../images/babblesim_arch.svg" alt="Bumble 运行在 pytest 事件循环中，每个 BSController 运行在各自的 worker 循环中。BS2G4PHY 把各 Controller 和 pytest 时钟接入共享的 BabbleSim PHY。" width="80%"></div>
 
-BSWorld 由三个组件构成，每个组件都发布在 PyPI 上：
+BSWorld 由四个组件构成，每个组件都发布在 PyPI 上：
 
 | 组件 | 作用 |
 |---|---|
 | [BS2G4PHY](../../components/bs2g4phy/README.md) | BabbleSim 2.4 GHz PHY 上的 Python 参与者：进程启动、设备编号、帧、衰减和干扰 |
 | [BSClock](../../components/bsclock/README.md) | 按仿真时间运行的 asyncio 事件循环 |
 | [BSController](../../components/bscontroller/README.md) | 提供 H4 HCI 接口的软件蓝牙 LE Controller |
+| [BSUML](../../components/bsuml/README.md) | 按仿真时间运行的 User Mode Linux Guest：time-travel 日历和 Virtio 设备的 vhost-user 后端 |
 
 ## 文档
 

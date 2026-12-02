@@ -23,10 +23,12 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from bsuml.timetravel import TimeTravelCalendar
+
 from bsworld.runtime.pipe import LogCapture
 from bsworld.runtime.shell import ProcessShell
 
-from .timetravel import TimeTravelCalendar
+from .scheduler import TimeTravelScheduler
 from .virtio import GuestVirtio
 
 if TYPE_CHECKING:
@@ -79,6 +81,7 @@ class UmlGuest:
         self.log_subdir = log_subdir if log_subdir is not None else Path("uml") / label
         self.shell = ProcessShell(label=label, enabled=True)
         self._calendar: TimeTravelCalendar | None = None
+        self._scheduler: TimeTravelScheduler | None = None
         self._devices: GuestVirtio | None = None
         self._pipe: LogCapture | None = None
         self._proc: Proc | None = None
@@ -99,7 +102,7 @@ class UmlGuest:
         """Boot the guest and run it until it first waits for simulated time."""
         if self._calendar is not None:
             raise RuntimeError(f"{self.label}: UML guest is already started")
-        scheduler = self.topo._claim_uml_guest(self)
+        clock = self.topo._claim_uml_guest(self)
         try:
             # The guest works beside its Controller's socket, so its own
             # sockets need no absolute path or separate PHY device number.
@@ -110,9 +113,7 @@ class UmlGuest:
             self._failure = failure = loop.create_future()
             self._failure_reported = False
             self._calendar = calendar = TimeTravelCalendar(
-                state_dir / f"{umid}.tt",
-                on_failure=failure.set_result,
-                order=self.controller.controller_dev_id,
+                state_dir / f"{umid}.tt", on_failure=failure.set_result
             )
             calendar.listen()
             pipe = self._pipe = LogCapture.open(log_dir / f"{self.label}.log")
@@ -133,9 +134,15 @@ class UmlGuest:
                 env=env,
             )
             self.shell.attach_writer(self._write_console)
+            self._scheduler = scheduler = TimeTravelScheduler(loop, clock, calendar)
             calendar.connect(
-                scheduler, alive=self._proc.alive, console=pipe, devices=devices
+                loop,
+                now_ns=scheduler.now_ns,
+                alive=self._proc.alive,
+                devices=devices,
+                on_ready=scheduler.io_ready,
             )
+            scheduler.start()
         except BaseException as error:
             self._stop_with_error(error)
             raise
@@ -190,6 +197,9 @@ class UmlGuest:
                 # UML panics on calendar EOF. Stop it synchronously before
                 # closing the socket and returning to the event loop.
                 cleanup.callback(calendar.close)
+            if self._scheduler is not None:
+                cleanup.callback(self._scheduler.stop)
+                self._scheduler = None
             if self._proc is not None:
                 proc, self._proc = self._proc, None
                 self.topo.pm.stop(proc)

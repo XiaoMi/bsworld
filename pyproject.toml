@@ -30,6 +30,7 @@ dependencies = [
     "bs2g4phy",
     "bsclock",
     "bscontroller",
+    "bsuml",
 ]
 
 [project.optional-dependencies]

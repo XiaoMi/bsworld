@@ -1,7 +1,7 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Vhost-user socket protocol for UML devices."""
+"""A vhost-user backend for the Virtio devices of a UML guest."""
 
 from __future__ import annotations
 
@@ -180,7 +180,7 @@ class VhostUserBackend:
         return bool(self._interrupts)
 
     @property
-    def notification_pending(self) -> bool:
+    def notifications_pending(self) -> bool:
         """A queued call still needs to be sent or acknowledged by UML."""
         return self._calling or bool(self._pending_calls)
 
@@ -349,7 +349,7 @@ class VhostUserBackend:
         count, _ = _STATE.unpack_from(payload)
         if (
             count != 1
-            or self.notification_pending
+            or self.notifications_pending
             or any(queue.enabled for queue in self._queues)
         ):
             raise ValueError("expected one UML memory region before enabling queues")

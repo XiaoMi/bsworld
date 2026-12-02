@@ -4,7 +4,7 @@
 
 English | [简体中文](docs/zh-CN/README.md)
 
-[![CI](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml) [![PyPI bscontroller](https://img.shields.io/pypi/v/bscontroller?label=pypi%20bscontroller)](https://pypi.org/project/bscontroller/) [![PyPI bsclock](https://img.shields.io/pypi/v/bsclock?label=pypi%20bsclock)](https://pypi.org/project/bsclock/) [![PyPI bs2g4phy](https://img.shields.io/pypi/v/bs2g4phy?label=pypi%20bs2g4phy)](https://pypi.org/project/bs2g4phy/) [![License](https://img.shields.io/github/license/XiaoMi/bsworld)](LICENSE)
+[![CI](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/XiaoMi/bsworld/actions/workflows/ci.yml) [![PyPI bscontroller](https://img.shields.io/pypi/v/bscontroller?label=pypi%20bscontroller)](https://pypi.org/project/bscontroller/) [![PyPI bsclock](https://img.shields.io/pypi/v/bsclock?label=pypi%20bsclock)](https://pypi.org/project/bsclock/) [![PyPI bs2g4phy](https://img.shields.io/pypi/v/bs2g4phy?label=pypi%20bs2g4phy)](https://pypi.org/project/bs2g4phy/) [![PyPI bsuml](https://img.shields.io/pypi/v/bsuml?label=pypi%20bsuml)](https://pypi.org/project/bsuml/) [![License](https://img.shields.io/github/license/XiaoMi/bsworld)](LICENSE)
 
 </div>
 
@@ -69,13 +69,14 @@ The Controllers, the pytest event loop and any interference sources are particip
 
 <div align="center"><img src="docs/images/babblesim_arch.svg" alt="Bumble runs in the pytest event loop and each BSController in its own worker loop. BS2G4PHY connects the Controllers and the pytest clock to the shared BabbleSim PHY." width="80%"></div>
 
-BSWorld is built from three components, each published on PyPI:
+BSWorld is built from four components, each published on PyPI:
 
 | Component | Role |
 |---|---|
 | [BS2G4PHY](components/bs2g4phy/README.md) | Python participants on a BabbleSim 2.4 GHz PHY: process startup, device IDs, frames, attenuation and interference |
 | [BSClock](components/bsclock/README.md) | An asyncio event loop that runs on simulation time |
 | [BSController](components/bscontroller/README.md) | A software Bluetooth LE Controller with an H4 HCI interface |
+| [BSUML](components/bsuml/README.md) | User Mode Linux guests on simulation time: the time-travel calendar and a vhost-user backend for Virtio devices |
 
 ## Documentation
 
