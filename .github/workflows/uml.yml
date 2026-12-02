@@ -123,6 +123,17 @@ jobs:
               --out-dir /output/integration --junitxml=/output/integration.xml \
             2>&1 | tee "$CI_RESULTS/integration.log"
 
+      - name: Run the BSUML sample
+        timeout-minutes: 5
+        run: |
+          # The sample types shell commands into a guest on simulated time.
+          docker run --rm \
+            --security-opt seccomp=docker/uml-seccomp.json \
+            --env PYTHONDONTWRITEBYTECODE \
+            "$CANDIDATE_IMAGE" bash -c \
+              'python components/bsuml/samples/virtio_console_shell.py "$BSWORLD_UML_KERNEL" --rootfs "$BSWORLD_UML_ROOTFS"' \
+            2>&1 | tee "$CI_RESULTS/bsuml-sample.log"
+
       - name: Summarize test reports
         if: ${{ always() && env.CI_RESULTS != '' }}
         timeout-minutes: 5

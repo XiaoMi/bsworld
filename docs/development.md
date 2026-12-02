@@ -62,7 +62,7 @@ Pull requests to `main` and pushes to `main` run these workflows.
 |---|---|
 | `Checks` | Ruff, `tests/unit`, and the BSClock, BS2G4PHY and BSUML tests |
 | `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, its Bumble samples, and two coexistence runs whose captures must match |
-| `UML image` | Builds the Docker image and runs `tests/integration` in it. Uploads the reports, logs and captures as `bsworld-results-uml-<run-id>-<attempt>` for 14 days. |
+| `UML image` | Builds the Docker image and runs `tests/integration` and the BSUML sample in it. Uploads the reports, logs and captures as `bsworld-results-uml-<run-id>-<attempt>` for 14 days. |
 | `PyPI` | Builds the component distributions and runs `twine check --strict` |
 
 ## Releases
