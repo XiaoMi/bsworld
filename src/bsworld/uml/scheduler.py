@@ -1,63 +1,81 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Coordinate UML guest turns on a topology's BabbleSim clock."""
+"""BSWorld's policy for a UML guest's turns on a topology's BabbleSim clock."""
 
 from __future__ import annotations
 
 import time
 from typing import TYPE_CHECKING
 
-from bscontroller.radio import PHY_TIME_UNITS_PER_SECOND
+from bsuml.timetravel import UML_TIMEOUT
 
 if TYPE_CHECKING:
     import asyncio
 
     from bsclock import SimulationClock
+    from bsuml.timetravel import TimeTravelCalendar
 
-    from .timetravel import TimeTravelCalendar
-
-# Wall-clock time a guest may take to connect or yield.
-UML_TIMEOUT = 60.0
+_US_PER_SECOND = 1_000_000
+_NS_PER_US = 1_000
 
 
 class TimeTravelScheduler:
-    """Share one PHY turn across a topology's UML guests."""
+    """Run one UML guest when simulation time reaches its requests.
 
-    def __init__(self, loop: asyncio.AbstractEventLoop, clock: SimulationClock) -> None:
+    UML counts nanoseconds while BabbleSim grants microseconds, so the guest
+    runs when the clock reaches the microsecond containing its request. The
+    pytest loop holds its PHY turn while the guest runs, so Controllers and
+    other PHY devices do not run, and act again only at the next microsecond.
+    FREE_UNTIL, how far the guest may run on its own, is therefore the end of
+    that microsecond. Guests interact only through their Controllers, so each
+    guest is scheduled on its own.
+    """
+
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        clock: SimulationClock,
+        calendar: TimeTravelCalendar,
+    ) -> None:
         self.loop = loop
         self.clock = clock
-        self._guests: dict[int, TimeTravelCalendar] = {}
+        self.calendar = calendar
         self._timer: asyncio.TimerHandle | None = None
         self._due_us: int | None = None
-        self._dispatching = False
+        self._running = False
+        self._stopped = False
 
-    def add(self, guest: TimeTravelCalendar) -> None:
-        self._guests[guest.order] = guest
-        self._arm()
+    def now_ns(self) -> int:
+        """The current simulation time, for the guest's calendar."""
+        return self.clock.now_us * _NS_PER_US
 
-    def remove(self, guest: TimeTravelCalendar) -> None:
-        self._guests.pop(guest.order, None)
+    def start(self) -> None:
+        """Schedule the connected guest, and run it at once if it is due."""
         self._arm()
+        if self._due_us == self.clock.now_us:
+            self._turn()
+
+    def stop(self) -> None:
+        self._stopped = True
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
 
     def io_ready(self) -> None:
-        """Collect all ready guest I/O before choosing the next turn."""
-        self._arm(ready=True)
+        """Give the guest a turn now to handle ready device I/O."""
+        self._arm(now=True)
 
-    def _arm(self, *, ready: bool = False) -> None:
-        if self._dispatching or self.loop.is_closed():
+    def _arm(self, *, now: bool = False) -> None:
+        if self._running or self._stopped or self.loop.is_closed():
             return
+        next_ns = self.calendar.next_ns
         due_us = (
             self.clock.now_us
-            if ready
-            else min(
-                (
-                    due
-                    for guest in self._guests.values()
-                    if (due := guest.next_us) is not None
-                ),
-                default=None,
-            )
+            if now
+            else None
+            if next_ns is None
+            else next_ns // _NS_PER_US
         )
         if due_us == self._due_us:
             return
@@ -65,37 +83,28 @@ class TimeTravelScheduler:
             self._timer.cancel()
         self._due_us = due_us
         self._timer = (
-            self.loop.call_at(due_us / PHY_TIME_UNITS_PER_SECOND, self.dispatch)
-            if due_us is not None
-            else None
+            None
+            if due_us is None
+            else self.loop.call_at(due_us / _US_PER_SECOND, self._turn)
         )
 
-    def dispatch(self) -> None:
+    def _turn(self) -> None:
         if self._timer is not None:
             self._timer.cancel()
-        self._timer = None
-        self._due_us = None
-        self._dispatching = True
+        self._timer = self._due_us = None
+        self._running = True
         deadline = time.monotonic() + UML_TIMEOUT
         try:
             now_us = self.clock.now_us
             while True:
-                for order in sorted(self._guests):
-                    self._guests[order].service_idle(deadline)
-                guest = min(
-                    (
-                        guest
-                        for guest in self._guests.values()
-                        if (due := guest.request_us) is not None and due <= now_us
-                    ),
-                    key=lambda guest: (guest.request_us, guest.order),
-                    default=None,
-                )
-                if guest is None:
+                self.calendar.service_idle(deadline)
+                request_ns = self.calendar.request_ns
+                if request_ns is None or request_ns // _NS_PER_US > now_us:
                     return
-                guest.resume(deadline)
+                free_until_ns = (request_ns // _NS_PER_US + 1) * _NS_PER_US
+                self.calendar.resume(free_until_ns, deadline)
         finally:
-            self._dispatching = False
+            self._running = False
             self._arm()
 
 

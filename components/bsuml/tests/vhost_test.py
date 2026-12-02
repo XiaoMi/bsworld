@@ -7,7 +7,7 @@ import socket
 import struct
 from contextlib import ExitStack
 
-from bsworld.uml.vhost import VhostUserBackend
+from bsuml.vhost import VhostUserBackend
 
 _HEADER = struct.Struct("=III")
 _STATE = struct.Struct("=II")
@@ -82,16 +82,16 @@ def test_split_queue_and_inband_call(tmp_path) -> None:
         response(35)
 
         assert backend.has_notifications
-        assert not backend.notification_pending
+        assert not backend.notifications_pending
         assert backend.write_fds == ()
         backend.flush_notifications()
         assert not backend.has_notifications
-        assert backend.notification_pending
+        assert backend.notifications_pending
         backend.service((), backend.write_fds)
         assert guest_calls.recv(20) == _HEADER.pack(4, 9, 8) + _STATE.pack(1, 0)
         guest_calls.sendall(_HEADER.pack(4, 5, 8) + _ACK)
         backend.service(backend.read_fds)
-        assert not backend.notification_pending
+        assert not backend.notifications_pending
 
         # Leave a completed buffer's notification unsent when replacing its ring.
         struct.pack_into("<HHHH", memory, 0x200, 0, 2, 0, 0)
@@ -101,13 +101,13 @@ def test_split_queue_and_inband_call(tmp_path) -> None:
         backend.complete(1, buffer, buffer.write(b"again"))
         response(35)
         assert backend.has_notifications
-        assert not backend.notification_pending
+        assert not backend.notifications_pending
 
         request(18, _STATE.pack(1, 0))  # SET_VRING_ENABLE
         response(18)
         request(5, memory_table, fd)  # SET_MEM_TABLE
         response(5)
         assert not backend.has_notifications
-        assert not backend.notification_pending
+        assert not backend.notifications_pending
         backend.flush_notifications()
         assert backend.write_fds == ()

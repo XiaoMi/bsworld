@@ -47,9 +47,9 @@ from .interference import (
 )
 from .log import close_log_file, open_log_file
 from .runtime.proc import ProcessManager
-from .uml.scheduler import TimeTravelScheduler
 
 if TYPE_CHECKING:
+    from bsclock import SimulationClock
     from bscontroller import ControllerConfig
 
     from .uml import UmlGuest
@@ -67,9 +67,6 @@ class BluetoothTopology:
         default=None, init=False, repr=False
     )
     _uml_guests: list[UmlGuest] = field(default_factory=list, init=False, repr=False)
-    _uml_scheduler: TimeTravelScheduler | None = field(
-        default=None, init=False, repr=False
-    )
     _lifecycle_lock: asyncio.Lock = field(
         default_factory=asyncio.Lock, init=False, repr=False
     )
@@ -124,7 +121,8 @@ class BluetoothTopology:
             max_step_us=max_step_us,
         )
 
-    def _claim_uml_guest(self, guest: UmlGuest) -> TimeTravelScheduler:
+    def _claim_uml_guest(self, guest: UmlGuest) -> SimulationClock:
+        """Check that the guest may start now, and return the clock it runs on."""
         clock = self.bsim.clock
         loop = self._event_loop
         if (
@@ -142,10 +140,8 @@ class BluetoothTopology:
             raise ValueError(f"{guest.label}: UML guest label is already in use")
         if any(other.controller is guest.controller for other in self._uml_guests):
             raise ValueError(f"{guest.label}: Controller is already attached to a Host")
-        if self._uml_scheduler is None:
-            self._uml_scheduler = TimeTravelScheduler(loop, clock)
         self._uml_guests.append(guest)
-        return self._uml_scheduler
+        return clock
 
     def _release_uml_guest(self, guest: UmlGuest) -> None:
         if guest in self._uml_guests:
@@ -284,7 +280,6 @@ class BluetoothTopology:
                 guest.stop()
             except Exception as exc:
                 failures.append(exc)
-        self._uml_scheduler = None
         if self._event_loop is not None:
             try:
                 self._event_loop.unbind_clock()

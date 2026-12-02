@@ -6,6 +6,7 @@
 #   bs2g4phy-v<version>     -> bs2g4phy
 #   bsclock-v<version>      -> bsclock
 #   bscontroller-v<version> -> bscontroller
+#   bsuml-v<version>        -> bsuml
 # BSWorld itself is not published.
 
 name: PyPI
@@ -43,6 +44,9 @@ jobs:
           - package: bs2g4phy
             path: components/bs2g4phy
             tag_prefix: bs2g4phy-v
+          - package: bsuml
+            path: components/bsuml
+            tag_prefix: bsuml-v
     env:
       PACKAGE: ${{ matrix.package }}
       PACKAGE_PATH: ${{ matrix.path }}
@@ -146,6 +150,27 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist-bscontroller
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  publish-bsuml:
+    name: Publish bsuml to PyPI
+    needs: build
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'bsuml-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi-bsuml
+      url: https://pypi.org/project/bsuml/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-bsuml
           path: dist/
 
       - name: Publish to PyPI

@@ -11,9 +11,10 @@ from unittest.mock import Mock
 from zlib import crc32
 
 import pytest
+from bsuml import timetravel
 
 from bsworld.topology import BluetoothTopology
-from bsworld.uml import UmlGuest, timetravel
+from bsworld.uml import UmlGuest
 from bsworld.uml import guest as guest_module
 from bsworld.uml.scheduler import TimeTravelScheduler
 
@@ -26,24 +27,34 @@ def model_guest(tmp_path, unit_env, monkeypatch):
     clock = SimpleNamespace(now_us=0)
     proc = SimpleNamespace(alive=lambda: True)
 
+    class Scheduler(TimeTravelScheduler):
+        def start(self):
+            events.append("schedule")
+            super().start()
+
+        def stop(self):
+            events.append("unschedule")
+            super().stop()
+
     def claim(guest):
         events.append("claim")
-        return TimeTravelScheduler(asyncio.get_running_loop(), clock)
+        return clock
 
     def release(guest):
         events.append("release")
 
     class Calendar:
-        def __init__(self, path, *, on_failure, order):
+        request_ns = next_ns = None
+
+        def __init__(self, path, *, on_failure):
             self.path = path
             self.on_failure = on_failure
-            assert order == controller.controller_dev_id
 
         def listen(self):
             events.append("listen")
 
-        def connect(self, scheduler, *, alive, console, devices):
-            assert scheduler.clock is clock
+        def connect(self, loop, *, now_ns, alive, devices, on_ready):
+            assert loop is asyncio.get_running_loop() and now_ns() == 0
             events.append("connect")
 
         def devices_changed(self):
@@ -92,6 +103,7 @@ def model_guest(tmp_path, unit_env, monkeypatch):
 
     monkeypatch.setattr(guest_module, "TimeTravelCalendar", Calendar)
     monkeypatch.setattr(guest_module, "GuestVirtio", Devices)
+    monkeypatch.setattr(guest_module, "TimeTravelScheduler", Scheduler)
     monkeypatch.setattr(topo, "_claim_uml_guest", claim)
     monkeypatch.setattr(topo, "_release_uml_guest", release)
     monkeypatch.setattr(topo.pm, "spawn", spawn)
@@ -121,10 +133,23 @@ async def test_guest_stops_process_before_closing_calendar(model_guest) -> None:
     guest, events, _ = model_guest
 
     with guest:
-        assert events == ["claim", "listen", "listen devices", "spawn", "connect"]
+        assert events == [
+            "claim",
+            "listen",
+            "listen devices",
+            "spawn",
+            "connect",
+            "schedule",
+        ]
         capture = guest._pipe
 
-    assert events[5:] == ["stop process", "close calendar", "close devices", "release"]
+    assert events[6:] == [
+        "stop process",
+        "unschedule",
+        "close calendar",
+        "close devices",
+        "release",
+    ]
     assert capture.read_fd is None
     with pytest.raises(RuntimeError, match="shell input is not available"):
         await guest.shell.run("echo closed")
@@ -158,6 +183,7 @@ async def test_guest_rolls_back_a_spawned_process_after_handshake_failure(
         "listen devices",
         "spawn",
         "stop process",
+        "unschedule",
         "close calendar",
         "close devices",
         "release",

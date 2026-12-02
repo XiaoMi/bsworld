@@ -1,4 +1,5 @@
 -e components/bs2g4phy
 -e components/bsclock
 -e components/bscontroller
+-e components/bsuml
 -e .[test]
