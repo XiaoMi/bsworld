@@ -37,7 +37,7 @@ from bscontroller.linklayer.packet_control import PacketControl, ReceiveContext
 from bscontroller.linklayer.packet_security import PacketSecurity
 from bscontroller.linklayer.state import Role
 from bscontroller.linklayer.timing import LL_RESPONSE_START_TOLERANCE_US
-from bscontroller.radio.base import Phy, Received
+from bscontroller.radio.base import Phy, Received, wait_until_us
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -294,7 +294,7 @@ class ConnectionEvent:
             length += PDU_DATA_MIC_SIZE
         return self.connection.rx_phy.airtime_us(PDU_HEADER_SIZE + length)
 
-    async def send(self, channel: int, start_us: int) -> tuple[bool, int]:
+    async def send(self, channel: int, start_us: int) -> tuple[bool, int | None]:
         item = self.pending or self._next_outbound(start_us)
         return await self._transmit(
             channel, Transmission(item, self._payload_length(item), start_us)
@@ -302,11 +302,12 @@ class ConnectionEvent:
 
     async def _transmit(
         self, channel: int, transmission: Transmission
-    ) -> tuple[bool, int]:
+    ) -> tuple[bool, int | None]:
         """Send a queued fragment or retransmit the pending wire snapshot.
 
         Select and encrypt once per SN; retain the pending bytes until ACK.
-        See Bluetooth Core 6.3, Vol 6, Part B, 4.5.9 and Part E, 2.1.
+        See Bluetooth Core 6.3, Vol 6, Part B, 4.5.9 and Part E, 2.1. The end
+        time is None once the connection has closed, as after a Reset.
         """
         if self.pending is None:
             # Select once per SN. Subsequent sends reuse this PDU until its ACK,
@@ -370,9 +371,10 @@ class ConnectionEvent:
             power_dbm=self.control.transmit_power_dbm(
                 item.payload if item.llid == LlId.CONTROL else None
             ),
+            wanted=lambda: not self.connection.closed,
         )
-        if self.connection.closed:
-            return False, end_us
+        if end_us is None or self.connection.closed:
+            return False, None
         self.control.sent(
             item.payload if item.llid == LlId.CONTROL else None,
             first=not self.sent_pending,
@@ -406,6 +408,7 @@ class ConnectionEvent:
             crc_init=self.connection.parameters.crc_init,
             accept_bad_crc=True,
             phy=self.connection.rx_phy,
+            wanted=lambda: not self.connection.closed,
         )
         if self.connection.closed:
             return None
@@ -553,6 +556,8 @@ class ConnectionEvent:
             if previous_end_us is None:
                 self.connection.last_event_us = self.connection.radio.now_us
             more, end_us = await self._transmit(channel, transmission)
+            if end_us is None:
+                break
             if self.connection.remote_termination is not None:
                 self.connection.complete(self.connection.remote_termination)
                 break
@@ -611,6 +616,8 @@ class ConnectionEvent:
             if transmission is None:
                 break
             more, end_us = await self._transmit(channel, transmission)
+            if end_us is None:
+                break
             if connection.remote_termination is not None:
                 connection.complete(connection.remote_termination)
                 break
@@ -628,42 +635,40 @@ class ConnectionEvent:
                 break
             packet = await self._receive_response(channel, end_us, deadline_us)
 
-    async def advance_to_us(
-        self, target_us: int, *, radio_until_us: int | None = None
-    ) -> int:
+    async def run(self, *, radio_until_us: int | None = None) -> None:
         """Run one connection event: channel selection, exchanges until close (Core Vol
-        6, Part B, 4.5.1, 4.5.6, 4.5.8).
+        6, Part B, 4.5.1, 4.5.6, 4.5.8). A deadline before the event gets one
+        idle step toward it instead.
         """
         if self.connection.check_timeout():
-            return self.connection.radio.now_us
+            return
         self.connection.skip_missed_events()
         if self.connection.closed:
-            return self.connection.radio.now_us
+            return
         deadline = self.connection.next_deadline_us
-        if (
-            target_us < self.connection.event_start_us
-            or self.connection.event_start_us >= deadline
-        ):
-            await self.connection.link.advance_idle_to_us(min(target_us, deadline))
+        if self.connection.event_start_us >= deadline:
+            await self.connection.link.idle_toward_us(deadline)
             self.connection.check_timeout()
-            return self.connection.radio.now_us
+            return
         previous_anchor = self.connection.anchor_us
         exchange = self.control.event_prepare()
         if self.connection.closed:
-            return self.connection.radio.now_us
+            return
         if self.connection.anchor_us != previous_anchor and radio_until_us is not None:
             # An Instant can move this same ACL event beyond the current
             # radio grant. Let the intervening event run before retrying it.
-            return self.connection.radio.now_us
+            return
         self.connection.unmapped_channel = (
             self.connection.unmapped_channel + self.connection.parameters.hop
         ) % LL_DATA_CHANNEL_COUNT
         if not exchange:
             # A pending non-connection-update Instant can fall on a skipped event.
-            await self.connection.radio.advance_to_us(self.connection.anchor_us)
+            await wait_until_us(self.connection.radio, self.connection.anchor_us)
+            if self.connection.closed:
+                return
             self.connection.step_event()
             self.connection.check_timeout()
-            return self.connection.radio.now_us
+            return
         channel = (
             channel_selection_2(
                 self.connection.event_counter,
@@ -682,4 +687,3 @@ class ConnectionEvent:
             await self._peripheral_exchange(channel, radio_until_us)
         self.connection.step_event()
         self.connection.check_timeout()
-        return self.connection.radio.now_us

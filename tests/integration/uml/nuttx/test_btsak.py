@@ -11,9 +11,10 @@ from pathlib import Path
 import pytest
 from tests.integration.uml.bumble_peer import (
     add_bumble_controller,
-    advertising,
+    advertise,
     advertising_data,
-    open_bumble_device,
+    open_bumble_host,
+    scan_for,
 )
 from tests.integration.uml.common import (
     add_uml_controller,
@@ -60,30 +61,19 @@ async def test_bumble_scans_nuttx_advertising(topo):
     topo.set_channel_attenuation(default_db=45.0)
     await topo.start()
 
-    async with AsyncExitStack() as stack:
-        nuttx = await open_uml_guest(
-            stack, topo, nuttx_controller, label="nuttx", log_subdir=log_subdir
-        )
-        await start_nuttx(nuttx, program)
-        bumble = await open_bumble_device(
-            stack, "scanner", _BUMBLE_ADDRESSES[0], bumble_controller.hci_sock
-        )
-        found = asyncio.get_running_loop().create_future()
-
-        def on_advertisement(report):
-            address = report.address.to_string(with_type_qualifier=False)
-            if not found.done() and address == _NUTTX_ADDRESS:
-                found.set_result(report)
-
-        bumble.on("advertisement", on_advertisement)
-        await bumble.start_scanning(active=False, filter_duplicates=False)
-        try:
+    async def main() -> None:
+        async with AsyncExitStack() as stack:
+            nuttx = await open_uml_guest(
+                stack, topo, nuttx_controller, label="nuttx", log_subdir=log_subdir
+            )
+            await start_nuttx(nuttx, program)
+            bumble = await open_bumble_host(stack, bumble_controller, "scanner")
+            scan = await scan_for(bumble, address=_NUTTX_ADDRESS, timeout=_TIMEOUT)
             await nuttx.shell.run("bt bnep0 advertise start")
-            report = await asyncio.wait_for(found, _TIMEOUT)
+            report = await scan
             assert report.is_connectable
-        finally:
-            await bumble.stop_scanning()
-            bumble.remove_listener("advertisement", on_advertisement)
+
+    await topo.run(main)
 
 
 @pytest.mark.parametrize("number_of_advertisers", (1, 2), ids=("single", "multiple"))
@@ -102,18 +92,19 @@ async def test_nuttx_scans_bumble_advertisers(topo, number_of_advertisers):
     topo.set_channel_attenuation(default_db=45.0)
     await topo.start()
 
-    async with AsyncExitStack() as stack:
-        nuttx = await open_uml_guest(
-            stack, topo, nuttx_controller, label="nuttx", log_subdir=log_subdir
-        )
-        await start_nuttx(nuttx, program)
-        for name, address, controller in advertisers:
-            bumble = await open_bumble_device(stack, name, address, controller.hci_sock)
-            await stack.enter_async_context(
-                advertising(bumble, data=advertising_data(name))
+    async def main() -> None:
+        async with AsyncExitStack() as stack:
+            nuttx = await open_uml_guest(
+                stack, topo, nuttx_controller, label="nuttx", log_subdir=log_subdir
             )
-        await _stage_scan(nuttx)
-        await _scan_addresses(nuttx, {address for _, address, _ in advertisers})
+            await start_nuttx(nuttx, program)
+            for name, _, controller in advertisers:
+                bumble = await open_bumble_host(stack, controller, name)
+                await advertise(stack, bumble, data=advertising_data(name))
+            await _stage_scan(nuttx)
+            await _scan_addresses(nuttx, {address for _, address, _ in advertisers})
+
+    await topo.run(main)
 
 
 async def test_one_nuttx_scanner_recovers_after_targeted_interference(topo):
@@ -153,29 +144,34 @@ async def test_one_nuttx_scanner_recovers_after_targeted_interference(topo):
     )
     await topo.start()
 
-    async with AsyncExitStack() as stack:
-        guests = []
-        for (label, path, _), controller in zip(
-            scanner_specs, (protected, jammed), strict=True
-        ):
-            guest = await open_uml_guest(
-                stack, topo, controller, label=label, log_subdir=path
+    async def main() -> None:
+        async with AsyncExitStack() as stack:
+            guests = []
+            for (label, path, _), controller in zip(
+                scanner_specs, (protected, jammed), strict=True
+            ):
+                guest = await open_uml_guest(
+                    stack, topo, controller, label=label, log_subdir=path
+                )
+                await start_nuttx(guest, program)
+                guests.append(guest)
+            bumble = await open_bumble_host(stack, peripheral, "advertiser")
+            await advertise(
+                stack, bumble, data=advertising_data("interference advertiser")
             )
-            await start_nuttx(guest, program)
-            guests.append(guest)
-        bumble = await open_bumble_device(
-            stack, "advertiser", _BUMBLE_ADDRESSES[0], peripheral.hci_sock
-        )
-        await stack.enter_async_context(
-            advertising(bumble, data=advertising_data("interference advertiser"))
-        )
-        protected_guest, jammed_guest = guests
-        for guest in guests:
-            await _stage_scan(guest)
-        pattern = rf"(?i)\d+\.\s+addr:\s+{_BUMBLE_ADDRESSES[0]}\s+type:"
-        await protected_guest.wait_log(pattern)
-        remaining = interference_end_us / 1_000_000 - asyncio.get_running_loop().time()
-        assert remaining > 0, "The protected scanner must report during interference"
-        with pytest.raises(TimeoutError):
-            await jammed_guest.wait_log(pattern, timeout=remaining)
-        await jammed_guest.wait_log(pattern)
+            protected_guest, jammed_guest = guests
+            for guest in guests:
+                await _stage_scan(guest)
+            pattern = rf"(?i)\d+\.\s+addr:\s+{_BUMBLE_ADDRESSES[0]}\s+type:"
+            await protected_guest.wait_log(pattern)
+            remaining = (
+                interference_end_us / 1_000_000 - asyncio.get_running_loop().time()
+            )
+            assert remaining > 0, (
+                "The protected scanner must report during interference"
+            )
+            with pytest.raises(TimeoutError):
+                await jammed_guest.wait_log(pattern, timeout=remaining)
+            await jammed_guest.wait_log(pattern)
+
+    await topo.run(main)

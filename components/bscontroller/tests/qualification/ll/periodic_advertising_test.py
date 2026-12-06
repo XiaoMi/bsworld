@@ -11,12 +11,14 @@ from bscontroller import hci
 from bscontroller.linklayer import (
     LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
     LL_PERIODIC_INTERVAL_MIN,
+    LL_PERIODIC_INTERVAL_UNIT_US,
     PDU_ADV_ADI_DID_BITS,
     PDU_ADV_ADI_DID_MASK,
     AdvertisingPduType,
 )
 from bscontroller.radio.base import Phy
 from tests.qualification import pawr as pawr_peer
+from tests.qualification.air_tester import chain, follow_auxiliary
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -26,29 +28,30 @@ from tests.qualification.cases import (
 from tests.qualification.discovery import (
     ADI_REPORTS_PER_PHASE,
     PAWR_CONNECTION_COMPLETE,
-    ErrorCode,
     Operation,
-    _nonconnectable_extended_packet,
-    _pawr_take_all,
+    nonconnectable_extended_packet,
+)
+from tests.qualification.hci_tester import (
+    extended_enable,
+    extended_parameters,
+    le_features,
+)
+from tests.qualification.packets import (
+    IUT_ADDRESS,
+    PEER_ADDRESS,
+    LinkParameters,
+    csa2_channel,
+    decode_extended,
+    ext_pdu,
 )
 from tests.qualification.peer import PeerLink, establish
 from tests.qualification.peer import exchange_iut_features as _iut_features
 from tests.qualification.periodic import PeriodicTrain
-from tests.qualification.tester import (
-    DUT_ADDRESS,
-    PEER_ADDRESS,
-    LinkParameters,
-    chain,
-    csa2_channel,
-    decode_extended,
-    ext_pdu,
-    extended_enable,
-    extended_parameters,
-    follow_auxiliary,
-    le_features,
-)
 from tests.qualification.transfer import TransferSession
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 from tests.support import AD_PERIODIC_RESPONSE_TIMING_INFORMATION
+
+ErrorCode = hci.HCI_ErrorCode
 
 PROCEDURES = ProcedureMap()
 
@@ -127,7 +130,9 @@ async def periodic_advertising(tester, *, phy=Phy.LE_1M):
         printed pages 4.2-58 through 4.2-63, Tables 4.2-17 and 4.2-18.
     """
     capacity = (
-        await tester.command(hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
+        )
     ).max_advertising_data_length
     assert hci.HCI_LE_ADV_DATA_SIZE_MAX >= capacity >= 31
     primary_phy = Phy.LE_CODED if phy == Phy.LE_CODED else Phy.LE_1M
@@ -135,7 +140,7 @@ async def periodic_advertising(tester, *, phy=Phy.LE_1M):
     for round_number, size in enumerate((0, 252, 474, 711, 948, capacity, 31), 1):
         if size > capacity:
             continue
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 primary_advertising_phy=primary_phy,
                 secondary_advertising_phy=phy,
@@ -144,13 +149,13 @@ async def periodic_advertising(tester, *, phy=Phy.LE_1M):
                 primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
             )
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command(0, 400, 400, 0)
         )
         data = bytes(generator.randint(1, 254) for _ in range(size))
         limit = 1 if round_number == 7 else 252
         if size <= limit:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
                     0, Operation.COMPLETE_DATA, data
                 )
@@ -166,33 +171,40 @@ async def periodic_advertising(tester, *, phy=Phy.LE_1M):
                         else Operation.INTERMEDIATE_FRAGMENT
                     )
                 )
-                await tester.command(
+                await tester.ut.command(
                     hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
                         0, operation, data[offset : offset + limit]
                     )
                 )
-        await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-        await tester.command(extended_enable())
+        await tester.ut.command(
+            hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0)
+        )
+        await tester.ut.command(extended_enable())
         for _ in range(100):
             primary = await tester.expect_pdu(
                 kind=AdvertisingPduType.ADV_EXT_IND,
                 duration_us=200_000,
                 phy=primary_phy,
             )
-            first = _nonconnectable_extended_packet(primary, primary_phy)
+            first = nonconnectable_extended_packet(primary, primary_phy)
             assert 'aux' in first
             _, packet, fields = await follow_auxiliary(tester, primary, first)
-            assert _nonconnectable_extended_packet(packet, phy) == fields
+            assert nonconnectable_extended_packet(packet, phy) == fields
             assert fields['adi'] == first['adi']
             assert 'sync' in fields
             train = PeriodicTrain.from_advertisement(packet, fields)
             assert train.interval == 400
             assert await train.receive(tester) == data
-        await tester.command(extended_enable(0))
+        await tester.ut.command(extended_enable(0))
+        # The train's events that passed while the IUT took the command go
+        # unobserved: the hundred observations follow its reply.
+        train.next_free_event(tester)
         for _ in range(100):
             assert await train.receive(tester) == data
-        await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
-        await tester.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0)
+        )
+        await tester.ut.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
 
 
 # Verify ADV_EXT_IND/AUX_ADV_IND announcements, SyncInfo, periodic packet timing and CSA
@@ -309,10 +321,10 @@ async def periodic_advertising_adi(tester):
         primary = await tester.expect_pdu(
             kind=AdvertisingPduType.ADV_EXT_IND, duration_us=200_000
         )
-        first = _nonconnectable_extended_packet(primary, Phy.LE_1M)
+        first = nonconnectable_extended_packet(primary, Phy.LE_1M)
         assert 'aux' in first
         _, packet, fields = await follow_auxiliary(tester, primary, first)
-        assert _nonconnectable_extended_packet(packet, Phy.LE_1M) == fields
+        assert nonconnectable_extended_packet(packet, Phy.LE_1M) == fields
         assert fields['adi'] == first['adi'] and 'sync' in fields
         assert PERIODIC_RESPONSE_TIMING_INFORMATION not in _ad_types(
             fields.get('acad', b'')
@@ -333,31 +345,33 @@ async def periodic_advertising_adi(tester):
         return adi & PDU_ADV_ADI_DID_MASK
 
     for attempt in range(2):
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 primary_advertising_interval_min=ADI_ADVERTISING_INTERVAL,
                 primary_advertising_interval_max=ADI_ADVERTISING_INTERVAL,
                 primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
             )
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command(
                 0, ADI_PERIODIC_INTERVAL, ADI_PERIODIC_INTERVAL, 0
             )
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
                 0, Operation.COMPLETE_DATA, data
             )
         )
-        await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(3, 0))
-        await tester.command(extended_enable())
+        await tester.ut.command(
+            hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(3, 0)
+        )
+        await tester.ut.command(extended_enable())
         auxiliary, train = await acquire()
         periodic = await observe(train, ADI_REPORTS_PER_PHASE)
         assert periodic >> PDU_ADV_ADI_DID_BITS == auxiliary >> PDU_ADV_ADI_DID_BITS
         collision = did(periodic) == did(auxiliary)
         if not collision:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
                     0, Operation.UNCHANGED_DATA, b''
                 )
@@ -367,9 +381,11 @@ async def periodic_advertising_adi(tester):
             assert updated >> PDU_ADV_ADI_DID_BITS == periodic >> PDU_ADV_ADI_DID_BITS
             assert did(updated) != did(periodic), 'Operation 0x04 kept the DID'
             collision = did(updated) == did(auxiliary)
-        await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
-        await tester.command(extended_enable(0))
-        await tester.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0)
+        )
+        await tester.ut.command(extended_enable(0))
+        await tester.ut.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
         if not collision:
             return
         tester.output.write(f'RERUN attempt={attempt + 1}: equal DIDs\n')
@@ -406,13 +422,14 @@ async def _set_phase(tester, phys, trains, enabled):
     advertisements = dict.fromkeys(enabled, 0)
     periodic = dict.fromkeys(range(len(phys)), 0)
     primaries = [Phy.LE_CODED if phy == Phy.LE_CODED else Phy.LE_1M for phy in phys]
+    missed = False
     for attempt in range(100 * len(phys) * 30):
-        if enabled:
+        if enabled and not missed:
             primary_phy = primaries[attempt % len(primaries)]
             primary = await tester.receive(37, duration_us=100000, phy=primary_phy)
             if primary is None:
                 continue
-            fields = _nonconnectable_extended_packet(primary, primary_phy)
+            fields = nonconnectable_extended_packet(primary, primary_phy)
             assert 'aux' in fields and 'adi' in fields
             sid = int.from_bytes(fields['adi'], 'little') >> PDU_ADV_ADI_DID_BITS
             assert sid in enabled, 'Advertising received from a disabled or unknown set'
@@ -420,7 +437,7 @@ async def _set_phase(tester, phys, trains, enabled):
             adi = fields['adi']
             _, packet, fields = await follow_auxiliary(tester, primary, fields)
             assert fields['adi'] == adi
-            assert _nonconnectable_extended_packet(packet, phys[sid]) == fields
+            assert nonconnectable_extended_packet(packet, phys[sid]) == fields
             assert 'sync' in fields
             assert await chain(tester, packet, fields, expected_phy=phys[sid]) == b''
             train = PeriodicTrain.from_advertisement(packet, fields)
@@ -440,6 +457,11 @@ async def _set_phase(tester, phys, trains, enabled):
                 train.next_event()
         sid = min(trains, key=lambda key: (periodic[key], trains[key].anchor))
         data = await trains[sid].receive(tester, required=False)
+        # Trains with different intervals meet regularly, and the IUT may then
+        # skip a scheduled AUX_SYNC_IND (Core Vol 6, Part B, 4.4.2.2.3). Such a
+        # meeting can recur in step with the advertising events, so after a
+        # miss, try the next periodic event before the next advertisement.
+        missed = data is None
         if data is not None:
             assert data == b''
             periodic[sid] += 1
@@ -453,7 +475,7 @@ async def _set_phase(tester, phys, trains, enabled):
 
 
 async def _require_periodic_capacity(tester, command):
-    result = await tester.command(
+    result = await tester.ut.command(
         command, (ErrorCode.SUCCESS, ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR)
     )
     if result.status == ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR:
@@ -470,7 +492,7 @@ async def multiple_periodic_sets(tester):
     Initial Condition:
         Advertising parameters select supported intervals, event type,
         own-address type and channel map. Supported Simultaneous Advertising
-        Sets is an IXIT declaration. This DUT declares both optional PHYs and
+        Sets is an IXIT declaration. This IUT declares both optional PHYs and
         at least three concurrent sets, verified by Read Number of Supported
         Advertising Sets during preparation. Table 4.2-28 therefore selects
         rows 1, 2, 3, 10, 11 and 12. Use public AdvA, distinct handles/SIDs
@@ -539,7 +561,7 @@ async def multiple_periodic_sets(tester):
         PDF pages 174-178, printed pages 4.2-81 through 4.2-85,
         Table 4.2-28, both optional PHYs and maximum sets >=3 column.
     """
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Read_Number_Of_Supported_Advertising_Sets_Command()
     )
     assert result.num_supported_advertising_sets >= 3
@@ -569,31 +591,31 @@ async def multiple_periodic_sets(tester):
                 ),
             )
         for handle in handles:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, handle)
             )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
                 1, handles, [0] * len(handles), [0] * len(handles)
             )
         )
         trains = {}
         await _set_phase(tester, phys, trains, handles)
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [0], [0], [0])
         )
         await _set_phase(tester, phys, trains, handles[1:])
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
                 0, handles[1:], [0] * (len(handles) - 1), [0] * (len(handles) - 1)
             )
         )
         await _set_phase(tester, phys, trains, [])
         for handle in handles:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, handle)
             )
-        await tester.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
+        await tester.ut.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
 
 
 # Verify simultaneous periodic advertising sets on the same or different supported PHYs,
@@ -650,38 +672,38 @@ async def stable_sync_info(tester):
         LL.TS.p28.pdf, Section 4.2, LL/DDI/ADV/BV-43-C; PDF pages 194-195, printed pages
         4.2-101 through 4.2-102, Figure 4.2-41.
     """
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command(
             0, LL_PERIODIC_INTERVAL_MIN, LL_PERIODIC_INTERVAL_MIN, 0
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
             0, Operation.COMPLETE_DATA, b'\x00'
         )
     )
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-    await tester.command(extended_enable())
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(extended_enable())
     reference = None
     for _ in range(10):
         primary = await tester.expect_pdu(kind=AdvertisingPduType.ADV_EXT_IND)
-        first = _nonconnectable_extended_packet(primary, Phy.LE_1M)
+        first = nonconnectable_extended_packet(primary, Phy.LE_1M)
         assert 'aux' in first
         _, packet, fields = await follow_auxiliary(tester, primary, first)
-        assert _nonconnectable_extended_packet(packet, Phy.LE_1M) == fields
+        assert nonconnectable_extended_packet(packet, Phy.LE_1M) == fields
         assert fields['adi'] == first['adi'] and 'sync' in fields
         train = PeriodicTrain.from_advertisement(packet, fields)
         pair = (train.access_address, train.crc_init)
         if reference is None:
             reference = pair
         assert pair == reference
-    await tester.command(extended_enable(0))
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
+    await tester.ut.command(extended_enable(0))
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
 
 
 # Verify that every SyncInfo describing the same periodic advertising train has
@@ -696,34 +718,6 @@ PROCEDURES |= procedure_cases(
         ),
     },
 )
-
-
-async def _pawr_fill_requests(tester, selected, data, *, slot_start=0, slot_count=10):
-    """Publish requested instances only, with each HCI command within 255 octets."""
-    requests = _pawr_take_all(tester, pawr_peer.REQUEST)
-    published = 0
-    for event in requests[-1:]:
-        subevents = [
-            sub
-            for sub in selected
-            if event.subevent_start
-            <= sub
-            < event.subevent_start + event.subevent_data_count
-        ]
-        capacity = max(1, 253 // (4 + len(data)))
-        for start in range(0, len(subevents), capacity):
-            batch = subevents[start : start + capacity]
-            await tester.command(
-                pawr_peer.SET_DATA(
-                    0,
-                    batch,
-                    [slot_start] * len(batch),
-                    [slot_count] * len(batch),
-                    [data] * len(batch),
-                )
-            )
-            published += len(batch)
-    return published
 
 
 async def _pawr_response_packet(
@@ -800,92 +794,99 @@ async def pawr_advertising_responses(tester, *, wrong_slot=False):
     )
     for spacing, selected, size in rounds:
         timing = (10, 52, 1, spacing) if wrong_slot else (10, 80, 8, spacing)
-        train, _ = await pawr_peer.advertiser(
-            tester, interval=520 if wrong_slot else 800, timing=timing
-        )
         data = bytes(generator.randrange(1, 255) for _ in range(size))
         first_slot = 3 if wrong_slot else generator.randrange(15)
         allowed = {3} if wrong_slot else set(range(first_slot, first_slot + 10))
-        for phase, iterations in enumerate((5,) if wrong_slot else (10, 10)):
-            if phase:
-                await tester.command(
-                    hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [], [], [])
-                )
-            observed = dict.fromkeys(selected, 0)
-            sent_total = received_total = 0
-            for _ in range(iterations + 2):
-                if min(observed.values()) >= iterations:
-                    break
-                for sub in range(train.pawr[0]):
-                    await _pawr_fill_requests(
-                        tester,
-                        selected,
-                        data,
-                        slot_start=first_slot,
-                        slot_count=1 if wrong_slot else 10,
-                    )
-                    packet = await pawr_peer.receive_indication(tester, train, sub)
-                    fields = decode_extended(packet.pdu)
-                    assert not any(
-                        name in fields for name in ('address', 'target', 'aux', 'sync')
-                    )
-                    if not fields['data']:
-                        continue
-                    assert sub in selected and fields['data'] == data
-                    observed[sub] += 1
-                    if wrong_slot:
-                        slots = (
-                            [2]
-                            if observed[sub] == 1
-                            else [
-                                generator.choice(
-                                    [slot for slot in range(20) if slot != 3]
-                                )
-                            ]
-                        )
-                    else:
-                        slots = generator.sample(range(25), generator.randint(3, 25))
-                        if not allowed.intersection(slots):
-                            slots[0] = generator.choice(sorted(allowed))
-                    sent = {}
-                    # Leave T_IFS before the following slot; ext_pdu has 88 us
-                    # of overhead on LE 1M when no optional fields are included.
-                    capacity = (spacing * 125 - 150 - 88) // 8
-                    for slot in sorted(slots):
-                        payload = bytes(
-                            generator.randrange(1, 255)
-                            for _ in range(generator.randint(1, min(249, capacity)))
-                        )
-                        await _pawr_response_packet(
-                            tester, train, packet, sub, slot, payload
-                        )
-                        if slot in allowed:
-                            sent[slot] = payload
-                    end = (
-                        packet.start_us
-                        + timing[2] * 1250
-                        + (max(max(slots), max(allowed)) + 1) * spacing * 125
-                    )
-                    await tester.wait(max(0, end - tester.radio.now_us))
-                    received = pawr_peer.response_data(
-                        _pawr_take_all(tester, pawr_peer.RESPONSES), sub, allowed
-                    )
-                    assert all(
-                        slot in sent and payload == sent[slot]
-                        for slot, payload in received.items()
-                    )
-                    if wrong_slot:
-                        assert not received
-                    else:
-                        sent_total += len(sent)
-                        received_total += len(received)
-                train.next_event()
-            assert min(observed.values()) >= iterations, (
-                'requested data was never exercised'
+        # Step 3: the Upper Tester answers data requests for the selected
+        # subevents only, before those subevents.
+        async with pawr_peer.publishing(
+            tester,
+            dict.fromkeys(selected, data),
+            slot_start=first_slot,
+            slot_count=1 if wrong_slot else 10,
+        ):
+            train, _ = await pawr_peer.advertiser(
+                tester, interval=520 if wrong_slot else 800, timing=timing
             )
-            if not wrong_slot:
-                assert sent_total and received_total * 100 >= sent_total * 95
-        await pawr_peer.stop_advertising(tester)
+            for phase, iterations in enumerate((5,) if wrong_slot else (10, 10)):
+                if phase:
+                    await tester.ut.command(
+                        hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
+                            0, [], [], []
+                        )
+                    )
+                    # Only continuity matters here: the Lower Tester resumes the
+                    # train after the reply.
+                    train.next_free_event(tester)
+                observed = dict.fromkeys(selected, 0)
+                sent_total = received_total = 0
+                for _ in range(iterations + 2):
+                    if min(observed.values()) >= iterations:
+                        break
+                    for sub in range(train.pawr[0]):
+                        packet = await pawr_peer.receive_indication(tester, train, sub)
+                        fields = decode_extended(packet.pdu)
+                        assert not any(
+                            name in fields
+                            for name in ('address', 'target', 'aux', 'sync')
+                        )
+                        if not fields['data']:
+                            continue
+                        assert sub in selected and fields['data'] == data
+                        observed[sub] += 1
+                        if wrong_slot:
+                            slots = (
+                                [2]
+                                if observed[sub] == 1
+                                else [
+                                    generator.choice(
+                                        [slot for slot in range(20) if slot != 3]
+                                    )
+                                ]
+                            )
+                        else:
+                            slots = generator.sample(
+                                range(25), generator.randint(3, 25)
+                            )
+                            if not allowed.intersection(slots):
+                                slots[0] = generator.choice(sorted(allowed))
+                        sent = {}
+                        # Leave T_IFS before the following slot; ext_pdu has 88 us
+                        # of overhead on LE 1M when no optional fields are included.
+                        capacity = (spacing * 125 - 150 - 88) // 8
+                        for slot in sorted(slots):
+                            payload = bytes(
+                                generator.randrange(1, 255)
+                                for _ in range(generator.randint(1, min(249, capacity)))
+                            )
+                            await _pawr_response_packet(
+                                tester, train, packet, sub, slot, payload
+                            )
+                            if slot in allowed:
+                                sent[slot] = payload
+                        end = (
+                            packet.start_us
+                            + timing[2] * 1250
+                            + (max(max(slots), max(allowed)) + 1) * spacing * 125
+                        )
+                        await tester.wait(max(0, end - tester.radio.now_us))
+                        received = pawr_peer.take_response_data(tester, sub, allowed)
+                        assert all(
+                            slot in sent and payload == sent[slot]
+                            for slot, payload in received.items()
+                        )
+                        if wrong_slot:
+                            assert not received
+                        else:
+                            sent_total += len(sent)
+                            received_total += len(received)
+                    train.next_event()
+                assert min(observed.values()) >= iterations, (
+                    'requested data was never exercised'
+                )
+                if not wrong_slot:
+                    assert sent_total and received_total * 100 >= sent_total * 95
+            await pawr_peer.stop_advertising(tester)
 
 
 # Verify requested PAwR subevent data and response reports in assigned slots, rejecting
@@ -935,35 +936,37 @@ async def pawr_advertising_adi(tester):
     """
     data = bytes(random.Random(0).sample(range(1, 255), 100))
     for retry in range(2):
-        train, announcement = await pawr_peer.advertiser(
-            tester, timing=(10, 80, 1, 10), slots=5, adi=True
-        )
-        superior = int.from_bytes(announcement['adi'], 'little')
-        previous = None
-        data_indications = 0
-        collision = False
-        for _ in range(10):
-            for sub in range(10):
-                await _pawr_fill_requests(tester, range(10), data, slot_count=0)
-                fields = decode_extended(
-                    (await pawr_peer.receive_indication(tester, train, sub)).pdu
-                )
-                assert not any(
-                    name in fields for name in ('address', 'target', 'aux', 'sync')
-                )
-                adi = int.from_bytes(fields['adi'], 'little')
-                assert adi >> 12 == superior >> 12
-                if adi == superior:
-                    collision = True
+        async with pawr_peer.publishing(
+            tester, dict.fromkeys(range(10), data), slot_count=0
+        ):
+            train, announcement = await pawr_peer.advertiser(
+                tester, timing=(10, 80, 1, 10), slots=5, adi=True
+            )
+            superior = int.from_bytes(announcement['adi'], 'little')
+            previous = None
+            data_indications = 0
+            collision = False
+            for _ in range(10):
+                for sub in range(10):
+                    fields = decode_extended(
+                        (await pawr_peer.receive_indication(tester, train, sub)).pdu
+                    )
+                    assert not any(
+                        name in fields for name in ('address', 'target', 'aux', 'sync')
+                    )
+                    adi = int.from_bytes(fields['adi'], 'little')
+                    assert adi >> 12 == superior >> 12
+                    if adi == superior:
+                        collision = True
+                        break
+                    if fields['data']:
+                        assert adi != previous and fields['data'] == data
+                        data_indications += 1
+                    previous = adi
+                if collision:
                     break
-                if fields['data']:
-                    assert adi != previous and fields['data'] == data
-                    data_indications += 1
-                previous = adi
-            if collision:
-                break
-            train.next_event()
-        await pawr_peer.stop_advertising(tester)
+                train.next_event()
+            await pawr_peer.stop_advertising(tester)
         if not collision:
             assert data_indications, 'no Host data was verified'
             return
@@ -1008,72 +1011,93 @@ async def pawr_advertising_channel_map(tester):
     Reference:
         LL.TS.p28, LL/DDI/ADV/BV-90-C, Table 4.2-44; Core 4.4.2.12.1.
     """
-    train, _ = await pawr_peer.advertiser(tester, timing=(10, 80, 8, 10))
-    await _pawr_fill_requests(tester, [0], b'\x5a', slot_count=0)
     odd = sum(1 << channel for channel in range(1, 37, 2))
     even = sum(1 << channel for channel in range(0, 37, 2))
     generator = random.Random(0)
-    for requested in (odd, even, odd, even):
-        channels = requested
-        for attempt in range(20):
-            result = await tester.command(
-                hci.HCI_LE_Set_Host_Channel_Classification_Command(
+    async with pawr_peer.publishing(tester, {0: b"\x5a"}, slot_count=0):
+        train, _ = await pawr_peer.advertiser(tester, timing=(10, 80, 8, 10))
+        for requested in (odd, even, odd, even):
+            channels = requested
+            for attempt in range(20):
+                classify = hci.HCI_LE_Set_Host_Channel_Classification_Command(
                     channels.to_bytes(5, 'little')
-                ),
-                tuple(range(256)),
-            )
-            if result.status == 0:
-                break
-            await tester.wait(5_000_000)
-            while train.anchor <= tester.radio.now_us + 1000:
-                train.next_event()
-            enabled = [channel for channel in range(37) if requested >> channel & 1]
-            channels = sum(
-                1 << channel
-                for channel in generator.sample(
-                    enabled, generator.randint(2, len(enabled))
                 )
-            )
-        else:
-            pytest.skip('Inconclusive: twenty channel classifications rejected')
-        instant = None
-        after = 0
-        for _ in range(12):
-            if instant is not None and train.counter == instant:
-                train.channel_map = channels
-            for sub in range(10):
-                fields = decode_extended(
-                    (await pawr_peer.receive_indication(tester, train, sub)).pdu
-                )
-                acad = fields.get('acad', b'')
-                offset = 0
-                while offset < len(acad):
-                    size = acad[offset]
-                    assert size and offset + size < len(acad)
-                    if acad[offset + 1] == 0x28:
-                        value = acad[offset + 2 : offset + size + 1]
-                        assert len(value) == 7
-                        assert int.from_bytes(value[:5], 'little') == channels
-                        update = int.from_bytes(value[5:7], 'little')
-                        if instant is None:
-                            assert 6 <= (update - train.counter) & 0xFFFF < 0x8000
-                        else:
-                            assert update == instant
-                        instant = update
-                    offset += size + 1
-            if train.channel_map == channels:
-                after += 1
-                if after >= 2:
-                    train.next_event()
+                # The IUT may send its first indication before its reply
+                # reaches the Upper Tester: observe from the command on.
+                run = tester.ut.issue(classify, tuple(range(256)))
+                train.next_free_event(tester)
+                update = _PawrMapUpdate(train, channels)
+                await update.observe(tester)
+                result = await tester.ut.finish(run)
+                if result.status == 0:
                     break
-            train.next_event()
-        if instant is None:
-            pytest.skip('Inconclusive: no Channel Map Update Indication')
-        assert train.channel_map == channels and after >= 2
-    await tester.command(
-        hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [], [], [])
-    )
-    await pawr_peer.stop_advertising(tester)
+                assert update.instant is None, 'rejected classification was applied'
+                await tester.wait(5_000_000)
+                train.next_free_event(tester)
+                enabled = [channel for channel in range(37) if requested >> channel & 1]
+                channels = sum(
+                    1 << channel
+                    for channel in generator.sample(
+                        enabled, generator.randint(2, len(enabled))
+                    )
+                )
+            else:
+                pytest.skip('Inconclusive: twenty channel classifications rejected')
+            for _ in range(11):
+                if update.after >= 2:
+                    break
+                await update.observe(tester)
+            if update.instant is None:
+                pytest.skip('Inconclusive: no Channel Map Update Indication')
+            assert train.channel_map == channels and update.after >= 2
+        await tester.ut.command(
+            hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [], [], [])
+        )
+        await pawr_peer.stop_advertising(tester)
+
+
+class _PawrMapUpdate:
+    """The Lower Tester's view of one channel map update of the IUT's train."""
+
+    def __init__(self, train, channels):
+        self.train = train
+        self.channels = channels
+        # The update's Instant, once indicated; events served on the new map.
+        self.instant = None
+        self.after = 0
+
+    async def observe(self, tester):
+        """Receive the train's next event; check each indication's ACAD.
+
+        The first indication must name an Instant at least six events ahead.
+        From the Instant on, the Lower Tester follows the new map.
+        """
+        train = self.train
+        if self.instant is not None and train.counter == self.instant:
+            train.channel_map = self.channels
+        for sub in range(10):
+            fields = decode_extended(
+                (await pawr_peer.receive_indication(tester, train, sub)).pdu
+            )
+            acad = fields.get('acad', b'')
+            offset = 0
+            while offset < len(acad):
+                size = acad[offset]
+                assert size and offset + size < len(acad)
+                if acad[offset + 1] == 0x28:
+                    value = acad[offset + 2 : offset + size + 1]
+                    assert len(value) == 7
+                    assert int.from_bytes(value[:5], 'little') == self.channels
+                    update = int.from_bytes(value[5:7], 'little')
+                    if self.instant is None:
+                        assert 6 <= (update - train.counter) & 0xFFFF < 0x8000
+                    else:
+                        assert update == self.instant
+                    self.instant = update
+                offset += size + 1
+        if train.channel_map == self.channels:
+            self.after += 1
+        train.next_event()
 
 
 # Verify the PAwR channel map update indication, its future Instant, and use of the
@@ -1112,7 +1136,7 @@ async def pawr_advertising_request_window(tester):
     train, _ = await pawr_peer.advertiser(
         tester, interval=0x5000, timing=(128, 160, 8, 10), slots=1
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [], [], [])
     )
     first = await pawr_peer.next_request(tester, limit_us=120_000_000)
@@ -1122,8 +1146,8 @@ async def pawr_advertising_request_window(tester):
         first.subevent_start,
         first.subevent_start + first.subevent_data_count - 1,
     ):
-        await tester.command(pawr_peer.SET_DATA(0, [sub], [0], [0], [b'old']), 0x0C)
-    await tester.command(
+        await tester.ut.command(pawr_peer.SET_DATA(0, [sub], [0], [0], [b'old']), 0x0C)
+    await tester.ut.command(
         pawr_peer.SET_DATA(0, [second.subevent_start], [0], [0], [b'current'])
     )
     # The replacement window may span into the next periodic event.
@@ -1170,68 +1194,48 @@ async def pawr_advertising_future_response(tester):
         LL.TS.p28, LL/DDI/ADV/BV-91-C, Table 4.2-45; Core 4.4.2.12.2.
     """
     generator = random.Random(0)
+    disable = hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [], [], [])
     for target in (4, 1):
         data = bytes(generator.randint(1, 254) for _ in range(3))
         data_seen = 0
-        train, _ = await pawr_peer.advertiser(
-            tester, interval=1275, timing=(5, 255, 254, 2), slots=4
-        )
-        for event in range(3):
-            if event == 1:
-                await tester.command(
-                    hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [], [], [])
-                )
-            for sub in range(5):
-                for req in _pawr_take_all(tester, pawr_peer.REQUEST)[-1:]:
-                    for selected in (2, target):
-                        if (
-                            req.subevent_start
-                            <= selected
-                            < req.subevent_start + req.subevent_data_count
-                        ):
-                            await tester.command(
-                                pawr_peer.SET_DATA(
-                                    0,
-                                    [selected],
-                                    [0],
-                                    [4],
-                                    [data if selected == 2 else b''],
-                                )
-                            )
-                packet = await pawr_peer.receive_indication(tester, train, sub)
-                fields = decode_extended(packet.pdu)
-                if fields['data']:
-                    assert sub == 2 and fields['data'] == data
-                    data_seen += 1
-                if sub == target and event:
-                    slots = generator.sample(range(4), generator.randint(1, 4))
-                    sent = {}
-                    for slot in sorted(slots):
-                        sent[slot] = bytes([generator.randint(1, 254)])
-                        await _pawr_response_packet(
-                            tester, train, packet, sub, slot, sent[slot]
+        # Step 2: the Upper Tester supplies the data before each subevent.
+        async with pawr_peer.publishing(tester, {2: data, target: b''}, slot_count=4):
+            train, _ = await pawr_peer.advertiser(
+                tester, interval=1275, timing=(5, 255, 254, 2), slots=4
+            )
+            for event in range(3):
+                if event == 1:
+                    # Step 4: whenever extended advertising stops, the train
+                    # goes on; the Lower Tester observes it meanwhile.
+                    disabling = tester.ut.issue(disable)
+                for sub in range(5):
+                    packet = await pawr_peer.receive_indication(tester, train, sub)
+                    fields = decode_extended(packet.pdu)
+                    if fields['data']:
+                        assert sub == 2 and fields['data'] == data
+                        data_seen += 1
+                    if sub == target and event:
+                        await _pawr_future_responses(
+                            tester, train, packet, sub, generator
                         )
-                    # Wait for all four configured response windows to close.
-                    end = packet.start_us + 317_500 + 4 * 250
-                    await tester.wait(max(0, end - tester.radio.now_us))
-                    reports = _pawr_take_all(tester, pawr_peer.RESPONSES)
-                    for report in reports:
-                        assert report.advertising_handle == 0
-                        assert report.subevent in (2, target)
-                        if report.subevent != target:
-                            assert all(
-                                entry.data_status == 0xFF and not entry.data
-                                for entry in report.responses
-                            )
-                    received = pawr_peer.response_data(
-                        [report for report in reports if report.subevent == sub],
-                        sub,
-                        set(range(4)),
-                    )
-                    assert received == sent
-            train.next_event()
-        assert data_seen, 'subevent-2 Host data was never verified'
-        await pawr_peer.stop_advertising(tester)
+                if event == 1:
+                    await tester.ut.finish(disabling)
+                train.next_event()
+            assert data_seen, 'subevent-2 Host data was never verified'
+            await pawr_peer.stop_advertising(tester)
+
+
+async def _pawr_future_responses(tester, train, packet, sub, generator):
+    """Send responses in random slots of ``sub``; check the IUT's reports."""
+    slots = generator.sample(range(4), generator.randint(1, 4))
+    sent = {}
+    for slot in sorted(slots):
+        sent[slot] = bytes([generator.randint(1, 254)])
+        await _pawr_response_packet(tester, train, packet, sub, slot, sent[slot])
+    # Wait for all four configured response windows to close.
+    end = packet.start_us + 317_500 + 4 * 250
+    await tester.wait(max(0, end - tester.radio.now_us))
+    assert pawr_peer.take_response_data(tester, sub, set(range(4))) == sent
 
 
 # Verify reception of a response in a future PAwR subevent, including the reported
@@ -1267,7 +1271,7 @@ def _pawr_initiate_command(*, peer=PEER_ADDRESS, own_type=0, subevent=5, phys=1)
     )
 
 
-async def _pawr_accept_request(tester, train, packet, *, own_address=DUT_ADDRESS):
+async def _pawr_accept_request(tester, train, packet):
     """Answer a PAwR AUX_CONNECT_REQ and serve the first ACL event."""
     pdu = packet.pdu
     assert pdu[0] & 15 == 5 and pdu[8:14] == bytes(PEER_ADDRESS)
@@ -1284,7 +1288,7 @@ async def _pawr_accept_request(tester, train, packet, *, own_address=DUT_ADDRESS
     parameters = LinkParameters.decode(pdu[14:])
     link = PeerLink(tester, parameters, packet.end_us + 1250, central=True, csa2=True)
     await link.exchange()
-    event = await tester.event(PAWR_CONNECTION_COMPLETE)
+    event = await tester.ut.event(PAWR_CONNECTION_COMPLETE, serving=(link,))
     assert (
         event.status == 0
         and event.advertising_handle == 0
@@ -1292,6 +1296,48 @@ async def _pawr_accept_request(tester, train, packet, *, own_address=DUT_ADDRESS
     )
     link.handle = event.connection_handle
     return link
+
+
+async def _pawr_connect_request(tester, train, subevent=5):
+    """Observe ``subevent`` of each train event until AUX_CONNECT_REQ.
+
+    HCI defines no latency: the IUT initiates in some event after the
+    command, which reaches it within HCI_REPLY_TIMEOUT_US. Until then the
+    subevent carries no Host data.
+    """
+    deadline = (
+        tester.radio.now_us
+        + HCI_REPLY_TIMEOUT_US
+        + train.interval * LL_PERIODIC_INTERVAL_UNIT_US
+    )
+    while True:
+        while train.anchor + subevent * train.pawr[1] * 1250 <= tester.radio.now_us:
+            train.next_event()
+        packet = await pawr_peer.receive_indication(
+            tester, train, subevent, required=False
+        )
+        if packet is not None and packet.pdu[0] & 15 == 5:
+            return packet
+        if packet is not None:
+            assert packet.pdu[0] & 15 == 7
+            assert not decode_extended(packet.pdu)['data'], 'data replaced no request'
+        assert tester.radio.now_us < deadline, 'no AUX_CONNECT_REQ within 1 s'
+        train.next_event()
+
+
+async def _queue_then_initiate(ut, initiate):
+    """Upper Tester steps: on a request covering subevent 5, queue data for it, then
+    request a connection there, which takes precedence (Steps 27-28)."""
+    await ut.event(
+        lambda event: isinstance(event, pawr_peer.REQUEST)
+        and event.subevent_start
+        <= 5
+        < event.subevent_start + event.subevent_data_count,
+        timeout_us=5_000_000,
+        claim=False,
+    )
+    await ut.command(pawr_peer.SET_DATA(0, [5], [0], [0], [b'\x5a']))
+    await ut.command(initiate)
 
 
 async def pawr_advertiser_connection(tester, *, random_address=False):
@@ -1329,7 +1375,7 @@ async def pawr_advertiser_connection(tester, *, random_address=False):
     addr1 = hci.Address('C0:11:22:33:44:01', hci.AddressType.RANDOM_DEVICE)
     addr2 = hci.Address('C0:11:22:33:44:02', hci.AddressType.RANDOM_DEVICE)
     if random_address:
-        await tester.command(hci.HCI_LE_Set_Random_Address_Command(addr1))
+        await tester.ut.command(hci.HCI_LE_Set_Random_Address_Command(addr1))
     train, fields = await pawr_peer.advertiser(
         tester,
         interval=520,
@@ -1341,34 +1387,22 @@ async def pawr_advertiser_connection(tester, *, random_address=False):
         assert fields['address'] == bytes(addr2)
     await tester.wait(10_000_000)
     for attempt, success in enumerate((False, True, True)):
-        while train.anchor + 5 * 65_000 <= tester.radio.now_us + 5000:
-            train.next_event()
-        if attempt == 2:
-            # Source Steps 27-28 require a request covering subevent 5 and an
-            # accepted data command before asking to replace it by CONNECT_REQ.
-            _pawr_take_all(tester, pawr_peer.REQUEST)
-            for _ in range(20):
-                request = await pawr_peer.next_request(tester)
-                if (
-                    request.subevent_start
-                    <= 5
-                    < (request.subevent_start + request.subevent_data_count)
-                ):
-                    await tester.command(
-                        pawr_peer.SET_DATA(0, [5], [0], [0], [b'\x5a'])
-                    )
-                    break
-            else:
-                raise AssertionError('no request covered the queued-data subevent')
-            while train.anchor + 5 * 65_000 <= tester.radio.now_us + 5000:
-                train.next_event()
-        await tester.command(_pawr_initiate_command(own_type=int(random_address)))
-        packet = await pawr_peer.receive_indication(tester, train, 5)
-        assert packet.pdu[0] & 15 == 5
-        assert packet.pdu[2:8] == bytes(addr1 if random_address else DUT_ADDRESS)
+        initiate = _pawr_initiate_command(own_type=int(random_address))
+        if attempt < 2:
+            initiation = tester.ut.issue(initiate)
+        else:
+            # Steps 27-28: the connect request replaces data queued for its
+            # subevent. Both are due before that subevent, so the IUT-side
+            # Host sends both on a request that covers subevent 5.
+            initiation = await tester.ut.running(
+                tester.ut.perform(_queue_then_initiate, initiate)
+            )
+        packet = await _pawr_connect_request(tester, train)
+        await tester.ut.finish(initiation)
+        assert packet.pdu[2:8] == bytes(addr1 if random_address else IUT_ADDRESS)
         if not success:
             await tester.wait(10 * 24 * 1250)
-            event = await tester.event(PAWR_CONNECTION_COMPLETE)
+            event = await tester.ut.event(PAWR_CONNECTION_COMPLETE)
             assert event.status == 0x3E
         else:
             link = await _pawr_accept_request(tester, train, packet)
@@ -1378,10 +1412,12 @@ async def pawr_advertiser_connection(tester, *, random_address=False):
                 session = TransferSession(tester, link, train, mode='receive')
                 _, fields = await pawr_peer.connected_advertiser(session)
                 assert fields['address'] == bytes(
-                    addr2 if random_address else DUT_ADDRESS
+                    addr2 if random_address else IUT_ADDRESS
                 )
                 await session.run_for(2 * train.interval * 1250)
                 assert session.received, 'periodic advertising stopped while connected'
+                # The Lower Tester has seen the train go on; it stops observing.
+                session.mode = 'off'
                 await _iut_features(tester, link)
             await link.disconnect(local=True)
         train.next_event()
@@ -1430,13 +1466,15 @@ async def pawr_advertiser_existing_connection(tester):
         LL.TS.p28, LL/DDI/ADV/BI-09-C, Steps 1-11; Core 7.8.66.
     """
     link = await establish(tester, central=True, extended=True)
-    await pawr_peer.configure(tester, timing=(10, 52, 1, 10), interval=520)
+    await pawr_peer.configure(
+        tester, timing=(10, 52, 1, 10), interval=520, serving=(link,)
+    )
     session = TransferSession(tester, link, mode='off')
     await session.run_for(10_000_000)
     await session.command(_pawr_initiate_command(phys=2), status=(0x0B, 0x12))
     for _ in range(5):
         await session.step()
-    await pawr_peer.stop_advertising(tester)
+    await pawr_peer.stop_advertising(tester, serving=(link,))
     await link.disconnect(local=True)
 
 
@@ -1453,12 +1491,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_periodic_advertising(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

@@ -11,12 +11,9 @@ from bscontroller.linklayer import (
     LL_SCA_50_PPM,
     PDU_ADV_ADDRESS_SIZE,
     PDU_ADV_CHSEL_MASK,
-    PDU_ADV_EXT_FLAGS_RESERVED_MASK,
     PDU_ADV_EXT_HEADER_OFFSET,
     PDU_ADV_OFFSET_UNIT_300_US,
-    PDU_ADV_RESERVED_MASK,
     PDU_ADV_SYNC_INFO_SIZE,
-    PDU_ADV_SYNC_OFFSET_RESERVED_MASK,
     AdvertisingPduType,
 )
 from bscontroller.linklayer.advertising_pdu import (
@@ -28,6 +25,9 @@ from bscontroller.linklayer.advertising_pdu import (
 from bscontroller.radio.base import Phy
 from tests.support import (
     AD_CHANNEL_MAP_UPDATE_INDICATION,
+    PDU_ADV_EXT_FLAGS_RESERVED_MASK,
+    PDU_ADV_RESERVED_MASK,
+    PDU_ADV_SYNC_OFFSET_RESERVED_MASK,
     advertising_data,
 )
 from tests.unit.helpers import PARAMETERS

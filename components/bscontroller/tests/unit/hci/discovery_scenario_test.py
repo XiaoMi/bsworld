@@ -288,41 +288,15 @@ def test_extended_advertising_uses_public_address_at_start(host, own):
             bytes(address)
         ]
 
-    host.controller.public_address = first
+    host.ll.set_public_address(first)
     host.cmd(enable)
     check_address(first)
-    host.controller.public_address = second
+    host.ll.set_public_address(second)
     host.cmd(enable)
     check_address(first)
     host.cmd(disable)
     host.cmd(enable)
     check_address(second)
-
-
-def test_is_advertising_tracks_both_families(host):
-    """is_advertising reflects both legacy and extended advertising state.
-
-    Purpose: Verify the Controller's ``is_advertising`` flag tracks enabling via
-    both the legacy and extended advertising-enable commands (Vol 4, Part E,
-    7.8.9, 7.8.56).
-
-    Steps:
-        1. Enable then disable legacy advertising, observing the flag.
-        2. Reset, configure an extended set and enable it.
-
-    Expected:
-        - ``is_advertising`` is true while the legacy advertiser is enabled and
-          again once the extended set is enabled.
-    """
-    controller = host.controller
-    assert not controller.is_advertising
-    host.cmd(hci.HCI_LE_Set_Advertising_Enable_Command(1))
-    assert controller.is_advertising and controller.le_legacy_advertiser.enabled
-    host.cmd(hci.HCI_LE_Set_Advertising_Enable_Command(0))
-    host.cmd(hci.HCI_Reset_Command())
-    host.cmd(extended_parameters(advertising_event_properties=0))
-    host.cmd(hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0], [0], [0]))
-    assert controller.is_advertising and controller.advertising_sets[0].enabled
 
 
 def test_legacy_record_address_selection(host):
@@ -1245,7 +1219,7 @@ def test_pawr_coding_change_keeps_data_before_the_reserved_response_slots(host):
         )
     )
     host.cmd(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-    host.in_loop(host.link.roles.advertising.prepare)
+    host.in_loop(host.link.roles.advertising.update)
     item = host.link.advertisers[0]
     assert item.pawr_state is not None
     payload = bytes(90)
@@ -1374,7 +1348,7 @@ def test_set_capacity_and_atomic_enable(host):
         hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0, 254], [0, 0], [0, 0]),
         ErrorCode.UNKNOWN_ADVERTISING_IDENTIFIER_ERROR,
     )
-    assert not host.controller.is_advertising
+    assert not any(s.enabled for s in host.controller.advertising_sets.values())
     host.cmd(
         hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0, 1], [0, 0], [0, 0])
     )
@@ -2035,13 +2009,10 @@ def test_masked_advertising_completion_still_updates_records(host):
     host.cmd(hci.HCI_Set_Event_Mask_Command(bytes(8)))
     host.cmd(extended_parameters(advertising_event_properties=16))
     host.cmd(hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0], [0], [1]))
-    assert host.controller.is_advertising
+    assert host.controller.advertising_sets[0].enabled
     host.loop.run_until_complete(host.link.advance_to_us(2000))
     host._drain()
-    assert (
-        not host.controller.is_advertising
-        and not host.controller.advertising_sets[0].enabled
-    )
+    assert not host.controller.advertising_sets[0].enabled
     assert host.radio.sent and not host.events
 
 
@@ -2062,13 +2033,13 @@ def test_scan_configuration_is_detached(host):
         - The mutation raises ``FrozenInstanceError`` and the live backoff count
           stays 1.
     """
-    host.ll.enable_scanning(True)
-    view = host.ll.scan_parameters
+    host.ll.discovery.enable_scanning(True)
+    view = host.ll.discovery.scan_parameters
     from dataclasses import FrozenInstanceError
 
     with pytest.raises(FrozenInstanceError):
         view.start_us = 1
-    assert host.ll.scan_parameters.backoff.count == 1
+    assert host.ll.discovery.scan_parameters.backoff.count == 1
 
 
 def test_filter_list_locked_while_any_role_uses_it(host):
@@ -2134,7 +2105,7 @@ def test_filter_list_copies_address_keys(host):
     """
     supplied = hci.Address('C0:12:34:56:78:9A')
     expected = hci.Address(bytes(supplied), supplied.address_type)
-    host.ll.edit_filter(supplied, True, 8)
+    host.ll.discovery.edit_filter(supplied, True, 8)
     supplied.address_bytes = bytes(6)
     assert expected in host.link.accept_list
 

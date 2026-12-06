@@ -24,20 +24,20 @@ from bscontroller.linklayer import (
     ControlOpcode,
     LlId,
 )
+from tests.qualification.air_tester import check_advertising_stopped
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
     procedure_cases,
     verify_case,
 )
-from tests.qualification.link import check_advertising_stopped
-from tests.qualification.peer import establish, exchange_features
-from tests.qualification.tester import (
+from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_DATA_ACCESS_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     LinkParameters,
 )
+from tests.qualification.peer import establish, exchange_features
 
 Opcode = ControlOpcode
 # Section 4.6 stops channel coverage after fifteen unsuccessful channel uses.
@@ -66,7 +66,7 @@ async def _empty_event(link):
     return packet
 
 
-async def _observe_channels(link, *, count_all_uses=False):
+async def _observe_channels(link, *, count_all_uses=False, require_first=False):
     """Exercise the source's per-channel limit, not an arbitrary event-count loop."""
     remaining = {
         channel
@@ -77,7 +77,11 @@ async def _observe_channels(link, *, count_all_uses=False):
     while remaining:
         channel = link.channel
         uses[channel] += 1
-        if await _empty_event(link) is not None:
+        packet = await _empty_event(link)
+        if require_first:
+            assert packet is not None, 'no response on the new channel at Instant'
+            require_first = False
+        if packet is not None:
             remaining.discard(channel)
         if not remaining:
             return
@@ -91,23 +95,43 @@ async def _observe_channels(link, *, count_all_uses=False):
 
 
 async def _read_map(link, expected):
-    result = await link.tester.command(hci.HCI_LE_Read_Channel_Map_Command(link.handle))
+    result = await link.tester.ut.command(
+        hci.HCI_LE_Read_Channel_Map_Command(link.handle), serving=(link,)
+    )
     assert result.connection_handle == link.handle
     assert int.from_bytes(result.channel_map, 'little') == expected
 
 
 async def _switch_map(link, value, instant):
-    """Keep old-map events strictly before Instant; observe Instant with the new map."""
+    """Keep old-map events strictly before Instant; observe Instant with the new map.
+
+    When the Upper Tester can read before Instant, it reports the map already
+    announced on air. The radio keeps using the old map until Instant.
+    """
+    tester = link.tester
     responses = events = 0
     distance = (instant - link.counter) & LL_EVENT_COUNTER_MASK
     assert distance <= LL_EVENT_COUNTER_MASK // 2, 'update instant is already past'
-    for _ in range(distance):
-        responses += await _empty_event(link) is not None
+    read = None
+    interval_us = link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
+    if tester.ut.handoff_us < link.anchor + (distance - 1) * interval_us:
+        read = tester.ut.issue(hci.HCI_LE_Read_Channel_Map_Command(link.handle))
+    for remaining in range(distance, 0, -1):
+        packet = await _empty_event(link)
+        if remaining <= 2:
+            assert packet is not None, (
+                f'no old-map response {remaining} events before Instant'
+            )
+        responses += packet is not None
         events += 1
-    await _read_map(link, link.parameters.channel_map)
+    if read is not None:
+        assert read.done(), 'no Read Channel Map reply before Instant'
+        result = await tester.ut.finish(read, serving=(link,))
+        assert result.connection_handle == link.handle
+        assert int.from_bytes(result.channel_map, 'little') == value
     link.parameters = replace(link.parameters, channel_map=value)
     # Coverage includes Instant; no new-map event is consumed in advance.
-    await _observe_channels(link, count_all_uses=not link.central)
+    await _observe_channels(link, count_all_uses=not link.central, require_first=True)
     await _read_map(link, value)
     return events, responses
 
@@ -154,7 +178,7 @@ async def accepting_connections_with_hop_lengths(tester):
         4.6-2..4; Figure 4.6-1. Core reference [3], Vol 6 Part B Section 4.5.8.
     """
     for hop in (LL_HOP_INCREMENT_MAX, LL_HOP_INCREMENT_MIN):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Advertising_Data_Command(advertising_data=b'\x04\x09IUT')
         )
         link = await establish(
@@ -347,10 +371,11 @@ async def requesting_channel_map_update(tester, *, csa2):
         await exchange_features(link, hci.LeFeatureMask.CHANNEL_SELECTION_ALGORITHM_2)
     changed = 0
     for classification in (EVEN_CHANNELS, LL_DATA_CHANNEL_MAP_ALL):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Host_Channel_Classification_Command(
                 classification.to_bytes(LL_CHANNEL_MAP_SIZE, 'little')
-            )
+            ),
+            serving=(link,),
         )
         update = None
         for _ in range(CONTROL_OBSERVATION_EVENTS):
@@ -405,7 +430,7 @@ async def accepting_minimum_number_of_used_channels(tester):
 
     Additional Checks and Postamble:
         Read the feature mask through HCI and require procedure support. Derive
-        the PHYS bits from the advertised PHY features, not DUT internals.
+        the PHYS bits from the advertised PHY features, not IUT internals.
         The initial map already contains all 37 channels, so this source case
         does not require a new channel-map indication. Map selection, PHY
         applicability and deferred-update behavior have separate unit coverage.
@@ -416,7 +441,9 @@ async def accepting_minimum_number_of_used_channels(tester):
         printed 4.6-12..13, Figure 4.6-7, Steps 1-2 and pass verdict.
         Source reference [10] 5.1.11; Core Vol 6 Part B 2.4.2.24 and 4.6.15.
     """
-    features = await tester.command(hci.HCI_LE_Read_Local_Supported_Features_Command())
+    features = await tester.ut.command(
+        hci.HCI_LE_Read_Local_Supported_Features_Command()
+    )
     mask = int.from_bytes(features.le_features, 'little')
     feature = hci.LeFeatureMask.MINIMUM_NUMBER_OF_USED_CHANNELS_PROCEDURE
     assert mask & feature
@@ -507,12 +534,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_frequency_hopping(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bsclock"
-version = "0.1.1"
-description = "Asyncio event loop driven by an application-supplied simulation clock"
+version = "0.2.0"
+description = "Asyncio on simulation time from a BabbleSim PHY or your own scheduler"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 classifiers = ["Operating System :: POSIX :: Linux"]
+dependencies = ["bs2g4phy>=0.1.2,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/XiaoMi/bsworld/tree/main/components/bsclock"

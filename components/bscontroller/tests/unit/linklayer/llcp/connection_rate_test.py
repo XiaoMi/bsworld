@@ -266,7 +266,7 @@ def test_central_retains_a_working_phy_after_shortening_the_interval(central):
 
     connection = central.connection
     anchor = connection.anchor_us
-    central.loop.run_until_complete(connection.advance_to_us(anchor))
+    central.loop.run_until_complete(connection.run_event())
     assert central.radio.sent[-1][0] == anchor
 
 
@@ -376,7 +376,7 @@ def test_rate_request_response_timer_starts_at_enqueue(peripheral):
     peripheral.lt_rx(Opcode.LL_CONNECTION_RATE_REQ, request)
     assert peripheral.connection.llcp.response_deadline_us == deadline
 
-    peripheral.loop.run_until_complete(peripheral.radio.advance_to_us(deadline))
+    peripheral.loop.run_until_complete(peripheral.radio.advance_toward_us(deadline))
     reason = ErrorCode.LMP_OR_LL_RESPONSE_TIMEOUT_ERROR
     assert peripheral.connection.llcp.check_timeout()
     peripheral.ut_rx(RateChange, status=reason)

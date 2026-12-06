@@ -58,13 +58,14 @@ class HciHarness:
         self.host = HostSink()
 
         async def create():
-            return Controller(
+            controller = Controller(
                 'iut',
-                host_sink=self.host,
                 public_address=address,
                 backend=RadioBackend(self.radio),
                 config=config,
             )
+            controller.set_packet_sink(self.host)
+            return controller
 
         self.controller = self.loop.run_until_complete(create())
         self.link = self.controller.backend.link

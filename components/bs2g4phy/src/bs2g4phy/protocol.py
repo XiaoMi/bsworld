@@ -27,20 +27,14 @@ TX_V2 = struct.Struct('=QQQQQQQHhhHH')
 RX_V2 = struct.Struct('=QQQIIIHhhHHHHHHBBB')
 RX_V2_DONE = struct.Struct('=QQQHiHH')
 TX_REQUEST, TX_END = 0x02, 0x100
+# Abort reevaluation (bs_pc_2G4_types.h): at a request's recheck time the PHY
+# sends ABORT_REEVAL and waits for ABORT_REEVAL_RESPONSE with a new ABORT.
+ABORT = struct.Struct('=QQ')
+ABORT_REEVAL, ABORT_REEVAL_RESPONSE = 0x101, 0x15
 RX_REQUEST, RX_CONTINUE, RX_STOP = 0x11, 0x12, 0x13
 RX_ADDRESS, RX_END = 0x102, 0x103
 TX_V2_REQUEST = 0x22
 RX_V2_REQUEST, RX_V2_CONTINUE, RX_V2_ADDRESS, RX_V2_END = 0x31, 0x16, 0x112, 0x113
-RX_STATUS_OK = 1
-RX_STATUS_CRC_ERROR = 2
-# Native RX status values from bs_pc_2G4_types.h.
-RX_STATUS_HEADER_ERROR = 3
-RX_STATUS_NO_SYNC = 4
-# Address acquired; reception is still in progress.
-RX_STATUS_IN_PROGRESS = 5
-MODULATION_LE_1M = 0x10
-MODULATION_LE_2M = 0x20
-MODULATION_LE_CODED = 0x50
 
 # Native 2G4 radio parameters: bs_pc_2G4_types.h.
 # Carrier frequency is Q8 MHz relative to 2400 MHz.
@@ -56,14 +50,16 @@ BSIM_RX_FORCED_DURATION_FOLLOW_TX = 0xFFFFFFFF
 
 
 class Modulation(IntEnum):
-    LE_1M = MODULATION_LE_1M
-    LE_2M = MODULATION_LE_2M
-    LE_CODED = MODULATION_LE_CODED
+    LE_1M = 0x10
+    LE_2M = 0x20
+    LE_CODED = 0x50
 
 
+# Native RX status values from bs_pc_2G4_types.h.
 class RxStatus(IntEnum):
-    OK = RX_STATUS_OK
-    CRC_ERROR = RX_STATUS_CRC_ERROR
-    HEADER_ERROR = RX_STATUS_HEADER_ERROR
-    NO_SYNC = RX_STATUS_NO_SYNC
-    IN_PROGRESS = RX_STATUS_IN_PROGRESS
+    OK = 1
+    CRC_ERROR = 2
+    HEADER_ERROR = 3
+    NO_SYNC = 4
+    # Address acquired; reception is still in progress.
+    IN_PROGRESS = 5

@@ -1,13 +1,12 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""An asyncio event loop driven by an external simulation clock."""
+"""An asyncio event loop that runs on a simulation clock."""
 
 from __future__ import annotations
 
 import asyncio
 import selectors
-import time
 from collections.abc import Callable
 from contextvars import Context
 from math import ulp
@@ -16,7 +15,7 @@ from typing import Any, Protocol
 MICROSECONDS_PER_SECOND = 1_000_000
 
 # Maximum idle simulation step; implementation policy in microseconds.
-DEFAULT_MAX_STEP_US = 1000
+DEFAULT_MAX_IDLE_STEP_US = 1000
 
 
 class SimulationClock(Protocol):
@@ -24,7 +23,7 @@ class SimulationClock(Protocol):
 
     @property
     def now_us(self) -> int:
-        """Current absolute time; `loop.time()` reads it while the clock is bound."""
+        """Current absolute time; the loop's `now_us` reads it."""
         ...
 
     def advance_to_us(self, target_us: int) -> int:
@@ -36,129 +35,117 @@ class SimulationClock(Protocol):
         ...
 
 
-class _SimulationSelector(selectors.BaseSelector):
-    def __init__(
-        self,
-        selector: selectors.BaseSelector,
-        max_step_us: int,
-        *,
-        realtime: bool = False,
-        on_idle: Callable[[int | None], bool] | None = None,
-    ):
-        if max_step_us <= 0:
-            raise ValueError('max_step_us must be positive')
-        self.delegate = selector
-        self.clock: SimulationClock | None = None
-        self.max_step_us = max_step_us
-        self.realtime = realtime
-        self.on_idle = on_idle
-        # Wall-clock time paired with a simulation time; set at the first step.
-        self._origin: tuple[float, int] | None = None
+class _SimulationSelector(selectors.DefaultSelector):
+    """Poll I/O at the current simulation time; let the loop pass time when idle."""
 
-    def register(self, fileobj: Any, events: int, data: Any = None):
-        return self.delegate.register(fileobj, events, data)
-
-    def unregister(self, fileobj: Any):
-        return self.delegate.unregister(fileobj)
-
-    def modify(self, fileobj: Any, events: int, data: Any = None):
-        return self.delegate.modify(fileobj, events, data)
-
-    def get_map(self):
-        return self.delegate.get_map()
+    def __init__(self, idle: Callable[[float | None], None]):
+        super().__init__()
+        self._on_idle: Callable[[float | None], None] | None = idle
 
     def close(self) -> None:
-        self.on_idle = None
-        self.delegate.close()
+        self._on_idle = None
+        super().close()
 
     def select(self, timeout: float | None = None):
-        clock = self.clock
-        on_idle = self.on_idle
-        if clock is None and on_idle is None:
-            return self.delegate.select(timeout)
-        # Run ready I/O callbacks at the current time before advancing the clock.
-        ready = self.delegate.select(0)
-        if ready or (timeout is not None and timeout <= 0):
+        # Run ready I/O callbacks at the current time before time passes.
+        ready = super().select(0)
+        if ready or (timeout is not None and timeout <= 0) or self._on_idle is None:
             return ready
-        if on_idle is not None:
-            deadline_us = (
-                clock.now_us + round(timeout * MICROSECONDS_PER_SECOND)
-                if clock is not None and timeout is not None
-                else None
-            )
-            if on_idle(deadline_us):
-                return []
-        if clock is None:
-            return self.delegate.select(timeout)
-        step_us = (
-            self.max_step_us
-            if timeout is None
-            else min(self.max_step_us, round(timeout * MICROSECONDS_PER_SECOND))
-        )
-        # A timer that rounds to zero is due now. Let asyncio dispatch it before
-        # advancing the clock past pending work.
-        if step_us == 0:
-            return ready
-        before = clock.now_us
-        if self.realtime and (ready := self._wait_for_wall_clock(before + step_us)):
-            return ready
-        if clock.advance_to_us(before + step_us) <= before:
-            raise RuntimeError('simulation clock did not advance')
-        # A clock grant can make I/O ready; poll again at the new time.
-        return self.delegate.select(0)
-
-    def _wait_for_wall_clock(self, target_us: int):
-        """Hold the clock until wall-clock time reaches target_us; return early I/O."""
-        now = time.monotonic()
-        if self._origin is None:
-            self._origin = (now, self.clock.now_us)
-        wall, simulated = self._origin
-        due = wall + (target_us - simulated) / MICROSECONDS_PER_SECOND
-        if due <= now:
-            # Behind wall-clock time: continue from now instead of catching up.
-            self._origin = (now, target_us)
-            return []
-        return self.delegate.select(due - now)
+        self._on_idle(timeout)
+        # Time may have passed, and I/O may be ready at the new time.
+        return super().select(0)
 
 
 class SimulationEventLoop(asyncio.SelectorEventLoop):
-    """Run asyncio timers on whole microseconds while a simulation clock is bound."""
+    """An asyncio event loop whose time is `clock` for its whole life.
+
+    Create the loop once the clock is ready to grant time, and close it before
+    the clock closes. Use a plain asyncio loop for work on wall time, such as
+    starting or stopping the simulation. Stop the work that runs on the loop
+    while the clock can still advance: if the clock raises, the error propagates
+    and the loop keeps using that clock.
+
+    When nothing is ready at the current time, the loop calls `idle()`, which
+    advances the clock by up to `max_idle_step_us`. Subclasses that pass
+    simulation time another way override `idle()`, using `idle_step_us()` and
+    `io_fileno()`.
+    """
 
     def __init__(
-        self,
-        max_step_us: int = DEFAULT_MAX_STEP_US,
-        *,
-        realtime: bool = False,
-        on_idle: Callable[[int | None], bool] | None = None,
+        self, clock: SimulationClock, max_idle_step_us: int = DEFAULT_MAX_IDLE_STEP_US
     ):
-        self._simulation_selector = _SimulationSelector(
-            selectors.DefaultSelector(),
-            max_step_us,
-            realtime=realtime,
-            on_idle=on_idle,
-        )
-        self._wall_offset = 0.0
+        self._clock = clock
+        self._max_idle_step_us = max_idle_step_us
+        self._simulation_selector = _SimulationSelector(self.idle)
         super().__init__(selector=self._simulation_selector)
-        self._wall_clock_resolution = self._clock_resolution
+        if type(max_idle_step_us) is not int or max_idle_step_us <= 0:
+            self.close()
+            raise ValueError('max_idle_step_us must be a positive integer')
+        # asyncio runs timers before time() + _clock_resolution. It has no public
+        # API for this window; CPython's own virtual-time test loop sets it too.
+        # Half a microsecond admits float roundoff at a due timer, at any
+        # simulation time, without admitting the next tick.
+        self._clock_resolution = 0.5 / MICROSECONDS_PER_SECOND
+
+    def idle(self, timeout: float | None) -> None:
+        """Let simulation time pass while nothing is ready at the current time.
+
+        `timeout` is the time to the next timer in seconds, or None without
+        one. Advance the clock by `idle_step_us(timeout)`. I/O that becomes
+        ready meanwhile is handled once this returns.
+        """
+        step_us = self.idle_step_us(timeout)
+        if step_us == 0:
+            # A timer that rounds to zero is due now; let asyncio run it.
+            return
+        before = self.now_us
+        if self._clock.advance_to_us(before + step_us) <= before:
+            raise RuntimeError('simulation clock did not advance')
+
+    def idle_step_us(self, timeout: float | None) -> int:
+        """The idle step for `timeout`: `max_idle_step_us`, cut at the next timer.
+
+        It is 0 when the next timer is due now, after rounding to microseconds.
+        """
+        if timeout is None:
+            return self._max_idle_step_us
+        return min(self._max_idle_step_us, round(timeout * MICROSECONDS_PER_SECOND))
+
+    def io_fileno(self) -> int:
+        """A descriptor that is readable while the loop has I/O ready.
+
+        A subclass that waits on wall time in `idle()` selects it, with any
+        descriptor of its own, so that the loop's own I/O ends the wait.
+        """
+        return self._simulation_selector.fileno()
 
     @property
-    def clock(self) -> SimulationClock | None:
-        """The bound simulation clock, or None while using wall time."""
-        return self._simulation_selector.clock
+    def uses_simulation_time(self) -> bool:
+        """Always True: on this loop, simulation time passes while a task waits.
+
+        A library that does not import BSClock can recognize the loop with
+        `getattr(loop, 'uses_simulation_time', False)`.
+        """
+        return True
 
     @property
-    def max_step_us(self) -> int:
+    def clock(self) -> SimulationClock:
+        """The simulation clock this loop runs on."""
+        return self._clock
+
+    @property
+    def max_idle_step_us(self) -> int:
         """The maximum idle simulation step in microseconds."""
-        return self._simulation_selector.max_step_us
+        return self._max_idle_step_us
+
+    @property
+    def now_us(self) -> int:
+        """The loop's simulation time in microseconds: `clock.now_us`."""
+        return self._clock.now_us
 
     def time(self) -> float:
-        """Return `clock.now_us` in seconds while bound, or wall time otherwise."""
-        clock = self._simulation_selector.clock
-        return (
-            time.monotonic() + self._wall_offset
-            if clock is None
-            else clock.now_us / MICROSECONDS_PER_SECOND
-        )
+        """Return `now_us` in seconds."""
+        return self.now_us / MICROSECONDS_PER_SECOND
 
     def call_at(
         self,
@@ -167,51 +154,10 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
         *args: Any,
         context: Context | None = None,
     ) -> asyncio.TimerHandle:
-        """Schedule in seconds, with whole microsecond deadlines while bound."""
-        if self.clock is not None:
-            nearest_us = round(when * MICROSECONDS_PER_SECOND)
-            aligned = nearest_us / MICROSECONDS_PER_SECOND
-            # Adding an integer-us delay to loop.time() can introduce roundoff.
-            if abs(when - aligned) > 2 * ulp(when):
-                raise ValueError(
-                    'simulation timers require whole-microsecond deadlines'
-                )
+        """Schedule in seconds; deadlines must be whole microseconds."""
+        nearest_us = round(when * MICROSECONDS_PER_SECOND)
+        aligned = nearest_us / MICROSECONDS_PER_SECOND
+        # Adding an integer-us delay to loop.time() can introduce roundoff.
+        if abs(when - aligned) > 2 * ulp(when):
+            raise ValueError('simulation timers require whole-microsecond deadlines')
         return super().call_at(when, callback, *args, context=context)
-
-    def bind_clock(self, clock: SimulationClock) -> None:
-        """Drive the loop from `clock`.
-
-        Raises RuntimeError if a clock is already bound or the loop has active
-        timers. While bound, an idle loop advances the clock by up to
-        `max_step_us`, even with no pending timer.
-        """
-        if self._simulation_selector.clock is not None:
-            raise RuntimeError('a simulation clock is already bound')
-        # Wall-time deadlines must not cross into the simulation time domain.
-        if any(not timer.cancelled() for timer in self._scheduled):
-            raise RuntimeError('cannot bind a simulation clock with active timers')
-        self._simulation_selector.clock = clock
-        self._simulation_selector._origin = None
-        # Allow float roundoff at a due timer without admitting the next tick.
-        self._clock_resolution = 0.5 / MICROSECONDS_PER_SECOND
-
-    def unbind_clock(self) -> None:
-        """Use wall time from the current simulation time, preserving deadlines."""
-        clock = self.clock
-        if clock is None:
-            return
-        self._wall_offset = clock.now_us / MICROSECONDS_PER_SECOND - time.monotonic()
-        self._simulation_selector.clock = None
-        self._clock_resolution = self._wall_clock_resolution
-
-    def run_forever(self) -> None:
-        try:
-            super().run_forever()
-        except BaseException:
-            if self.clock is not None:
-                # A failed clock cannot complete its timers. Drop them so asyncio
-                # can finalize tasks on wall time without firing their callbacks.
-                for timer in self._scheduled:
-                    timer.cancel()
-                self.unbind_clock()
-            raise

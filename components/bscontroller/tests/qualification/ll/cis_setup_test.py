@@ -23,8 +23,11 @@ from tests.qualification.cis import (
     disconnect_cis,
     establish_configured_cis,
     establish_peer_cis,
+    host_stream,
 )
-from tests.qualification.iso import data_path, iso_packet
+from tests.qualification.iso import data_path, iso_packet, random_sdu
+from tests.qualification.packets import airtime_us
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 
 CIS_COMPLETE = hci.HCI_LE_CIS_Established_Event
 NPI, NESN, SN, RFU = 0x40, 0x04, 0x08, 0x80
@@ -36,7 +39,7 @@ def _integer(data, start, length):
 
 def _check_initial_packet(tester, handle):
     assert (
-        tester.take(
+        tester.ut.take(
             lambda event: isinstance(event, CIS_COMPLETE)
             and event.connection_handle == handle
         )
@@ -45,7 +48,7 @@ def _check_initial_packet(tester, handle):
 
 
 async def _start_central_cis(tester, link, command, phys, sizes, *, framed, sdu_us):
-    configured = await tester.command(command)
+    configured = await tester.ut.command(command, serving=(link,))
     (handle,) = configured.connection_handle
     assert configured.cig_id == 1 and handle <= 0xEFF
 
@@ -65,7 +68,7 @@ async def _start_central_cis(tester, link, command, phys, sizes, *, framed, sdu_
             assert _integer(request, 26, 2) == command.iso_interval
         subinterval = _integer(request, 20, 3)
         packet_time = sum(
-            phy.airtime_us(size + 6) for phy, size in zip(phys, pdu_sizes)
+            airtime_us(phy, size + 6) for phy, size in zip(phys, pdu_sizes)
         )
         assert subinterval >= packet_time + 300 if request[19] > 1 else subinterval == 0
         duration = packet_time + 300 + (request[19] - 1) * subinterval
@@ -100,7 +103,7 @@ async def _start_central_cis(tester, link, command, phys, sizes, *, framed, sdu_
     _check_initial_packet(tester, handle)
     packet = await peer.exchange(header=_acknowledge)
     assert packet.pdu in (b'\x40\x00', bytes((2 if framed else 0, 0)))
-    complete = await tester.event(CIS_COMPLETE)
+    complete = await tester.ut.event(CIS_COMPLETE, serving=(link, peer))
     assert (complete.status, complete.connection_handle) == (0, handle)
     assert (complete.iso_interval, complete.nse) == (peer.interval_us // 1250, peer.nse)
     assert (complete.bn_c_to_p, complete.bn_p_to_c) == tuple(bool(n) for n in sizes)
@@ -166,22 +169,33 @@ async def central_setup_test(tester, *, phys, sizes, interval_us, nse):
         tester, link, command, phys, sizes, framed=False, sdu_us=interval_us
     )
     assert (event.max_pdu_c_to_p, event.max_pdu_p_to_c) == sizes
-    await data_path(tester, event.connection_handle, 0)
+    await data_path(tester, event.connection_handle, 0, serving=(link, peer))
     await _finish_event(peer)
-    rng = Random(41001)
-    received = 0
-    for _ in range(50):
-        payload = rng.randbytes(sizes[0])
-        tester.send(bytes(iso_packet(event.connection_handle, peer.counter, payload)))
+    # Step 3: the Upper Tester supplies a different payload for each event.
+    source = await host_stream(
+        peer, event.connection_handle, random_sdu(41001, sizes[0])
+    )
+    events = received = 0
+    deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+    while events < 50:
         counter = peer.counter
-        found = False
+        payload = None
         while peer.counter == counter:
             packet = await peer.exchange(header=_acknowledge, expect_rx=None)
-            if packet is not None and packet.pdu[1]:
+            if packet is not None and packet.pdu[1] and payload is None:
                 assert packet.pdu[0] & (NPI | RFU | 3) == 0
-                assert packet.pdu[2:] == payload
-                found = True
-        received += found
+                payload = packet.pdu[2:]
+        if payload is not None:
+            source.take(payload)
+            received += 1
+        elif not events:
+            # The first SDU reaches the IUT after some events.
+            assert tester.radio.now_us < deadline, 'no Host SDU within 1 s'
+            continue
+        else:
+            source.skip()
+        events += 1
+    await source.stop()
     assert received >= 48
 
 
@@ -220,21 +234,18 @@ async def _check_framed_data(tester, peer, event, sdu_us, max_latency_ms, size):
     expected_latency = event.cig_sync_delay + peer.interval_us + sdu_us
     assert event.transport_latency_c_to_p == event.transport_latency_p_to_c
     assert event.transport_latency_c_to_p == expected_latency <= max_latency_ms * 1000
-    await data_path(tester, event.connection_handle, 0)
+    await data_path(tester, event.connection_handle, 0, serving=(peer.link, peer))
     await _finish_event(peer)
     payload = bytes(range(size))
     timestamp = tester.radio.now_us
-    tester.send(bytes(iso_packet(event.connection_handle, 0, payload)))
-    for _ in range(2 * peer.nse):
-        packet = await peer.exchange(header=_acknowledge, expect_rx=None)
-        if packet is not None and packet.pdu[1]:
-            pdu = packet.pdu
-            assert pdu[0] & (NPI | RFU | 3) == 2
-            assert pdu[2:4] == bytes((2, len(payload) + 3))
-            assert 0 < _integer(pdu, 4, 3) <= packet.start_us - timestamp
-            assert pdu[7:] == payload
-            return
-    pytest.fail('No framed CIS payload received')
+    tester.ut.send(bytes(iso_packet(event.connection_handle, 0, payload)))
+    # HCI defines no latency: the IUT frames the SDU in some later event.
+    _, packet = await peer.until_payload(header=lambda received: _acknowledge(received))
+    pdu = packet.pdu
+    assert pdu[0] & (NPI | RFU | 3) == 2
+    assert pdu[2:4] == bytes((2, len(payload) + 3))
+    assert 0 < _integer(pdu, 4, 3) <= packet.start_us - timestamp
+    assert pdu[7:] == payload
 
 
 async def central_normal_setup(tester, *, phy, latency_ms):
@@ -264,8 +275,8 @@ async def central_normal_setup(tester, *, phy, latency_ms):
         tester, link, phy, 20000, (16, 16), latency_ms, framed=True
     )
     await _check_framed_data(tester, peer, event, 20000, latency_ms, 16)
-    await disconnect_cis(tester, link, event.connection_handle)
-    removed = await tester.command(hci.HCI_LE_Remove_CIG_Command(1))
+    await disconnect_cis(tester, link, event.connection_handle, peer)
+    removed = await tester.ut.command(hci.HCI_LE_Remove_CIG_Command(1), serving=(link,))
     assert removed.cig_id == 1
 
     peer, event = await _normal_parameters(
@@ -273,7 +284,7 @@ async def central_normal_setup(tester, *, phy, latency_ms):
     )
     handle = event.connection_handle
     assert event.max_pdu_c_to_p == 0
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 1, serving=(link, peer))
     await _finish_event(peer)
     rng = Random(41008)
     for _ in range(50):
@@ -282,10 +293,11 @@ async def central_normal_setup(tester, *, phy, latency_ms):
         packet = await peer.exchange(payload, header=(counter & 1) * SN)
         assert packet.pdu[0] & (NPI | RFU | SN) == NPI and packet.pdu[1] == 0
         await _finish_event(peer)
-        got = await tester.expect(
+        got = await tester.ut.expect(
             lambda packet: isinstance(packet, hci.HCI_IsoDataPacket)
             and packet.connection_handle == handle
-            and packet.packet_sequence_number == counter
+            and packet.packet_sequence_number == counter,
+            serving=(link, peer),
         )
         assert got.packet_status_flag == 0 and got.iso_sdu_fragment == payload
 
@@ -322,7 +334,12 @@ async def _start_peripheral_cis(
     def check_response(request, response):
         assert _integer(response, 1, 3) == _integer(response, 4, 3) == offset_us
         counter = _integer(response, 7, 2)
-        assert counter == _integer(request, 34, 2)
+        # Core Vol 6, Part B, 5.1.15: the response's window is equivalent to
+        # the request's, so later by whole ISO intervals. The Host's accept
+        # has no bounded latency and may come after the requested event.
+        later = (counter - _integer(request, 34, 2)) & 0xFFFF
+        assert later < 0x8000
+        assert later * link.parameters.interval * 1250 % interval_us == 0
         return offset_us, counter
 
     _, peer, handle = await establish_peer_cis(
@@ -341,7 +358,7 @@ async def _start_peripheral_cis(
     )
     _check_initial_packet(tester, handle)
     await peer.exchange()
-    complete = await tester.event(CIS_COMPLETE)
+    complete = await tester.ut.event(CIS_COMPLETE, serving=(link, peer))
     assert (complete.status, complete.connection_handle) == (0, handle)
     assert (complete.bn_c_to_p, complete.bn_p_to_c) == tuple(
         bool(size) for size in sizes
@@ -351,11 +368,12 @@ async def _start_peripheral_cis(
     return peer, complete
 
 
-async def _iso_received(tester, handle, counter):
-    return await tester.expect(
+async def _iso_received(tester, handle, counter, *, serving=()):
+    return await tester.ut.expect(
         lambda packet: isinstance(packet, hci.HCI_IsoDataPacket)
         and packet.connection_handle == handle
-        and packet.packet_sequence_number == counter
+        and packet.packet_sequence_number == counter,
+        serving=serving,
     )
 
 
@@ -398,7 +416,7 @@ async def peripheral_setup(tester, *, phy, sizes, interval_us, nse, subinterval)
         rfu=True,
     )
     handle = event.connection_handle
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 1, serving=(link, peer))
     while peer.subevent:
         await peer.exchange(expect_rx=None)
     rng = Random(41024)
@@ -421,7 +439,7 @@ async def peripheral_setup(tester, *, phy, sizes, interval_us, nse, subinterval)
         # At 7.5 ms the next ACL anchor may follow delivery by less than the
         # test harness's 1 ms HCI polling step.
         await tester.wait(max(0, delivery_us + 1 - tester.radio.now_us))
-        received = await _iso_received(tester, handle, counter)
+        received = await _iso_received(tester, handle, counter, serving=(link, peer))
         assert received.packet_status_flag == 0 and received.iso_sdu_fragment == payload
 
 
@@ -455,24 +473,35 @@ async def peripheral_accepts_nse(tester):
         offset_us=7500,
     )
     handle = event.connection_handle
-    await data_path(tester, handle, 0)
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 0, serving=(link, peer))
+    await data_path(tester, handle, 1, serving=(link, peer))
     rng = Random(41039)
-    tx = rx = 0
-    for _ in range(20):
+    # Step 2: the Upper Tester supplies a different SDU for each interval.
+    source = await host_stream(peer, handle, random_sdu(41039, 19))
+    events = tx = rx = 0
+    deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+    while events < 20:
         counter = peer.counter
-        outbound, inbound = rng.randbytes(19), rng.randbytes(18)
-        tester.send(bytes(iso_packet(handle, counter, outbound)))
+        inbound = rng.randbytes(18)
         packet = await peer.exchange(
             inbound, header=(counter & 1) * (SN | NESN), expect_rx=None
         )
-        if packet is not None:
-            assert packet.pdu[2:] == outbound
-            tx += 1
-        received = await _iso_received(tester, handle, counter)
+        received = await _iso_received(tester, handle, counter, serving=(link, peer))
         if received.packet_status_flag == 0:
             assert received.iso_sdu_fragment == inbound
-            rx += 1
+        sent = packet is not None and bool(packet.pdu[1])
+        if sent:
+            source.take(packet.pdu[2:])
+        elif not events:
+            # The first SDU reaches the IUT after some events.
+            assert tester.radio.now_us < deadline, 'no Host SDU within 1 s'
+            continue
+        elif packet is None:
+            source.skip()
+        tx += sent
+        rx += received.packet_status_flag == 0
+        events += 1
+    await source.stop()
     assert min(tx, rx) >= 18
     reason = hci.HCI_ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
     await link.exchange(
@@ -480,7 +509,9 @@ async def peripheral_accepts_nse(tester):
         llid=LlId.CONTROL,
         check_ack=True,
     )
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await tester.ut.event(
+        hci.HCI_Disconnection_Complete_Event, serving=(link, peer)
+    )
     assert (event.status, event.connection_handle, event.reason) == (0, handle, reason)
 
 
@@ -617,23 +648,22 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
-    collect_cases(PROCEDURES, radio_cases=PROCEDURES, radio=True),
+    collect_cases(PROCEDURES),
 )
 async def test_cis_setup(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)
 
 
 @pytest.mark.parametrize('c_to_p,p_to_c', [(0x81, 0x01), (0x01, 0x84)])
 async def test_cis_rejects_phy_with_supported_and_reserved_bits(
-    air_dut, c_to_p, p_to_c
+    air_iut, c_to_p, p_to_c
 ):
     """Reject a PHY field with multiple bits set (Core Vol 6, Part B, 5.1.15)."""
-    link = await connect_cis_acl(air_dut)
+    link = await connect_cis_acl(air_iut)
     request = cis_request(
         (link.counter + 6) & 0xFFFF,
         c_to_p=c_to_p,
@@ -644,4 +674,6 @@ async def test_cis_rejects_phy_with_supported_and_reserved_bits(
     reject = ControlOpcode.LL_REJECT_EXT_IND
     response = await link.control(reject, request)
     assert response[:2] == bytes((reject, ControlOpcode.LL_CIS_REQ))
-    assert air_dut.take(lambda e: isinstance(e, hci.HCI_LE_CIS_Request_Event)) is None
+    assert (
+        air_iut.ut.take(lambda e: isinstance(e, hci.HCI_LE_CIS_Request_Event)) is None
+    )

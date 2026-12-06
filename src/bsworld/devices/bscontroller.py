@@ -12,20 +12,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Python Controller with a dedicated radio worker thread and an H:4 endpoint."""
+"""Python Controller on its own thread, with its Host in that thread."""
 
 from __future__ import annotations
 
-import asyncio
-import socket
+from collections.abc import Awaitable, Callable
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from string import hexdigits
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from bs2g4phy import PhyEndpoint, PhySimulation
-    from bscontroller import ControllerConfig, EllisysCapture, RadioController
+    from bscontroller import (
+        ControllerConfig,
+        EllisysCapture,
+        HostPort,
+        RadioController,
+    )
+
+    from ..remote import RemoteTask
+
+T = TypeVar("T")
 
 
 def _normalize_controller_address(address: str) -> str:
@@ -41,132 +49,113 @@ def _normalize_controller_address(address: str) -> str:
 
 @dataclass(eq=False, repr=False)
 class BSController:
-    """One PHY participant exposing an H:4 socket to its Bluetooth Host.
+    """One PHY participant running in its own thread, with its Host.
+
+    The Host runs in the Controller's thread: run code there with ``call()``,
+    ``submit()`` and ``post()``, and connect the Host through ``host_port()``.
+    The Controller writes ``hci<N>.snoop`` and ``radio<N>.pcapng`` to
+    ``capture_dir``, where ``N`` is its PHY device ID.
 
     ``config`` is a ``bscontroller.ControllerConfig`` with this Controller's
     Controller-defined values (buffers, list sizes, limits).
     """
 
     simulation: InitVar[PhySimulation]
-    socket_dir: Path
-    capture_dir: InitVar[Path | None] = None
+    capture_dir: InitVar[Path]
     public_address: str | None = None
-    hci_snoop_file: Path | None = None
-    max_step_us: int | None = None
+    inbox_poll_us: int | None = None
     config: ControllerConfig | None = None
-    rf_pcap_file: Path | None = None
+    hci_snoop_file: Path = field(init=False)
+    rf_pcap_file: Path = field(init=False)
     _endpoint: PhyEndpoint = field(init=False)
     _worker: RadioController | None = field(default=None, init=False, repr=False)
-    _closing_hci: dict[socket.socket, asyncio.AbstractEventLoop] = field(
-        default_factory=dict, init=False, repr=False
-    )
 
-    def __post_init__(
-        self, simulation: PhySimulation, capture_dir: Path | None
-    ) -> None:
+    def __post_init__(self, simulation: PhySimulation, capture_dir: Path) -> None:
         if self.public_address is not None:
             self.public_address = _normalize_controller_address(self.public_address)
-        if self.max_step_us is not None and self.max_step_us <= 0:
-            raise ValueError("max_step_us must be positive")
+        if self.inbox_poll_us is not None and (
+            type(self.inbox_poll_us) is not int or self.inbox_poll_us <= 0
+        ):
+            raise ValueError("inbox_poll_us must be a positive integer")
         if self.config is not None:
             from bscontroller import ControllerConfig
 
             if not isinstance(self.config, ControllerConfig):
                 raise TypeError("config must be a bscontroller.ControllerConfig")
         self._endpoint = simulation.add_device()
-        if capture_dir is not None:
-            dev_id = self.controller_dev_id
-            self.hci_snoop_file = (capture_dir / f"hci{dev_id}.snoop").resolve()
-            self.rf_pcap_file = (capture_dir / f"radio{dev_id}.pcapng").resolve()
+        dev_id = self.controller_dev_id
+        self.hci_snoop_file = (capture_dir / f"hci{dev_id}.snoop").resolve()
+        self.rf_pcap_file = (capture_dir / f"radio{dev_id}.pcapng").resolve()
 
     def __repr__(self) -> str:
         return f"<BSController dev{self.controller_dev_id}>"
+
+    @property
+    def endpoint(self) -> PhyEndpoint:
+        """The reserved endpoint assigned by the topology."""
+        return self._endpoint
 
     @property
     def controller_dev_id(self) -> int:
         return self._endpoint.dev_id
 
     @property
-    def hci_sock(self) -> Path:
-        return self.socket_dir / f"hci{self.controller_dev_id}.sock"
+    def address(self) -> str:
+        """The public address, or ``F0:F1:F2`` and the PHY device ID by default."""
+        dev_id = self.controller_dev_id
+        return self.public_address or (
+            f"F0:F1:F2:{(dev_id >> 16) & 255:02X}:"
+            f"{(dev_id >> 8) & 255:02X}:{dev_id & 255:02X}"
+        )
 
-    async def start(self, *, ellisys_capture: EllisysCapture | None = None) -> None:
-        """Launch the worker while the backend brings up other PHY participants."""
+    def create_worker(self, ellisys_capture: EllisysCapture) -> RadioController:
+        """Create the ``RadioController`` that a ``RadioSession`` starts and closes."""
         from bscontroller import RadioController
 
         if self._worker is not None:
-            raise RuntimeError("BSController is already started")
-        if self.hci_snoop_file is None:
-            raise RuntimeError(
-                "hci_snoop_file is assigned when the Controller is allocated"
-            )
-        name = f"hci{self.controller_dev_id}"
-        options = {"hci_snoop_file": self.hci_snoop_file, "hci_socket": self.hci_sock}
-        if self.rf_pcap_file is not None:
-            options["rf_pcap_file"] = self.rf_pcap_file
-        if ellisys_capture is not None:
-            options["ellisys_capture"] = ellisys_capture
-        if self.max_step_us is not None:
-            options["max_step_us"] = self.max_step_us
-        if self.config is not None:
-            options["config"] = self.config
+            raise RuntimeError(f"{self!r} already has a worker")
+        options: dict[str, Any] = {}
+        if self.inbox_poll_us is not None:
+            options["inbox_poll_us"] = self.inbox_poll_us
         self._worker = RadioController(
-            name,
-            self.public_address
-            or (
-                f"F0:F1:F2:{(self.controller_dev_id >> 16) & 255:02X}:"
-                f"{(self.controller_dev_id >> 8) & 255:02X}:"
-                f"{self.controller_dev_id & 255:02X}"
-            ),
+            f"hci{self.controller_dev_id}",
+            self.address,
+            hci_snoop_file=self.hci_snoop_file,
+            rf_pcap_file=self.rf_pcap_file,
+            ellisys_capture=ellisys_capture,
+            config=self.config,
             **options,
         )
-        try:
-            await self._worker.start(self._endpoint)
-        except BaseException:
-            try:
-                await self._worker.close()
-            finally:
-                self._worker = None
-            raise
+        return self._worker
 
-    def _disconnect_hci(self, hci: socket.socket) -> None:
-        """End host input and drain Controller output until its endpoint closes."""
-        try:
-            hci.shutdown(socket.SHUT_WR)
-        except OSError:
-            hci.close()
-            return
+    def release_worker(self) -> None:
+        """Drop the worker after its session has closed it."""
+        self._worker = None
 
-        try:
-            loop = asyncio.get_running_loop()
-            loop.add_reader(hci, self._drain_hci, hci)
-        except BaseException:
-            hci.close()
-            raise
-        self._closing_hci[hci] = loop
+    def _started(self) -> RadioController:
+        if self._worker is None:
+            raise RuntimeError(f"{self!r} is not started")
+        return self._worker
 
-    def _drain_hci(self, hci: socket.socket) -> None:
-        try:
-            if hci.recv(65536):
-                return
-        except BlockingIOError:
-            return
-        except OSError:
-            pass
-        self._close_hci(hci)
+    async def host_port(self) -> HostPort:
+        """The in-thread Host's HCI transport; await it on the Controller's loop."""
+        return await self._started().host_port()
 
-    def _close_hci(self, hci: socket.socket) -> None:
-        loop = self._closing_hci.pop(hci)
-        if not loop.is_closed():
-            loop.remove_reader(hci)
-        hci.close()
+    def submit(
+        self, function: Callable[..., Awaitable[T]], *args: Any
+    ) -> RemoteTask[T]:
+        """Run ``function(channel, *args)`` on the Controller's loop.
 
-    async def stop(self) -> None:
-        """Release the worker and its transport resources."""
-        try:
-            if self._worker is not None:
-                await self._worker.close()
-        finally:
-            self._worker = None
-            for hci in tuple(self._closing_hci):
-                self._close_hci(hci)
+        See ``bsworld.remote.submit``.
+        """
+        from ..remote import submit
+
+        return submit(self._started(), function, *args)
+
+    async def call(self, function: Callable[..., Awaitable[T]], *args: Any) -> T:
+        """Run ``function(*args)`` on the Controller's loop and return its result."""
+        return await self._started().call(function, *args)
+
+    def post(self, function: Callable[..., object], *args: Any) -> None:
+        """Call ``function(*args)`` soon on the Controller's loop, without waiting."""
+        self._started().post(function, *args)

@@ -1293,7 +1293,7 @@ def test_create_connection_unsupported_values(host, changes):
         create_connection(**changes),
         ErrorCode.UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE_ERROR,
     )
-    assert not host.ll.initiating_enabled
+    assert host.link.initiating is None
 
 
 def test_create_connection_cancel_reports_unknown_connection(host):

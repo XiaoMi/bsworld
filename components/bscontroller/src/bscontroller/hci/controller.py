@@ -20,8 +20,7 @@
 # -----------------------------------------------------------------------------
 """Lower HCI command dispatch and Controller identity (Core 6.3, Vol 4, Part E).
 
-Link Layer procedures execute through a required radio backend. This endpoint
-does not implement an in-memory peer link or Host protocols.
+Link Layer procedures execute through a required radio backend.
 """
 
 from __future__ import annotations
@@ -44,7 +43,7 @@ from bscontroller.linklayer.features import (
 )
 
 if TYPE_CHECKING:
-    from bscontroller.hci.backend import ControllerBackend
+    from bscontroller.hci.backend import RadioBackend
     from bscontroller.hci.snoop import BtsnoopWriter
 
 logger = logging.getLogger(__name__)
@@ -57,9 +56,8 @@ class Controller:
         self,
         name: str,
         *,
-        host_sink: TransportSink | None = None,
         public_address: bytes | str | hci.Address | None = None,
-        backend: ControllerBackend,
+        backend: RadioBackend,
         snoop: BtsnoopWriter | None = None,
         config: ControllerConfig | None = None,
     ) -> None:
@@ -83,10 +81,7 @@ class Controller:
             public_address = hci.Address(
                 public_address or bytes(6), hci.AddressType.PUBLIC_DEVICE
             )
-        self.hci_sink = host_sink
-        self.terminated: asyncio.Future[None] = (
-            asyncio.get_running_loop().create_future()
-        )
+        self._sink: TransportSink | None = None
         self.le_procedures = backend.bind(self, public_address)
 
     def trace(self, message: str | Callable[[], str]) -> None:
@@ -95,45 +90,17 @@ class Controller:
                 '[%s] %s', self.name, message() if callable(message) else message
             )
 
-    @property
-    def host(self) -> TransportSink | None:
-        return self.hci_sink
-
-    @host.setter
-    def host(self, host: TransportSink | None) -> None:
-        '''
-        Sets the host (sink) for this controller, and set this controller as the
-        controller (sink) for the host
-        '''
-        self.set_packet_sink(host)
-
     def set_packet_sink(self, sink: TransportSink | None) -> None:
-        '''
-        Method from the Packet Source interface
-        '''
-        self.hci_sink = sink
+        """Deliver HCI packets to ``sink.on_packet()``; ``None`` drops them."""
+        self._sink = sink
 
     @property
     def public_address(self) -> hci.Address:
         return self.le_procedures.ll.public_address
 
-    @public_address.setter
-    def public_address(self, address: hci.Address | str) -> None:
-        if isinstance(address, str):
-            address = hci.Address(address, hci.AddressType.PUBLIC_DEVICE)
-        self.le_procedures.ll.set_public_address(address)
-
     @property
     def random_address(self) -> hci.Address:
         return self.le_procedures.ll.random_address or hci.Address.ANY_RANDOM
-
-    @random_address.setter
-    def random_address(self, address: hci.Address | str) -> None:
-        if isinstance(address, str):
-            address = hci.Address(address)
-        status = self.le_procedures.ll.set_random_address(address)
-        if status:
-            raise ValueError(f'cannot set random address: {status.name}')
 
     @property
     def le_features(self) -> int:
@@ -252,43 +219,25 @@ class Controller:
         self.le_procedures.on_hci_acl_data_packet(packet)
 
     def send_hci_packet(self, packet: hci.HCI_Packet) -> None:
-        self.send_hci_packets((packet,))
-
-    def send_hci_packets(self, packets) -> None:
-        """Send an ordered batch, preserving individual H4 frames in the trace."""
-        if self.host:
-            frames = []
-            for packet in packets:
-                logger.debug(
-                    '%s [%s] %s: %s',
-                    color('>>>', 'green'),
-                    self.name,
-                    color('CONTROLLER -> HOST', 'green'),
-                    packet,
-                )
-                data = bytes(packet)
-                if self._snoop is not None:
-                    self._snoop.capture(data, received=True)
-                frames.append(data)
-            loop = asyncio.get_running_loop()
-            receive_batch = getattr(self.host, 'on_packets', None)
-            if len(frames) > 1 and receive_batch is not None:
-                loop.call_soon(receive_batch, frames)
-            else:
-                for frame in frames:
-                    loop.call_soon(self.host.on_packet, frame)
+        if self._sink is None:
+            return
+        logger.debug(
+            '%s [%s] %s: %s',
+            color('>>>', 'green'),
+            self.name,
+            color('CONTROLLER -> HOST', 'green'),
+            packet,
+        )
+        data = bytes(packet)
+        if self._snoop is not None:
+            self._snoop.capture(data, received=True)
+        asyncio.get_running_loop().call_soon(self._sink.on_packet, data)
 
     def _send_hci_command_status(self, status: int, op_code: int) -> None:
         self.send_hci_packet(
             hci.HCI_Command_Status_Event(
                 status=status, num_hci_command_packets=1, command_opcode=op_code
             )
-        )
-
-    @property
-    def is_advertising(self) -> bool:
-        return self.le_legacy_advertiser.enabled or any(
-            s.enabled for s in self.advertising_sets.values()
         )
 
     def on_hci_command(

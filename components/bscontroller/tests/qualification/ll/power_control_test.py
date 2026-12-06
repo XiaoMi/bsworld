@@ -35,6 +35,7 @@ from tests.qualification.peer import (
     establish,
     exchange_iut_features,
 )
+from tests.qualification.upper_tester import PROCEDURE_TIMEOUT_US
 from tests.support import LE_EVENT_MASK_V1
 
 Opcode = ControlOpcode
@@ -107,14 +108,42 @@ async def _power_link(tester, *, central, mode=0):
     return link
 
 
-async def _current_power(link, mode):
+async def _current_power(link, mode, *serving):
+    """Read the IUT's power on ``mode`` over HCI, serving ``link`` and
+    ``serving``, such as a CIS, meanwhile."""
     # HCI uses a sequential enumeration, whereas the lower-tester PDU uses a mask.
     phy = mode + 1
-    reply = await link.tester.command(
-        hci.HCI_LE_Enhanced_Read_Transmit_Power_Level_Command(link.handle, phy)
+    tester = link.tester
+    reply = await tester.serve(
+        link,
+        *serving,
+        until=tester.ut.issue(
+            hci.HCI_LE_Enhanced_Read_Transmit_Power_Level_Command(link.handle, phy)
+        ),
     )
     assert (reply.connection_handle, reply.phy) == (link.handle, phy)
     return reply.current_tx_power_level, reply.max_tx_power_level
+
+
+async def _enable_path_loss_reporting(ut, handle, high, low):
+    """Upper Tester steps: report path loss zones with 3-dB hysteresis and a
+    one-event dwell; return the first zone event."""
+    await ut.command(
+        hci.HCI_LE_Set_Path_Loss_Reporting_Parameters_Command(
+            handle, high, 3, low, 3, 1
+        )
+    )
+    await ut.command(hci.HCI_LE_Set_Path_Loss_Reporting_Enable_Command(handle, 1))
+    return await ut.event(LOSS_EVENT, timeout_us=PROCEDURE_TIMEOUT_US)
+
+
+async def _read_remote_power(ut, handle, phy):
+    """Upper Tester steps: read the peer's power on ``phy``; return its report."""
+    await ut.command(hci.HCI_LE_Read_Remote_Transmit_Power_Level_Command(handle, phy))
+    return await ut.event(
+        lambda event: isinstance(event, POWER_EVENT) and event.reason == 2,
+        timeout_us=PROCEDURE_TIMEOUT_US,
+    )
 
 
 async def _adjust_power(link, mode, delta):
@@ -130,7 +159,7 @@ async def _adjust_power(link, mode, delta):
 
 async def _event(link, event_type, *, reason=None):
     for _ in range(MAXIMUM_EVENTS):
-        event = link.tester.take(
+        event = link.tester.ut.take(
             lambda event: isinstance(event, event_type)
             and (reason is None or event.reason == reason)
         )
@@ -232,9 +261,11 @@ async def path_loss_monitoring(tester, *, central):
     low, high = PATH_LOSS_LOW_DB, PATH_LOSS_HIGH_DB
 
     async def set_zones(high, hysteresis):
-        await tester.command(
-            hci.HCI_LE_Set_Path_Loss_Reporting_Parameters_Command(
-                link.handle, high, hysteresis, low, hysteresis, 1
+        await link.serve(
+            until=tester.ut.issue(
+                hci.HCI_LE_Set_Path_Loss_Reporting_Parameters_Command(
+                    link.handle, high, hysteresis, low, hysteresis, 1
+                )
             )
         )
 
@@ -244,8 +275,10 @@ async def path_loss_monitoring(tester, *, central):
         return event.current_path_loss
 
     await set_zones(high, 3)
-    await tester.command(
-        hci.HCI_LE_Set_Path_Loss_Reporting_Enable_Command(link.handle, 1)
+    await link.serve(
+        until=tester.ut.issue(
+            hci.HCI_LE_Set_Path_Loss_Reporting_Enable_Command(link.handle, 1)
+        )
     )
     assert low < await require_zone(1) < high
     for zone, target in ((0, 18), (1, 0), (2, -24)):
@@ -254,7 +287,7 @@ async def path_loss_monitoring(tester, *, central):
             link.tx_power_dbm = power
             for _ in range(4):
                 await link.exchange()
-                if any(isinstance(event, LOSS_EVENT) for event in tester.events):
+                if any(isinstance(event, LOSS_EVENT) for event in tester.ut.events):
                     break
             else:
                 continue
@@ -294,15 +327,9 @@ async def path_loss_monitoring_unavailable(tester, *, central, mode):
     link.tx_power_dbm = PEER_START_DBM
     low, high = PATH_LOSS_LOW_DB, PATH_LOSS_HIGH_DB
     link.on_receive = _answer_power_query(link)
-    await tester.command(
-        hci.HCI_LE_Set_Path_Loss_Reporting_Parameters_Command(
-            link.handle, high, 3, low, 3, 1
-        )
+    initial = await link.serve(
+        until=tester.ut.perform(_enable_path_loss_reporting, link.handle, high, low)
     )
-    await tester.command(
-        hci.HCI_LE_Set_Path_Loss_Reporting_Enable_Command(link.handle, 1)
-    )
-    initial = await _event(link, LOSS_EVENT)
     assert (initial.connection_handle, initial.zone_entered) == (link.handle, 1)
     assert low < initial.current_path_loss < high
     link.on_receive = None
@@ -319,7 +346,7 @@ async def path_loss_monitoring_unavailable(tester, *, central, mode):
     await _continuous_data(link, PEER_RF_STEP_US)
     link.on_receive = None
     await _pursue_power_request(link, direction=-1, mode=mode)
-    restored = tester.take(lambda event: isinstance(event, LOSS_EVENT))
+    restored = tester.ut.take(lambda event: isinstance(event, LOSS_EVENT))
     await link.exchange(_response(0, 0, link.tx_power_dbm), llid=LlId.CONTROL)
     if restored is None:
         restored = await _event(link, LOSS_EVENT)
@@ -363,7 +390,7 @@ async def initiate_power_control(tester, *, central, mode):
 
 
 async def _cis_power_link(tester, *, central, acl_mode, cis_mode):
-    await tester.masks(le=LE_EVENT_MASK_V1)
+    await tester.ut.masks(le=LE_EVENT_MASK_V1)
     await enable_cis(tester)
     interval = 10 * CIS_ISO_INTERVAL_US[cis_mode] // LL_CONN_INTERVAL_UNIT_US
     link = await establish(tester, central=central, interval=interval, csa2=True)
@@ -455,7 +482,7 @@ async def initiate_cis_power_control(tester, *, central, acl_mode, cis_mode=0):
     while link.control_responses:
         await _cis_power_exchange(air, level)
     link.on_receive = None
-    await disconnect_cis(tester, link, handle)
+    await disconnect_cis(tester, link, handle, air)
     await link.disconnect()
 
 
@@ -487,7 +514,7 @@ async def respond_to_cis_power_requests(tester, *, central, acl_mode, cis_mode=0
     air, handle = await _start_power_cis(link, cis_mode)
     _, applied, previous, _ = await _adjust_power(link, cis_mode, 0)
     assert applied == 0
-    assert await _current_power(link, cis_mode) == (previous, POWER_LEVELS[-1])
+    assert await _current_power(link, cis_mode, air) == (previous, POWER_LEVELS[-1])
 
     async def read_rssi():
         readings = []
@@ -503,12 +530,12 @@ async def respond_to_cis_power_requests(tester, *, central, acl_mode, cis_mode=0
         _, applied, actual, _ = await _adjust_power(link, cis_mode, delta)
         assert actual == previous + applied
         assert actual in POWER_LEVELS
-        assert await _current_power(link, cis_mode) == (actual, POWER_LEVELS[-1])
+        assert await _current_power(link, cis_mode, air) == (actual, POWER_LEVELS[-1])
         rssi = await read_rssi()
         if rssi is not None and last_rssi is not None:
             assert rssi - last_rssi == pytest.approx(applied, abs=3)
         previous, last_rssi = actual, rssi
-    await disconnect_cis(tester, link, handle)
+    await disconnect_cis(tester, link, handle, air)
     await link.disconnect()
 
 
@@ -571,14 +598,18 @@ async def respond_to_power_requests(tester, *, central, mode, compensated=False)
     link = await _power_link(tester, central=central, mode=mode)
     rounds = (0, 5, -5, 0) if compensated else (0,)
     if compensated:
-        original = await tester.command(hci.HCI_LE_Read_RF_Path_Compensation_Command())
+        original = await link.serve(
+            until=tester.ut.issue(hci.HCI_LE_Read_RF_Path_Compensation_Command())
+        )
         assert original.rf_tx_path_compensation_value == 0
     for offset in rounds:
         if compensated:
-            await tester.command(
-                hci.HCI_LE_Write_RF_Path_Compensation_Command(
-                    original.rf_tx_path_compensation_value + 10 * offset,
-                    original.rf_rx_path_compensation_value,
+            await link.serve(
+                until=tester.ut.issue(
+                    hci.HCI_LE_Write_RF_Path_Compensation_Command(
+                        original.rf_tx_path_compensation_value + 10 * offset,
+                        original.rf_rx_path_compensation_value,
+                    )
                 )
             )
         await _power_level_walk(
@@ -611,10 +642,11 @@ async def report_remote_minimum_and_maximum(tester, *, central):
     """
     link = await _power_link(tester, central=central)
     link.tx_power_dbm = -14
-    await tester.command(
+    enable = tester.ut.issue(
         hci.HCI_LE_Set_Transmit_Power_Reporting_Enable_Command(link.handle, 0, 1)
     )
     await _query_peer_power(link)
+    await link.serve(until=enable)
     link.on_receive = _answer_power_query(link, reported_power=link.tx_power_dbm)
     for initial, endpoint, delta, end_flag in (
         (-14, 4, 2, MAXIMUM_FLAG),
@@ -717,10 +749,11 @@ async def invalid_power_indication_phy(tester, *, central, phy):
         LL.TS.p28 4.13.4.13, Table 4.13-14; Core Vol 6, Part B, 5.1.18.
     """
     link = await _power_link(tester, central=central)
-    await tester.command(
+    enable = tester.ut.issue(
         hci.HCI_LE_Set_Transmit_Power_Reporting_Enable_Command(link.handle, 0, 1)
     )
     await _query_peer_power(link)
+    await link.serve(until=enable)
     await _continuous_data(link, 5 * INTERVAL * LL_CONN_INTERVAL_UNIT_US)
     delta = -2
     link.tx_power_dbm += delta
@@ -728,7 +761,7 @@ async def invalid_power_indication_phy(tester, *, central, phy):
         _indication(phy, 0, delta, link.tx_power_dbm), llid=LlId.CONTROL
     )
     await _continuous_data(link, 5 * INTERVAL * LL_CONN_INTERVAL_UNIT_US)
-    assert not any(isinstance(event, POWER_EVENT) for event in tester.events)
+    assert not any(isinstance(event, POWER_EVENT) for event in tester.ut.events)
     await link.disconnect()
 
 
@@ -807,11 +840,9 @@ async def read_remote_power(tester):
         LL.TS.p28 4.13.4.10, Table 4.13-10; Core Vol 6, Part B, 5.1.17.
     """
     link = await _power_link(tester, central=False)
-    await tester.command(
-        hci.HCI_LE_Read_Remote_Transmit_Power_Level_Command(link.handle, 1)
-    )
+    run = tester.ut.perform(_read_remote_power, link.handle, 1)
     await _query_peer_power(link)
-    event = await _event(link, POWER_EVENT, reason=2)
+    event = await link.serve(until=run)
     assert (event.status, event.connection_handle, event.phy) == (0, link.handle, 1)
     assert (event.delta, event.tx_power_level) == (0, link.tx_power_dbm)
     reject = await link.control(
@@ -846,8 +877,10 @@ async def report_local_minimum_and_maximum(tester, *, central):
         LL.TS.p28 4.13.4.12, Table 4.13-13; Core Vol 6, Part B, 5.1.17.
     """
     link = await _power_link(tester, central=central)
-    await tester.command(
-        hci.HCI_LE_Set_Transmit_Power_Reporting_Enable_Command(link.handle, 1, 0)
+    await link.serve(
+        until=tester.ut.issue(
+            hci.HCI_LE_Set_Transmit_Power_Reporting_Enable_Command(link.handle, 1, 0)
+        )
     )
 
     async def adjust(delta):
@@ -950,10 +983,12 @@ async def power_indication_after_compensation(tester, *, central):
         LL.TS.p28 4.13.4.16, Table 4.13-17; Core Vol 6, Part B, 5.1.18.
     """
     link = await _power_link(tester, central=central)
-    original = await tester.command(hci.HCI_LE_Read_RF_Path_Compensation_Command())
+    original = await link.serve(
+        until=tester.ut.issue(hci.HCI_LE_Read_RF_Path_Compensation_Command())
+    )
 
-    async def write_compensation(delta):
-        await tester.command(
+    def write_compensation(delta):
+        return tester.ut.issue(
             hci.HCI_LE_Write_RF_Path_Compensation_Command(
                 original.rf_tx_path_compensation_value + delta * 10,
                 original.rf_rx_path_compensation_value,
@@ -967,13 +1002,14 @@ async def power_indication_after_compensation(tester, *, central):
             samples.append(packet.rssi)
         return mean(samples)
 
-    await write_compensation(0)
+    await link.serve(until=write_compensation(0))
     _, _, old_power, _ = await _adjust_power(link, 0, 0)
     assert old_power != POWER_NOT_MANAGED
     previous_rssi = await received_power()
     for offset, delta in ((5, 5), (-5, -10)):
-        await write_compensation(offset)
+        write = write_compensation(offset)
         report = await link.control(Opcode.LL_POWER_CHANGE_IND)
+        await link.serve(until=write)
         _, phy, _, applied, new_power = struct.unpack('<BBBbb', report)
         assert (phy, applied, new_power) == (1, delta, old_power + delta)
         rssi = await received_power()
@@ -1156,12 +1192,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
-    collect_cases(PROCEDURES, radio_cases=PROCEDURES, radio=True),
+    collect_cases(PROCEDURES),
 )
 async def test_power_control(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/artifacts.md)
 
-Each test keeps its own logs and captures, so a failure can be traced from a Host's console through HCI to the simulated radio. This guide shows where a run writes them, what each file contains, and the order in which to read them when a test fails.
+Each test keeps its own logs and captures, so a failure can be traced from a Host's console through HCI to the simulated radio.
 
 ## Output directory
 

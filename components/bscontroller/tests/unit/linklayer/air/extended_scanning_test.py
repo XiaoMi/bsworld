@@ -47,6 +47,7 @@ from tests.unit.linklayer.air.harness import (
     PduType,
     address_of,
     hci,
+    scan_window,
 )
 
 Report = hci.HCI_LE_Extended_Advertising_Report_Event
@@ -669,7 +670,7 @@ def test_active_sends_aux_scan_req_and_reports_response(iut):
     iut.ut_rx_report(event_type=SCANNABLE, data=b'')
     iut.ut_rx_report(event_type=SCANNABLE | SCAN_RESPONSE, data=b'response')
     iut.ut_rx_q_is_empty()
-    assert iut.ll.scan_parameters.backoff.successes == 1
+    assert iut.ll.discovery.scan_parameters.backoff.successes == 1
 
 
 @pytest.mark.parametrize('spare_us', [-1, 0], ids=['overlaps-iso', 'fits'])
@@ -700,7 +701,7 @@ def test_aux_scan_requires_room_for_response_before_iso(iut, monkeypatch, spare_
     iut.lt_tx(scan_response(b'response'), channel=AUX_CHANNEL, at=response_start)
 
     active_scan = iut.link.scan
-    iut.call(iut.link.roles.scanning.run(active_scan, reservation.start_us))
+    iut.call(scan_window(iut.link, active_scan, reservation.start_us))
 
     iut.ut_rx_report(event_type=SCANNABLE, data=b'')
     if spare_us < 0:
@@ -739,7 +740,7 @@ def test_aux_scan_response_chain_stops_at_iso_reservation(iut, monkeypatch):
     )
     iut.lt_tx(chain(bytes(50)), channel=AUX_CHANNEL, after=AUX_OFFSET)
 
-    iut.call(iut.link.roles.scanning.run(iut.link.scan, reservation.start_us))
+    iut.call(scan_window(iut.link, iut.link.scan, reservation.start_us))
 
     iut.lt_rx(PduType.SCAN_REQ)
     iut.ut_rx_report(event_type=SCANNABLE, data=b'')
@@ -762,8 +763,9 @@ def test_reenable_starts_a_new_scan_period_during_an_exchange(iut, stage):
         3. Send a fresh advertising event and answer its scan request.
 
     Expected:
-        - Previously issued radio operations finish. The old exchange submits
-          no further radio work or reports and leaves the new backoff untouched.
+        - The radio operation the command preceded is not issued; the old
+          exchange submits no further radio work or reports and leaves the new
+          backoff untouched.
         - The next exchange delivers its advertisement and scan response.
     """
     scan(iut, active=True)
@@ -786,7 +788,7 @@ def test_reenable_starts_a_new_scan_period_during_an_exchange(iut, stage):
         'response': ('receive', 3),
         'response-chain': ('receive', 4),
     }[stage]
-    window = iut.link.roles.scanning.run(iut.link.scan, iut.now_us + WINDOW_US)
+    window = scan_window(iut.link, iut.link.scan, iut.now_us + WINDOW_US)
     with iut.pause_radio(window, method, occurrence=occurrence):
         if stage in ('request', 'response', 'response-chain'):
             iut.ut_rx_report(event_type=SCANNABLE, data=b'')
@@ -794,13 +796,13 @@ def test_reenable_starts_a_new_scan_period_during_an_exchange(iut, stage):
         started = iut.now_us
         random_state = iut.link.random.getstate()
         listens = len(iut.radio.listens)
-    assert len(iut.radio.listens) == listens + (method == 'receive')
+    assert len(iut.radio.listens) == listens
     assert iut.link.random.getstate() == random_state
-    assert iut.ll.scan_parameters.deadline_us == started + 200_000
-    assert iut.ll.scan_parameters.backoff.successes == 0
-    assert iut.ll.scan_parameters.backoff.failures == 0
+    assert iut.ll.discovery.scan_parameters.deadline_us == started + 200_000
+    assert iut.ll.discovery.scan_parameters.backoff.successes == 0
+    assert iut.ll.discovery.scan_parameters.backoff.failures == 0
     assert [tx.kind for tx in iut.lt_rx_all()] == (
-        [PduType.SCAN_REQ] if stage in ('request', 'response', 'response-chain') else []
+        [PduType.SCAN_REQ] if stage in ('response', 'response-chain') else []
     )
     iut.lt_script_is_consumed()
     iut.ut_rx_q_is_empty()
@@ -815,7 +817,7 @@ def test_reenable_starts_a_new_scan_period_during_an_exchange(iut, stage):
     iut.lt_rx(PduType.SCAN_REQ)
     iut.ut_rx_report(event_type=SCANNABLE, data=b'')
     iut.ut_rx_report(event_type=SCANNABLE | SCAN_RESPONSE, data=b'new')
-    assert iut.ll.scan_parameters.backoff.successes == 1
+    assert iut.ll.discovery.scan_parameters.backoff.successes == 1
     iut.ut_rx_q_is_empty()
 
 
@@ -933,7 +935,7 @@ def test_active_unmatched_scan_response_is_a_failure(iut, response):
     iut.run(WINDOW_US)
     iut.lt_rx(PduType.SCAN_REQ)
     assert len(iut.reports()) == 1
-    assert iut.ll.scan_parameters.backoff.failures == 1
+    assert iut.ll.discovery.scan_parameters.backoff.failures == 1
 
 
 def test_active_does_not_request_nonscannable(iut):
@@ -1005,7 +1007,7 @@ def test_duration_without_period_reports_scan_timeout(iut):
     scan(iut, duration=20)  # 200 ms
     iut.run(250_000)
     iut.ut_rx(hci.HCI_LE_Scan_Timeout_Event)
-    assert not iut.ll.scanning_enabled
+    assert not iut.ll.discovery.scanning_enabled
     count = len(iut.radio.listens)
     iut.run(WINDOW_US)
     assert len(iut.radio.listens) == count
@@ -1058,7 +1060,7 @@ def test_invalid_scan_restart_preserves_the_current_period(iut, duration, period
     )
     assert iut.link.scan is original and original.deadline_us == 50_000
     iut.ut(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0xFF, 65535, 1))
-    assert not iut.ll.scanning_enabled
+    assert not iut.ll.discovery.scanning_enabled
 
 
 @pytest.mark.parametrize('duplicates,report_count', [(1, 1), (2, 2)])
@@ -1268,7 +1270,7 @@ def test_extended_scan_bad_second_entry_commits_nothing(iut):
         ),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
     )
-    assert not iut.ll.scan_parameters.windows
+    assert not iut.ll.discovery.scan_parameters.windows
 
 
 # ---------------------------------------------------------------------------
@@ -1299,7 +1301,7 @@ def test_cancel_during_aux_follow_cannot_initiate_for_a_new_request(iut):
     create_extended_connection(iut)
     mode = AdvertisingMode.CONNECTABLE
     send_event(iut, primary(mode), auxiliary(mode=mode))
-    window = iut.link.roles.scanning.run(iut.link.initiating, iut.now_us + WINDOW_US)
+    window = scan_window(iut.link, iut.link.initiating, iut.now_us + WINDOW_US)
     with iut.pause_radio(window, 'receive', occurrence=2):
         iut.ut(hci.HCI_LE_Create_Connection_Cancel_Command())
         create_extended_connection(iut)
@@ -1412,7 +1414,7 @@ def test_aux_connect_without_valid_response_keeps_initiating(iut, response):
         iut.lt_tx(response, channel=AUX_CHANNEL)
     iut.run(WINDOW_US)
     iut.lt_rx(PduType.CONNECT_IND)
-    assert not iut.link.connections and iut.ll.initiating_enabled
+    assert not iut.link.connections and iut.link.initiating is not None
     iut.ut_rx_q_is_empty()
 
 

@@ -114,7 +114,7 @@ class LeScanningCommands(LeControllerContext):
 
         See Bluetooth Core 6.3, Vol 4, Part E, 7.8.10 and 7.8.64.
         """
-        if self.ll.scanning_enabled:
+        if self.ll.discovery.scanning_enabled:
             return hci.HCI_StatusReturnParameters(DISALLOWED)
         if scan_type not in (0, 1):
             return hci.HCI_StatusReturnParameters(INVALID)
@@ -128,7 +128,7 @@ class LeScanningCommands(LeControllerContext):
             return hci.HCI_StatusReturnParameters(INVALID)
         # Replace the saved configuration only after validation, converting
         # HCI's 0.625-ms interval/window units to scheduler microseconds.
-        status = self.ll.configure_scanning(
+        status = self.ll.discovery.configure_scanning(
             self._address(own),
             interval * HCI_LE_SCAN_INTERVAL_UNIT_US,
             window * HCI_LE_SCAN_INTERVAL_UNIT_US,
@@ -231,7 +231,7 @@ class LeScanningCommands(LeControllerContext):
             )
         ):
             return hci.HCI_StatusReturnParameters(INVALID)
-        status = self.ll.enable_scanning(
+        status = self.ll.discovery.enable_scanning(
             bool(enable),
             extended=extended,
             duration_us=duration_us,
@@ -293,7 +293,7 @@ class LeScanningCommands(LeControllerContext):
 
     def on_hci_le_clear_filter_accept_list_command(self, command):
         return hci.HCI_StatusReturnParameters(
-            self.ll.edit_filter(
+            self.ll.discovery.edit_filter(
                 None, False, self.controller.config.filter_accept_list_size
             )
         )
@@ -302,7 +302,7 @@ class LeScanningCommands(LeControllerContext):
         """Filter Accept List edits, disallowed while the list is in use (Vol 4, Part E,
         7.8.16, 7.8.17).
         """
-        if self.ll.filter_in_use():
+        if self.ll.discovery.filter_in_use():
             return hci.HCI_StatusReturnParameters(DISALLOWED)
         if command.address_type not in (
             hci.AddressType.PUBLIC_DEVICE,
@@ -319,7 +319,7 @@ class LeScanningCommands(LeControllerContext):
             command.address_type,
         )
         return hci.HCI_StatusReturnParameters(
-            self.ll.edit_filter(
+            self.ll.discovery.edit_filter(
                 address, add, self.controller.config.filter_accept_list_size
             )
         )
@@ -347,7 +347,7 @@ class LeScanningCommands(LeControllerContext):
             and -127 <= low <= high <= 20
             and command.timeout
         ):
-            status = self.ll.add_monitored_advertiser(
+            status = self.ll.discovery.add_monitored_advertiser(
                 command.address, low, high, command.timeout
             )
         return hci.HCI_StatusReturnParameters(status)
@@ -357,19 +357,19 @@ class LeScanningCommands(LeControllerContext):
         return hci.HCI_StatusReturnParameters(
             INVALID
             if command.address_type not in (0, 1)
-            else self.ll.remove_monitored_advertiser(command.address)
+            else self.ll.discovery.remove_monitored_advertiser(command.address)
         )
 
     def on_hci_le_clear_monitored_advertisers_list_command(self, _command):
         """Clear entries, including any pending loss timers (7.8.148)."""
-        self.ll.clear_monitored_advertisers()
+        self.ll.discovery.clear_monitored_advertisers()
         return hci.HCI_StatusReturnParameters(SUCCESS)
 
     def on_hci_le_enable_monitoring_advertisers_command(self, command):
         """Enable, disable or restart monitoring (Vol 4, Part E, 7.8.149)."""
         if command.enable not in (0, 1):
             return hci.HCI_StatusReturnParameters(INVALID)
-        self.ll.enable_advertiser_monitoring(bool(command.enable))
+        self.ll.discovery.enable_advertiser_monitoring(bool(command.enable))
         return hci.HCI_StatusReturnParameters(SUCCESS)
 
     def on_hci_le_read_monitored_advertisers_list_size_command(self, _command):
@@ -384,7 +384,7 @@ class LeScanningCommands(LeControllerContext):
         Command
         '''
         use_list = bool(command.options & SyncOptions.USE_PERIODIC_ADVERTISER_LIST)
-        status = self.ll.synchronization_status(
+        status = self.ll.discovery.synchronization_status(
             hci.Address(
                 bytes(command.advertiser_address), command.advertiser_address_type
             ),
@@ -416,7 +416,7 @@ class LeScanningCommands(LeControllerContext):
         # Reserve a free handle for acquisition; publish it as an established
         # sync only after receiving the periodic train.
         reports_enabled = not command.options & SyncOptions.REPORTING_INITIALLY_DISABLED
-        status = self.ll.start_synchronizing(
+        status = self.ll.discovery.start_synchronizing(
             PeriodicSyncConfig(
                 command.advertiser_address,
                 command.advertising_sid,
@@ -444,7 +444,7 @@ class LeScanningCommands(LeControllerContext):
 
     def _edit_periodic_list(self, command, add):
         """Periodic Advertiser List edits (Vol 4, Part E, 7.8.70, 7.8.71)."""
-        if self.ll.synchronizing:
+        if self.ll.discovery.synchronizing:
             return hci.HCI_StatusReturnParameters(DISALLOWED)
         if (
             command.advertiser_address_type
@@ -459,7 +459,7 @@ class LeScanningCommands(LeControllerContext):
             command.advertising_sid,
         )
         return hci.HCI_StatusReturnParameters(
-            self.ll.edit_periodic_list(
+            self.ll.discovery.edit_periodic_list(
                 key, add, self.controller.config.periodic_advertiser_list_size
             )
         )
@@ -480,7 +480,7 @@ class LeScanningCommands(LeControllerContext):
 
     def on_hci_le_clear_periodic_advertiser_list_command(self, command):
         return hci.HCI_StatusReturnParameters(
-            self.ll.edit_periodic_list(
+            self.ll.discovery.edit_periodic_list(
                 None, False, self.controller.config.periodic_advertiser_list_size
             )
         )
@@ -490,7 +490,7 @@ class LeScanningCommands(LeControllerContext):
         See Bluetooth spec Vol 4, Part E - 7.8.68 LE Periodic Advertising Create Sync
         Cancel Command
         '''
-        sync = self.ll.cancel_synchronizing()
+        sync = self.ll.discovery.cancel_synchronizing()
         if sync is None:
             return hci.HCI_StatusReturnParameters(DISALLOWED)
         self.on_sync_established(
@@ -501,7 +501,7 @@ class LeScanningCommands(LeControllerContext):
 
     def on_hci_le_periodic_advertising_terminate_sync_command(self, command):
         return hci.HCI_StatusReturnParameters(
-            self.ll.terminate_synchronization(command.sync_handle)
+            self.ll.discovery.terminate_synchronization(command.sync_handle)
         )
 
     def on_hci_le_set_periodic_sync_subevent_command(self, command):
@@ -515,7 +515,7 @@ class LeScanningCommands(LeControllerContext):
             if command.sync_handle > HCI_LE_SYNC_HANDLE_MAX
             or not 1 <= len(subevents) <= HCI_LE_PAWR_SYNC_SUBEVENTS_MAX
             or any(subevent >= LL_PAWR_SUBEVENTS_MAX for subevent in subevents)
-            else self.ll.set_sync_subevents(
+            else self.ll.discovery.set_sync_subevents(
                 command.sync_handle,
                 subevents,
                 include_tx_power=bool(
@@ -536,7 +536,7 @@ class LeScanningCommands(LeControllerContext):
             INVALID
             if command.sync_handle > HCI_LE_SYNC_HANDLE_MAX
             or len(command.response_data) > HCI_LE_PAWR_DATA_SIZE_MAX
-            else self.ll.set_response_data(
+            else self.ll.discovery.set_response_data(
                 command.sync_handle,
                 command.request_event,
                 command.request_subevent,
@@ -557,7 +557,7 @@ class LeScanningCommands(LeControllerContext):
         if command.enable & ~int(RECEIVE_ENABLE_BITS):
             return hci.HCI_StatusReturnParameters(UNSUPPORTED)
         return hci.HCI_StatusReturnParameters(
-            self.ll.configure_periodic_reports(
+            self.ll.discovery.configure_periodic_reports(
                 command.sync_handle,
                 enabled=bool(command.enable & ReceiveEnable.REPORTING_ENABLED),
                 filter_duplicates=bool(
@@ -572,7 +572,7 @@ class LeScanningCommands(LeControllerContext):
         Transfer Command
         '''
         return hci.HCI_StatusAndConnectionHandleReturnParameters(
-            self.ll.transfer_synchronization(
+            self.ll.discovery.transfer_synchronization(
                 command.connection_handle, command.service_data, command.sync_handle
             ),
             command.connection_handle,
@@ -584,7 +584,7 @@ class LeScanningCommands(LeControllerContext):
         Transfer Command
         '''
         return hci.HCI_StatusAndConnectionHandleReturnParameters(
-            self.ll.transfer_advertising(
+            self.ll.discovery.transfer_advertising(
                 command.connection_handle,
                 command.service_data,
                 command.advertising_handle,
@@ -634,13 +634,14 @@ class LeScanningCommands(LeControllerContext):
         '''
         status = (
             SUCCESS
-            if self.ll.connection_snapshot(command.connection_handle) is not None
+            if self.ll.connections.connection_snapshot(command.connection_handle)
+            is not None
             else hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
         )
         if status == SUCCESS:
             status, config = self._transfer_config(command)
             if config is not None:
-                status = self.ll.configure_sync_transfer(
+                status = self.ll.discovery.configure_sync_transfer(
                     command.connection_handle, config
                 )
         return hci.HCI_StatusAndConnectionHandleReturnParameters(
@@ -656,5 +657,5 @@ class LeScanningCommands(LeControllerContext):
         '''
         status, config = self._transfer_config(command)
         if config is not None:
-            self.ll.configure_default_sync_transfer(config)
+            self.ll.discovery.configure_default_sync_transfer(config)
         return hci.HCI_StatusReturnParameters(status)

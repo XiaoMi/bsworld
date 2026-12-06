@@ -69,7 +69,30 @@ python -m pytest tests/qualification -k 'LL/DDI/SCN/BV-88-C' -v -rs
 
 # List the regression tests.
 python -m pytest tests/qualification --collect-only -q -k 'not HCI/ and not LL/'
+
+# Run with the IUT reading the tester's messages every 33 ms instead of 100 ms.
+BSIM_IUT_STEP_US=33000 python -m pytest tests/qualification -n auto --dist worksteal -q
 ```
+
+## HCI latency
+
+The IUT is the Controller. Each air case uses a Lower Tester and an Upper Tester on one simulation clock.
+
+- The Lower Tester, `tester`, drives the air on its PHY device. [air_tester.py](air_tester.py) manages RF I/O and timed roles. [packets.py](packets.py) builds and decodes raw PDUs and computes channel selection, the CRC, airtime and window widening without the Controller's code. Every Lower Tester frame carries the Lower Tester's CRC, inverted in the invalid-CRC stimuli, and each frame its radio accepts must carry the CRC it computes. The test function is its sequence.
+- The Upper Tester, `tester.ut`, drives the IUT's HCI. Its test-facing HCI API lives in [hci_tester.py](hci_tester.py) and its in-thread runner lives in [upper_tester.py](upper_tester.py). It performs predefined HCI steps, `async def steps(ut, ...)`, at the IUT's HCI, on the IUT's thread and time: `tester.ut.perform(steps, ..., at_us=)` has it perform them at a set IUT time and returns at once. `tester.ut.command()`, `issue()` and `send()` are the steps of one command or packet. Steps that must react to an event within milliseconds of a radio event take the event on the IUT's side: a PAwR response in its response slot (`pawr.respond`), ACL data for one connection event, ISO SDUs as an audio Host streams them (`iso.IsoSource`).
+
+HCI defines no latency, so a case must not depend on when the IUT acts on a command. While the test waits for the Upper Tester or the IUT, the Lower Tester keeps up the roles it names, as a conformance tester's Lower Tester does with no test step due: `tester.serve(link, cis, until=run)`, or the `serving=` keyword of `tester.ut.command()`, `event()`, `expect()` and `finish()`. A role is a connection, a CIS, a periodic train, a BIG, or advertising. Such a wait fails if it does not name every role the Lower Tester keeps up. A test step that observes the IUT's air after a command serves events until the IUT acts, instead of expecting the IUT to act in a given event. The Lower Tester judges the outcome on air.
+
+Both HCI drivers accept a `within_us` budget. Direct HCI tests use wall time and air tests use simulation time. `serving=` takes RF roles in air tests.
+
+A request of the test reaches the Upper Tester at an exact IUT time, one handoff later at the earliest (`tester.ut.handoff_us`). The IUT reads the tester's requests once per step of simulation time. The step therefore changes only the run time: the results, the IUT's air and its HCI, with their times, are the same at any step. Check a change at steps that are not multiples of each other, such as 100 and 33 ms. The handoff sets when the Upper Tester starts its steps: with a longer one, observation windows measured from a Lower Tester step can expire. Use the default handoff for a full qualification run.
+
+## Environment
+
+- `BSIM_OUT_PATH`: the BabbleSim build. Without it, the air cases skip.
+- `BSIM_IUT_STEP_US`: the IUT's step, in microseconds of simulation time; at most the handoff. Default 100000, the Controller's own step.
+- `BSIM_IUT_HANDOFF_US`: the handoff, in microseconds of simulation time. Default 128000.
+- `BSIM_SCAN_MAX_CODED_RANGE_M`: the LE Coded scan range, in meters, for cases that model propagation delay. Default 0, for colocated devices.
 
 ## Interpreting results
 

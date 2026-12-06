@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/development.md)
 
-This guide is for changing BSWorld: which test suites cover which code, the code and documentation rules, and what CI and releases do. Set up the checkout and BabbleSim as in the [README](../README.md#install), and run the commands from the repository root with `.venv` active.
+Set up the checkout and BabbleSim as in the [README](../README.md#install), and run the commands from the repository root with `.venv` active.
 
 ## Tests
 
@@ -15,6 +15,8 @@ This guide is for changing BSWorld: which test suites cover which code, the code
 | Components | `pytest` in `components/<name>` | See [BS2G4PHY](../components/bs2g4phy/README.md#develop-from-source), [BSClock](../components/bsclock/README.md#develop-from-source), [BSController](../components/bscontroller/README.md#develop-from-source) and [BSUML](../components/bsuml/README.md#develop-from-source) |
 
 Without `--require-integration`, a UML test whose kernel, root filesystem or Host program is missing is skipped. With it, any skipped integration test fails the run.
+
+BSWorld's Guest adapter, its Virtio Bluetooth and console devices, and its scheduling on the BabbleSim clock are in [src/bsworld/uml](../src/bsworld/uml). The time-travel calendar and the vhost-user backend are in [BSUML](../components/bsuml/README.md). Their unit tests run without a kernel: `pytest tests/unit/uml`, and `pytest` in `components/bsuml`.
 
 Measure unit-test coverage of `src/bsworld` with branch coverage:
 
@@ -54,6 +56,8 @@ These guides have a Chinese edition, which must change in the same pull request 
 
 All other documentation, including everything under `components/`, is English only.
 
+Read [Simulation architecture](architecture.md) when changing scheduling or resource ownership.
+
 ## CI
 
 Pull requests to `main` and pushes to `main` run these workflows.
@@ -61,9 +65,9 @@ Pull requests to `main` and pushes to `main` run these workflows.
 | Workflow | Runs |
 |---|---|
 | `Checks` | Ruff, `tests/unit`, and the BSClock, BS2G4PHY and BSUML tests |
-| `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, its Bumble samples, and two coexistence runs whose captures must match |
+| `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, BSClock and BS2G4PHY PHY integration tests, and its Bumble samples |
 | `UML image` | Builds the Docker image and runs `tests/integration` and the BSUML sample in it. Uploads the reports, logs and captures as `bsworld-results-uml-<run-id>-<attempt>` for 14 days. |
-| `PyPI` | Builds the component distributions and runs `twine check --strict` |
+| `PyPI` | Builds the component distributions and runs `twine check --strict`, then installs all the wheels into one clean environment, runs `pip check` and imports each package |
 
 ## Releases
 
@@ -77,6 +81,6 @@ A published GitHub release acts on its tag.
 | `bsuml-v<version>` | Publishes `bsuml` to PyPI |
 | `v<version>` | Adds the tag to the Docker image that CI built for the tagged commit |
 
-A component tag must match `version` in that component's `pyproject.toml`, and the package publishes from the `pypi-<package>` environment. PyPI rejects a version that already exists, so raise the version before releasing a change to a component's code or README.
+A component tag must match `version` in that component's `pyproject.toml`, and the package publishes from the `pypi-<package>` environment. PyPI rejects a version that already exists, so raise the version before releasing a change to a component's code or README. BSClock depends on BS2G4PHY, and BSController on both: publish a new BS2G4PHY before the BSClock that needs it, and both before such a BSController.
 
 A `v<version>` release needs the `sha-<commit>` image, which exists once CI has passed for that commit on `main`.

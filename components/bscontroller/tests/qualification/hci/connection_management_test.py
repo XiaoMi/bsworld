@@ -19,15 +19,15 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.peer import PeerLink, establish, exchange_iut_features
-from tests.qualification.tester import (
+from tests.qualification.hci_tester import create_connection
+from tests.qualification.packets import (
     PEER_ADDRESS,
     LinkParameters,
     adv_pdu,
     aux_pointer,
-    create_connection,
     ext_pdu,
 )
+from tests.qualification.peer import PeerLink, establish, exchange_iut_features
 
 ErrorCode = hci.HCI_ErrorCode
 PUBLIC_PEER = hci.Address(bytes(PEER_ADDRESS), hci.AddressType.PUBLIC_DEVICE)
@@ -61,7 +61,9 @@ async def read_phy(tester):
         Source reference [9], Section 7.8.47.
     """
     link = await establish(tester)
-    result = await tester.command(hci.HCI_LE_Read_PHY_Command(link.handle))
+    result = await tester.ut.command(
+        hci.HCI_LE_Read_PHY_Command(link.handle), serving=(link,)
+    )
     assert result.connection_handle == link.handle
     assert result.tx_phy == result.rx_phy == Phy.LE_1M
     await link.disconnect()
@@ -85,7 +87,7 @@ async def unsupported_initiating_phys(tester):
         Pass verdict: every unsupported bit is rejected with 0x11, the matching
         opcode and one credit in Command Status. The source explicitly passes
         without stimuli if all eight bits are supported; that branch does not
-        apply to this DUT.
+        apply to this IUT.
 
     Source Correction:
         The prose, Figure 4.139 and verdict name Command Complete. Core Vol 4,
@@ -100,7 +102,7 @@ async def unsupported_initiating_phys(tester):
     supported = hci.PhyBit.LE_1M | hci.PhyBit.LE_2M | hci.PhyBit.LE_CODED
     for bit in range(8):
         if not supported & (1 << bit):
-            await tester.command(
+            await tester.ut.command(
                 create_connection(extended=True, initiating_phys=1 << bit),
                 ErrorCode.UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE_ERROR,
             )
@@ -155,8 +157,8 @@ async def cancel_without_pending_attempt(tester, *, extended=False):
         if extended
         else hci.HCI_LE_Connection_Complete_Event
     )
-    await tester.masks(le=1 << (complete.subevent_code - 1))
-    await tester.command(
+    await tester.ut.masks(le=1 << (complete.subevent_code - 1))
+    await tester.ut.command(
         hci.HCI_LE_Create_Connection_Cancel_Command(),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
     )
@@ -168,9 +170,10 @@ async def cancel_without_pending_attempt(tester, *, extended=False):
         advertising_channels=LL_ADV_PRIMARY_CHANNELS,
         connection_complete_event=complete,
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Create_Connection_Cancel_Command(),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
+        serving=(link,),
     )
     await link.disconnect(local=True)
 
@@ -222,7 +225,7 @@ async def reject_connected_peer(tester, *, extended=False):
         if extended
         else hci.HCI_LE_Connection_Complete_Event
     )
-    await tester.masks(le=1 << (complete.subevent_code - 1))
+    await tester.ut.masks(le=1 << (complete.subevent_code - 1))
     link = await establish(
         tester,
         central=True,
@@ -233,16 +236,17 @@ async def reject_connected_peer(tester, *, extended=False):
     )
     for channel in LL_ADV_PRIMARY_CHANNELS:
         await tester.transmit(channel, adv_pdu(address=PUBLIC_PEER))
-    result = await tester.command(
+    result = await tester.ut.command(
         create_connection(
             extended=extended,
             peer_address=PUBLIC_PEER,
             peer_address_type=PUBLIC_PEER.address_type,
         ),
         (ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR, ErrorCode.SUCCESS),
+        serving=(link,),
     )
     if result.status == ErrorCode.SUCCESS:
-        event = await tester.event(complete)
+        event = await tester.ut.event(complete, serving=(link,))
         assert type(event) is complete
         assert event.status == ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR
     await link.exchange()
@@ -274,7 +278,7 @@ async def privacy_timeout_during_connection_response(tester):
         Core Vol 4, Part E, 7.7.65.10; Vol 6, Part B, 4.4.4.2 and 6.4.
     """
     await privacy_peer.add_peer(tester, device=True)
-    await tester.command(create_connection(extended=True, own_address_type=2))
+    await tester.ut.command(create_connection(extended=True, own_address_type=2))
     rotated = privacy_peer.private_address(privacy_peer.PEER_IRK, 0x512345)
     for attempt in range(20):
         start = tester.radio.now_us + 1000
@@ -314,7 +318,7 @@ async def privacy_timeout_during_connection_response(tester):
             ),
             start_us=request.end_us + LL_IFS_US,
         )
-        event = await tester.event(hci.HCI_LE_Enhanced_Connection_Complete_Event)
+        event = await tester.ut.event(hci.HCI_LE_Enhanced_Connection_Complete_Event)
         assert event.status == 0 and event.role == hci.Role.CENTRAL
         assert event.peer_address == PEER_ADDRESS and event.peer_address_type == 3
         assert event.peer_resolvable_private_address == rotated
@@ -349,15 +353,18 @@ async def peer_sca_unsupported(tester):
         HCI.TS.p39, HCI/CM/BV-07-C, Section 4.13, Figure 4.140.
     """
     rejected = ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR
-    await tester.masks()
+    await tester.ut.masks()
     link = await establish(tester, central=True)
     await exchange_iut_features(tester, link)
-    status = await tester.command(
+    status = await tester.ut.command(
         hci.HCI_LE_Request_Peer_SCA_Command(link.handle),
         (ErrorCode.SUCCESS, rejected),
+        serving=(link,),
     )
     if status.status == ErrorCode.SUCCESS:
-        completion = await tester.event(hci.HCI_LE_Request_Peer_SCA_Complete_Event)
+        completion = await tester.ut.event(
+            hci.HCI_LE_Request_Peer_SCA_Complete_Event, serving=(link,)
+        )
         assert (completion.status, completion.connection_handle) == (
             rejected,
             link.handle,
@@ -446,23 +453,21 @@ RADIO_CASES = tuple(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES, radio_cases=RADIO_CASES),
 )
 async def test_connection_management_commands(
-    hci_dut, identifier, description, procedure, parameters, marks
+    hci_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(hci_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(hci_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES, radio_cases=RADIO_CASES, radio=True),
 )
 async def test_connection_management_radio(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

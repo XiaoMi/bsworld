@@ -13,8 +13,8 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.hci.capabilities import COMMAND_BITS
+from tests.qualification.packets import LOWER_PERIPHERAL_PUBLIC_ADDRESS
 from tests.qualification.peer import establish
-from tests.qualification.tester import LOWER_PERIPHERAL_PUBLIC_ADDRESS
 
 ErrorCode = hci.HCI_ErrorCode
 RADIO_CASES = {'HCI/CIN/BV-14-C'}
@@ -55,7 +55,7 @@ async def read_local_supported_commands(tester):
         HCI.TS.p39.pdf, Section 4.6.1, HCI/CIN/BV-03-C, Table 4.10 and Figure 4.17;
         PDF/printed pages 49-50; source [1] 7.4.2 and [2] LE Command Tables.
     """
-    result = await tester.command(hci.HCI_Read_Local_Supported_Commands_Command())
+    result = await tester.ut.command(hci.HCI_Read_Local_Supported_Commands_Command())
     expected = bytearray(64)
     for octet, bit in COMMAND_BITS.values():
         expected[octet] |= 1 << bit
@@ -85,7 +85,7 @@ async def read_local_version_information(tester):
         HCI.TS.p39.pdf, standalone HCI/CIN/BV-04-C, Figure 4.18;
         PDF/printed pages 50-51; source [1] HCI 7.4.1.
     """
-    result = await tester.command(hci.HCI_Read_Local_Version_Information_Command())
+    result = await tester.ut.command(hci.HCI_Read_Local_Version_Information_Command())
     assert (
         result.hci_version,
         result.hci_subversion,
@@ -112,7 +112,7 @@ async def read_public_key_validation_feature(tester):
         HCI.TS.p39, HCI/CIN/BV-09-C, 4.6.1, Figure 4.21.
         Core Vol 4, Part E, 7.8.3 and Vol 6, Part B, 4.6.26.
     """
-    result = await tester.command(hci.HCI_LE_Read_Local_Supported_Features_Command())
+    result = await tester.ut.command(hci.HCI_LE_Read_Local_Supported_Features_Command())
     assert int.from_bytes(result.le_features, 'little') & (1 << 27)
 
 
@@ -121,7 +121,7 @@ async def read_local_le_features(tester):
 
     Initial Condition:
         The IUT has no Lower Tester connection. EXPECTED_LE_FEATURES declares
-        the selected DUT capabilities independently of the Controller's code.
+        the selected IUT capabilities independently of the Controller's code.
 
     Test Steps:
         The source uses the unnumbered MSC in Figure 4.22:
@@ -129,7 +129,7 @@ async def read_local_le_features(tester):
         - The IUT returns Command Complete with Status = Success (0x00),
           the corresponding opcode, a command credit and LE_Features.
         Compare the feature field against EXPECTED_LE_FEATURES, the independent
-        declaration of this DUT's supported LL capabilities.
+        declaration of this IUT's supported LL capabilities.
 
     Expected Outcome:
         Pass verdict: the Features field contains exactly the supported features
@@ -140,7 +140,7 @@ async def read_local_le_features(tester):
         HCI/CIN/BV-12-C; PDF/printed page 56, Figure 4.22.
         Source reference [1], Section 7.8.3; [20], Table 2.1 (LL ICS mapping).
     """
-    result = await tester.command(hci.HCI_LE_Read_Local_Supported_Features_Command())
+    result = await tester.ut.command(hci.HCI_LE_Read_Local_Supported_Features_Command())
     assert result.le_features == EXPECTED_LE_FEATURES
 
 
@@ -174,14 +174,14 @@ async def accept_list_capacity(tester):
         HCI/CIN/BV-06-C, Figure 4.19; PDF/printed pages 51-52.
         Source reference [8], Section 7.8.17.
     """
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
     size = (
-        await tester.command(hci.HCI_LE_Read_Filter_Accept_List_Size_Command())
+        await tester.ut.command(hci.HCI_LE_Read_Filter_Accept_List_Size_Command())
     ).filter_accept_list_size
     assert size > 0
     for index in range(size + 1):
         address = hci.Address((index + 1).to_bytes(6, 'little'), 0)
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, address),
             (
                 ErrorCode.SUCCESS
@@ -189,12 +189,12 @@ async def accept_list_capacity(tester):
                 else ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR
             ),
         )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Remove_Device_From_Filter_Accept_List_Command(
             0, hci.Address(size.to_bytes(6, 'little'), 0)
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(
             0, hci.Address((size + 2).to_bytes(6, 'little'), 0)
         )
@@ -230,7 +230,9 @@ async def read_rssi(tester):
         Source reference [12], Section 7.5.4; Table 4.13 selects LE PHY.
     """
     link = await establish(tester, peer_address=LOWER_PERIPHERAL_PUBLIC_ADDRESS)
-    result = await tester.command(hci.HCI_Read_RSSI_Command(link.handle))
+    result = await tester.ut.command(
+        hci.HCI_Read_RSSI_Command(link.handle), serving=(link,)
+    )
     assert result.handle == link.handle and -127 <= result.rssi <= 20
     await link.disconnect()
 
@@ -326,7 +328,7 @@ async def read_all_local_supported_features(tester):
     Reference:
         HCI.TS.p39, Section 4.6, HCI/CIN/BV-15-C, PDF pages 56-57.
     """
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Read_All_Local_Supported_Features_Command()
     )
     assert result.max_page == 1
@@ -343,23 +345,21 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES, radio_cases=RADIO_CASES),
 )
 async def test_controller_information_commands(
-    hci_dut, identifier, description, procedure, parameters, marks
+    hci_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(hci_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(hci_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES, radio_cases=RADIO_CASES, radio=True),
 )
 async def test_controller_information_radio(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

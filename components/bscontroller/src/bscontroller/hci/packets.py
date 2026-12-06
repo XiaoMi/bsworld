@@ -43,7 +43,7 @@ from bscontroller.address import Address, AddressType, OwnAddressType
 from bscontroller.address import PrivacyMode as _PrivacyMode
 from bscontroller.colors import color
 from bscontroller.errors import ErrorCode as HCI_ErrorCode
-from bscontroller.errors import InvalidArgumentError, InvalidPacketError, ProtocolError
+from bscontroller.errors import InvalidArgumentError, InvalidPacketError
 from bscontroller.linklayer.state import Role
 from bscontroller.serialization import (
     FieldMetadata,
@@ -69,41 +69,11 @@ def hci_command_op_code(ogf, ocf):
     return ogf << 10 | ocf
 
 
-def hci_vendor_command_op_code(ocf):
-    return hci_command_op_code(HCI_VENDOR_OGF, ocf)
-
-
 def key_with_value(dictionary, target_value):
     for key, value in dictionary.items():
         if value == target_value:
             return key
     return None
-
-
-def indent_lines(string):
-    return '\n'.join(['  ' + line for line in string.split('\n')])
-
-
-def map_null_terminated_utf8_string(utf8_bytes: bytes) -> str | bytes:
-    try:
-        terminator = utf8_bytes.find(0)
-        if terminator < 0:
-            terminator = len(utf8_bytes)
-        return utf8_bytes[0:terminator].decode('utf8')
-    except UnicodeDecodeError:
-        return utf8_bytes
-
-
-def phy_list_to_bits(phys: Iterable[Phy] | None) -> int:
-    if phys is None:
-        return 0
-
-    phy_bits = 0
-    for phy in phys:
-        if phy not in HCI_LE_PHY_TYPE_TO_BIT:
-            raise InvalidArgumentError('invalid PHY')
-        phy_bits |= 1 << HCI_LE_PHY_TYPE_TO_BIT[phy]
-    return phy_bits
 
 
 # -----------------------------------------------------------------------------
@@ -689,23 +659,11 @@ HCI_ACL_PB_CONTINUATION = 1
 HCI_ACL_PB_FIRST_FLUSHABLE = 2
 HCI_ACK_PB_COMPLETE_L2CAP = 3
 
-HCI_LE_PHY_NAMES: dict[int, str] = {
-    Phy.LE_1M: 'LE 1M',
-    Phy.LE_2M: 'LE 2M',
-    Phy.LE_CODED: 'LE Coded',
-}
-
 HCI_LE_1M_PHY_BIT = 0
 HCI_LE_2M_PHY_BIT = 1
 HCI_LE_CODED_PHY_BIT = 2
 
 HCI_LE_PHY_BIT_NAMES = ['LE_1M_PHY', 'LE_2M_PHY', 'LE_CODED_PHY']
-
-HCI_LE_PHY_TYPE_TO_BIT: dict[Phy, int] = {
-    Phy.LE_1M: HCI_LE_1M_PHY_BIT,
-    Phy.LE_2M: HCI_LE_2M_PHY_BIT,
-    Phy.LE_CODED: HCI_LE_CODED_PHY_BIT,
-}
 
 
 class PhyBit(SpecableFlag):
@@ -752,41 +710,6 @@ class CsSnr(SpecableEnum):
     SNR_27_DB = 0x03
     SNR_30_DB = 0x04
     NOT_APPLIED = 0xFF
-
-
-class CsDoneStatus(SpecableEnum):
-    ALL_RESULTS_COMPLETED = 0x00
-    PARTIAL = 0x01
-    ABORTED = 0x0F
-
-
-class CsProcedureAbortReason(SpecableEnum):
-    NO_ABORT = 0x00
-    LOCAL_HOST_OR_REMOTE_REQUEST = 0x01
-    CHANNEL_MAP_UPDATE_INSTANT_PASSED = 0x02
-    UNSPECIFIED = 0x0F
-
-
-class CsSubeventAbortReason(SpecableEnum):
-    NO_ABORT = 0x00
-    LOCAL_HOST_OR_REMOTE_REQUEST = 0x01
-    NO_CS_SYNC_RECEIVED = 0x02
-    SCHEDULING_CONFLICT_OR_LIMITED_RESOURCES = 0x03
-    UNSPECIFIED = 0x0F
-
-
-# Bluetooth 6.3 CS Enhancements — bits inside the 2-byte `subfeatures_supported`
-# field of the CS Read (Local|Remote) Supported Capabilities V2 reply. Mirrors
-# BT_HCI_LE_CS_SUBFEATURE_* masks from Nordic hci_types.h:3934.
-class CsSubfeature(enum.IntFlag):
-    CS_IPT_REFLECTOR = 1 << 4  # Inline PCT capable as reflector
-
-
-# Values for the `cs_enhancements` byte of HCI_LE_CS_Create_Config command.
-# See Bluetooth spec @ 7.8.137: bit 0 enables IPT in the CS reflector; the
-# other bits are reserved.
-class CsEnhancements(enum.IntFlag):
-    INLINE_PCT = 0x01
 
 
 # For Backward Compatibility.
@@ -1092,34 +1015,6 @@ class HCI_Constant:
     def error_name(status):
         return HCI_ERROR_NAMES.get(status, f'0x{status:02X}')
 
-    @staticmethod
-    def role_name(role: int) -> str:
-        return Role(role).name
-
-    @staticmethod
-    def le_phy_name(phy):
-        return HCI_LE_PHY_NAMES.get(phy, str(phy))
-
-
-# -----------------------------------------------------------------------------
-class HCI_Error(ProtocolError):
-    def __init__(self, error_code):
-        super().__init__(
-            error_code,
-            error_namespace='hci',
-            error_name=HCI_Constant.error_name(error_code),
-        )
-
-
-# -----------------------------------------------------------------------------
-class HCI_StatusError(ProtocolError):
-    def __init__(self, response):
-        super().__init__(
-            response.status,
-            error_namespace=HCI_Command.command_name(response.command_opcode),
-            error_name=HCI_Constant.status_name(response.status),
-        )
-
 
 # -----------------------------------------------------------------------------
 # Generic HCI object
@@ -1141,11 +1036,6 @@ class HCI_Object:
         else:
             for field_name, field_value in zip(fields, values):
                 setattr(hci_object, field_name, field_value)
-
-    @staticmethod
-    def init_from_bytes(hci_object, data, offset, fields):
-        parsed = HCI_Object.dict_from_bytes(data, offset, fields)
-        HCI_Object.init_from_fields(hci_object, parsed.keys(), parsed.values())
 
     @staticmethod
     def parse_field(data: bytes, offset: int, field_type: FieldSpec):
@@ -1738,11 +1628,6 @@ class HCI_StatusReturnParameters(HCI_ReturnParameters):
 class HCI_GenericStatusReturnParameters(HCI_StatusReturnParameters):
     fields = [('status', 1), ('data', '*')]
     data: bytes = field(metadata=metadata('*'))
-
-
-@dataclasses.dataclass
-class HCI_StatusAndAddressReturnParameters(HCI_StatusReturnParameters):
-    bd_addr: Address = field(metadata=metadata(Address.parse_address))
 
 
 @dataclasses.dataclass
@@ -4874,9 +4759,8 @@ class HCI_LE_CS_Create_Config_Command(HCI_AsyncCommand):
     channel_selection_type: int = field(metadata=ChannelSelectionType.type_metadata(1))
     ch3c_shape: int = field(metadata=Ch3cShape.type_metadata(1))
     ch3c_jump: int = field(metadata=metadata(1))
-    # Bluetooth 6.3 CS Enhancements — last byte of the command was called
-    # "reserved" pre-6.3. Bit 0 (`CsEnhancements.INLINE_PCT`) enables IPT in
-    # the CS reflector. Set to zero for 6.0 behavior.
+    # Bluetooth 6.3 CS Enhancements: the last byte was reserved before 6.3.
+    # Bit 0 enables Inline PCT in the CS reflector; zero keeps 6.0 behavior.
     cs_enhancements: int = field(metadata=metadata(1))
 
 
@@ -5085,7 +4969,6 @@ class HCI_Event(HCI_Packet):
     hci_packet_type = HCI_EVENT_PACKET
     event_names: dict[int, str] = {}
     event_classes: dict[int, type[HCI_Event]] = {}
-    vendor_factories: list[Callable[[bytes], HCI_Event | None]] = []
     event_code: int
     fields: Fields = ()
     _parameters: bytes = b''
@@ -5133,29 +5016,6 @@ class HCI_Event(HCI_Packet):
     def register_events(symbols: dict[str, Any]) -> None:
         HCI_Event.event_names.update(HCI_Event.event_map(symbols))
 
-    @staticmethod
-    def registered(event_class):
-        event_class.name = event_class.__name__.upper()
-        event_class.event_code = key_with_value(HCI_Event.event_names, event_class.name)
-        if event_class.event_code is None:
-            raise KeyError(f'event {event_class.name} not found in event_names')
-
-        # Register a factory for this class
-        HCI_Event.event_classes[event_class.event_code] = event_class
-
-        return event_class
-
-    @classmethod
-    def add_vendor_factory(cls, factory: Callable[[bytes], HCI_Event | None]) -> None:
-        cls.vendor_factories.append(factory)
-
-    @classmethod
-    def remove_vendor_factory(
-        cls, factory: Callable[[bytes], HCI_Event | None]
-    ) -> None:
-        if factory in cls.vendor_factories:
-            cls.vendor_factories.remove(factory)
-
     @classmethod
     def from_bytes(cls, packet: bytes) -> HCI_Event:
         event_code = packet[1]
@@ -5185,14 +5045,6 @@ class HCI_Event(HCI_Packet):
                     subevent_code=subevent_code, parameters=parameters
                 )
         elif event_code == HCI_VENDOR_EVENT:
-            # Invoke all the registered factories to see if any of them can handle
-            # the event
-            for vendor_factory in cls.vendor_factories:
-                if event := vendor_factory(parameters):
-                    return event
-
-            # No factory, or the factory could not create an instance,
-            # return a generic vendor event
             return HCI_Vendor_Event(data=parameters)
         else:
             subclass = HCI_Event.event_classes.get(event_code)
@@ -5320,18 +5172,6 @@ class HCI_Extended_Event(HCI_Event):
     @classmethod
     def register_subevents(cls, symbols: dict[str, Any]) -> None:
         cls.subevent_names.update(cls.subevent_map(symbols))
-
-    @classmethod
-    def subclass_from_parameters(cls, parameters: bytes) -> HCI_Extended_Event | None:
-        """
-        Factory method that parses the subevent code, finds a registered subclass,
-        and creates an instance if found.
-        """
-        subevent_code = parameters[0]
-        if subclass := cls.subevent_classes.get(subevent_code):
-            return subclass.from_parameters(parameters)
-
-        return None
 
     @classmethod
     def from_parameters(cls, parameters: bytes) -> Self:

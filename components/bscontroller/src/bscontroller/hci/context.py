@@ -59,7 +59,7 @@ class LeControllerContext(LeControllerEvents):
 
     @property
     def scan_parameters(self):
-        return self.ll.scan_parameters
+        return self.ll.discovery.scan_parameters
 
     @property
     def host_channel_map(self):

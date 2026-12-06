@@ -1,35 +1,75 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the Zephyr native_sim shell in a UML guest with a Bumble peer."""
+"""Run the Zephyr native_sim shell in a UML guest with a Bumble peer.
 
-from contextlib import AsyncExitStack, asynccontextmanager
+Each fixture configures and starts the topology on wall time, then returns a
+``ZephyrScenario``. ``await zephyr.run(main)`` opens the guest and the Bumble
+peers in the simulation thread and runs ``main(peer)`` there.
+"""
+
+from collections.abc import Awaitable, Callable
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+)
 from pathlib import Path
 from random import Random
 from types import SimpleNamespace
+from typing import TypeVar
 
 import pytest_asyncio
 from bumble import crypto, pairing
-from bumble.device import DeviceConfiguration
+from bumble.device import Device, DeviceConfiguration
 from bumble.gatt import GATT_CENTRAL_ADDRESS_RESOLUTION__CHARACTERISTIC, Characteristic
 from bumble.keys import MemoryKeyStore
 from bumble.profiles.gap import GenericAccessService
-from tests.integration.uml.bumble_peer import open_bumble_device
+from tests.integration.uml.bumble_peer import open_bumble_host
 from tests.integration.uml.common import (
     add_uml_controller,
     open_uml_guest,
     require_guest_program,
 )
+from tests.integration.uml.zephyr.peer import PERIODIC_ADVERTISER_ADDRESS
 from tests.integration.uml.zephyr.shell import initialize_shell
 
+from bsworld.topology import BluetoothTopology
+
 _LOG_SUBDIR = Path("uml/zephyr")
-PERIODIC_ADVERTISER_ADDRESS = "F0:F1:F2:F3:F4:03"
+
+T = TypeVar("T")
 
 
-@asynccontextmanager
-async def _open_peers(
-    topo, monkeypatch, *, with_periodic_advertiser=False, bumble_config=None
-):
+class ZephyrScenario:
+    """A started topology with a Zephyr shell guest and Bumble peers to open."""
+
+    def __init__(
+        self,
+        topo: BluetoothTopology,
+        open_peers: Callable[[], AbstractAsyncContextManager[SimpleNamespace]],
+    ) -> None:
+        self.topo = topo
+        self._open_peers = open_peers
+
+    async def run(self, main: Callable[[SimpleNamespace], Awaitable[T]]) -> T:
+        """Open the peers in the simulation thread and return ``main(peer)``."""
+
+        async def simulate() -> T:
+            async with self._open_peers() as peer:
+                return await main(peer)
+
+        return await self.topo.run(simulate)
+
+
+async def _start(
+    topo,
+    monkeypatch,
+    *,
+    with_periodic_advertiser=False,
+    bumble_config=None,
+    prepare: Callable[[Device], Awaitable[None]] | None = None,
+) -> ZephyrScenario:
     # Fixed test inputs include Bumble's SMP nonces and P-256 key.
     random = Random(42)
     monkeypatch.setattr(crypto, "r", lambda: random.randbytes(16))
@@ -55,58 +95,66 @@ async def _open_peers(
     topo.set_channel_attenuation(default_db=45)
     await topo.start()
 
-    async with AsyncExitStack() as stack:
-        shell = await open_uml_guest(
-            stack, topo, zephyr_controller, label="zephyr", log_subdir=_LOG_SUBDIR
-        )
-        await initialize_shell(shell, program)
-        bumble = await open_bumble_device(
-            stack,
-            "Bumble peer",
-            controller.public_address,
-            controller.hci_sock,
-            config=bumble_config,
-        )
-        bumble.keystore = MemoryKeyStore()
-        bumble.pairing_config_factory = lambda _: pairing.PairingConfig(mitm=False)
-        advertiser = None
-        if advertiser_controller is not None:
-            advertiser = await open_bumble_device(
-                stack,
-                "Periodic advertiser",
-                PERIODIC_ADVERTISER_ADDRESS,
-                advertiser_controller.hci_sock,
+    @asynccontextmanager
+    async def open_peers():
+        async with AsyncExitStack() as stack:
+            shell = await open_uml_guest(
+                stack, topo, zephyr_controller, label="zephyr", log_subdir=_LOG_SUBDIR
             )
-        yield SimpleNamespace(
-            shell=shell, bumble=bumble, stack=stack, advertiser=advertiser
+            await initialize_shell(shell, program)
+            bumble = await open_bumble_host(
+                stack, controller, "Bumble peer", config=bumble_config
+            )
+            await bumble.call(_prepare_pairing)
+            if prepare is not None:
+                await bumble.call(prepare)
+            advertiser = None
+            if advertiser_controller is not None:
+                advertiser = await open_bumble_host(
+                    stack, advertiser_controller, "Periodic advertiser"
+                )
+            yield SimpleNamespace(
+                shell=shell, bumble=bumble, stack=stack, advertiser=advertiser
+            )
+
+    return ZephyrScenario(topo, open_peers)
+
+
+async def _prepare_pairing(device: Device) -> None:
+    device.keystore = MemoryKeyStore()
+    device.pairing_config_factory = lambda _: pairing.PairingConfig(mitm=False)
+
+
+async def _add_central_address_resolution(device: Device) -> None:
+    # Zephyr reads this GAP characteristic before using directed RPAs.
+    gap_service = GenericAccessService(device.name)
+    gap_service.characteristics.append(
+        Characteristic(
+            GATT_CENTRAL_ADDRESS_RESOLUTION__CHARACTERISTIC,
+            Characteristic.Properties.READ,
+            Characteristic.Permissions.READABLE,
+            b"\x01",
         )
+    )
+    device.add_service(gap_service)
 
 
 @pytest_asyncio.fixture
-async def peer(topo, monkeypatch):
-    async with _open_peers(topo, monkeypatch) as peers:
-        yield peers
+async def zephyr(topo, monkeypatch):
+    return await _start(topo, monkeypatch)
 
 
 @pytest_asyncio.fixture
-async def privacy_peer(topo, monkeypatch):
+async def zephyr_with_privacy_peer(topo, monkeypatch):
     config = DeviceConfiguration(irk=bytes(range(1, 17)), gap_service_enabled=False)
-    async with _open_peers(topo, monkeypatch, bumble_config=config) as peers:
-        # Zephyr reads this GAP characteristic before using directed RPAs.
-        gap_service = GenericAccessService(peers.bumble.name)
-        gap_service.characteristics.append(
-            Characteristic(
-                GATT_CENTRAL_ADDRESS_RESOLUTION__CHARACTERISTIC,
-                Characteristic.Properties.READ,
-                Characteristic.Permissions.READABLE,
-                b"\x01",
-            )
-        )
-        peers.bumble.add_service(gap_service)
-        yield peers
+    return await _start(
+        topo,
+        monkeypatch,
+        bumble_config=config,
+        prepare=_add_central_address_resolution,
+    )
 
 
 @pytest_asyncio.fixture
-async def peer_with_advertiser(topo, monkeypatch):
-    async with _open_peers(topo, monkeypatch, with_periodic_advertiser=True) as peers:
-        yield peers
+async def zephyr_with_advertiser(topo, monkeypatch):
+    return await _start(topo, monkeypatch, with_periodic_advertiser=True)

@@ -34,8 +34,11 @@ from tests.qualification.cis import (
     enable_cis,
     establish_peer_cis,
 )
-from tests.qualification.iso import data_path, expect_iso_credits, send_iso_sdu
-from tests.qualification.link import _EncryptedPeer, start_encryption
+from tests.qualification.iso import IsoSource, data_path
+from tests.qualification.packets import (
+    LOWER_CENTRAL_PUBLIC_ADDRESS,
+    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+)
 from tests.qualification.peer import (
     PEER_FEATURES,
     establish,
@@ -45,10 +48,8 @@ from tests.qualification.peer import (
     phy_update_pdu,
     received_acl,
 )
-from tests.qualification.tester import (
-    LOWER_CENTRAL_PUBLIC_ADDRESS,
-    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-)
+from tests.qualification.security import EncryptedPeer, start_encryption
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US, PROCEDURE_TIMEOUT_US
 from tests.support import LE_EVENT_MASK_V1
 
 Opcode = ControlOpcode
@@ -99,7 +100,7 @@ def frame_event(event):
     return isinstance(event, hci.HCI_LE_Frame_Space_Update_Complete_Event)
 
 
-class FrameSpacePeer(_EncryptedPeer):
+class FrameSpacePeer(EncryptedPeer):
     """Keep a wire-side copy of negotiated settings, independent of the IUT."""
 
     def __init__(self, link):
@@ -246,7 +247,7 @@ async def connect(tester, *, central, interval=80, features=None):
     )
     page = (features >> 64).to_bytes(24, 'little')
     if central:
-        await tester.command(
+        read = tester.ut.issue(
             hci.HCI_LE_Read_All_Remote_Features_Command(link.handle, 1)
         )
         await link.control(Opcode.LL_FEATURE_EXT_REQ)
@@ -254,7 +255,10 @@ async def connect(tester, *, central, interval=80, features=None):
             bytes([Opcode.LL_FEATURE_EXT_RSP, 1, 1]) + page, llid=LlId.CONTROL
         )
         await link.exchange()
-        event = await tester.event(hci.HCI_LE_Read_All_Remote_Features_Complete_Event)
+        await tester.ut.finish(read, serving=(link,))
+        event = await tester.ut.event(
+            hci.HCI_LE_Read_All_Remote_Features_Complete_Event, serving=(link,)
+        )
         assert event.status == ErrorCode.SUCCESS
         assert event.le_features[8:32] == page
     else:
@@ -275,11 +279,12 @@ async def select_phy(tester, link, tx, rx, *, local):
         return
     tx_mask, rx_mask = phy_bit(tx), phy_bit(rx)
     if local:
-        await tester.command(
+        command = tester.ut.issue(
             hci.HCI_LE_Set_PHY_Command(link.handle, 0, tx_mask, rx_mask, 0)
         )
         requested = await link.control(Opcode.LL_PHY_REQ)
         assert requested[1] & tx_mask and requested[2] & rx_mask
+        await tester.ut.finish(command, serving=(link,))
     if link.central:
         kind = Opcode.LL_PHY_RSP if local else Opcode.LL_PHY_REQ
         update = await link.control(
@@ -303,9 +308,18 @@ async def select_phy(tester, link, tx, rx, *, local):
     assert (link.rx_phy, link.tx_phy) == (tx, rx)
 
 
-async def complete(link, *, initiator, status=ErrorCode.SUCCESS, expected=None):
-    event = await link.tester.expect(
-        lambda item: frame_event(item) and item.initiator == initiator
+async def complete(
+    link, *, initiator, status=ErrorCode.SUCCESS, expected=None, serving=()
+):
+    """Take the IUT's Frame Space Update Complete, serving ``link`` and the
+    roles ``serving`` names, such as a CIS."""
+    tester = link.tester
+    event = await tester.serve(
+        link,
+        *serving,
+        until=tester.ut.reported(
+            lambda item: frame_event(item) and item.initiator == initiator
+        ),
     )
     assert (event.status, event.connection_handle) == (status, link.handle)
     if expected is not None:
@@ -342,10 +356,13 @@ async def check_timing(link, count=MONITORED_EVENTS, *, forbidden=None):
 
 
 @asynccontextmanager
-async def host_request(link, minimum, maximum, phys, spacing):
+async def host_request(link, minimum, maximum, phys, spacing, *, serving=()):
     """Yield the live event when an admitted Host request reaches the air."""
     tester = link.tester
-    await tester.command(FrameSpaceUpdate(link.handle, minimum, maximum, phys, spacing))
+    await tester.ut.command(
+        FrameSpaceUpdate(link.handle, minimum, maximum, phys, spacing),
+        serving=(link, *serving),
+    )
     expected = request(minimum, link.request_max(maximum, phys, spacing), phys, spacing)
     for _ in range(8):
         async with link.event() as event:
@@ -377,11 +394,14 @@ async def initiate(
     *,
     rfu=False,
     probe=False,
+    serving=(),
 ):
     input_affected = link.affects_transmit(phys, spacing)
     gap = space if input_affected else link.tx_ifs_us
     probe_gap = minimum + 1 if probe and input_affected else None
-    async with host_request(link, minimum, maximum, phys, spacing) as event:
+    async with host_request(
+        link, minimum, maximum, phys, spacing, serving=serving
+    ) as event:
         if probe_gap is not None:
             payload = b'\x11\x22'
             await event.send(payload, LlId.START, more=True, gap=probe_gap)
@@ -393,7 +413,12 @@ async def initiate(
             gap=gap,
             more=True,
         )
-    await complete(link, initiator=LOCAL_INITIATOR, expected=(space, phys, spacing))
+    await complete(
+        link,
+        initiator=LOCAL_INITIATOR,
+        expected=(space, phys, spacing),
+        serving=serving,
+    )
     link.apply(space, phys, spacing)
 
 
@@ -412,7 +437,7 @@ async def request_from_peer(link, payload, *, allow_deferred=False):
     return await link.control(REJECT)
 
 
-async def respond(link, minimum, maximum, phys, spacing, *, probe=False):
+async def respond(link, minimum, maximum, phys, spacing, *, probe=False, serving=()):
     """Validate the selected masks, response timing, and transitional RX window."""
     old_tx_gap = link.tx_ifs_us
     async with link.event() as event:
@@ -457,6 +482,7 @@ async def respond(link, minimum, maximum, phys, spacing, *, probe=False):
         link,
         initiator=PEER_INITIATOR,
         expected=(space, selected_phys, selected_spacing),
+        serving=serving,
     )
     return space
 
@@ -807,7 +833,7 @@ async def invalid_wire_parameters(tester, *, central):
     assert rejected == bytes(
         [REJECT, REQ, ErrorCode.INVALID_LMP_OR_LL_PARAMETERS_ERROR]
     )
-    assert not any(frame_event(item) for item in tester.events)
+    assert not any(frame_event(item) for item in tester.ut.events)
     await check_timing(link, 3)
     await link.disconnect()
 
@@ -842,9 +868,10 @@ async def remote_feature_not_supported(tester, *, central, phy, spacing):
     )
     link = await connect(tester, central=central, features=features)
     phys = phy_bit(phy)
-    status = await tester.command(
+    status = await tester.ut.command(
         FrameSpaceUpdate(link.handle, FRAME_SPACE_MIN_US, LL_IFS_US, phys, spacing),
         (ErrorCode.SUCCESS, ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR),
+        serving=(link,),
     )
     if status.status == ErrorCode.SUCCESS:
         reject = bytes([REJECT, REQ, ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR])
@@ -861,7 +888,7 @@ async def remote_feature_not_supported(tester, *, central, phy, spacing):
         )
     else:
         await check_timing(link, 5, forbidden=REQ)
-    assert not any(frame_event(item) for item in tester.events)
+    assert not any(frame_event(item) for item in tester.ut.events)
     await link.disconnect()
 
 
@@ -870,25 +897,41 @@ async def verify_cis_spacing(air, handle, mss_us, buffers):
     tester = air.link.tester
     # LE 1M airtime for 251 data octets, MIC and packet overhead in each direction.
     assert air.subinterval_us >= 2 * (251 + 4 + 10) * 8 + air.spacing_us + mss_us
-    while air.nominal_us < tester.radio.now_us + 60 or air.subevent:
-        air.step()
-    for _ in range(MONITORED_EVENTS):
+    source = await IsoSource(
+        tester,
+        handle,
+        lambda sequence: bytes([((sequence & 0x7F) << 1) | 1]) * 251,
+        sdu_interval_us=air.interval_us,
+        iso_interval_us=air.interval_us,
+        buffers=buffers,
+        serving=(air.link, air),
+    ).start()
+    monitored = 0
+    deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+    while monitored < MONITORED_EVENTS:
+        while air.nominal_us < tester.radio.now_us + 60 or air.subevent:
+            air.step()
         sequence = air.counter
-        tx = bytes([((sequence & 0x7F) << 1) | 1]) * 251
         rx = bytes([(sequence & 0x7F) << 1]) * 251
-        pending = await send_iso_sdu(tester, handle, sequence & 0xFFFF, tx, buffers)
         packet = await air.exchange(rx, header=(sequence & 1) << 3)
-        assert packet.pdu[2:] == tx
+        # The first Host SDUs reach the IUT after some events, possibly
+        # events the Lower Tester kept up while the Upper Tester started.
+        if monitored or packet.pdu[2:]:
+            check = source.take if monitored else source.seek
+            assert check(packet.pdu[2:]) is not None, 'IUT sent no Host SDU'
+            monitored += 1
+        else:
+            assert tester.radio.now_us < deadline, 'no Host SDU within 1 s'
         # A subsequent subevent acknowledges the received SDU.
         packet = await air.exchange()
         assert bool(packet.pdu[0] & 0x04) != bool(sequence & 1)
         while air.subevent:
             await air.exchange()
-        await expect_iso_credits(tester, handle, pending)
+    await source.stop()
 
 
 async def connect_fsu_cis(tester, *, central, interval):
-    await tester.masks(le=LE_EVENT_MASK_V1)
+    await tester.ut.masks(le=LE_EVENT_MASK_V1)
     await enable_cis(tester)
     return await connect(
         tester,
@@ -923,7 +966,7 @@ async def cis_frame_space(tester, *, central, local):
     Reference:
         LL.TS.p28, 4.4.5.1–2, Tables 4.4-26 through 4.4-29, Figures 4.4-45–46.
     """
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    buffers = await tester.ut.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
     interval_us = 100000
     link = await connect_fsu_cis(tester, central=central, interval=80)
     phys = phy_bit(Phy.LE_1M)
@@ -940,8 +983,8 @@ async def cis_frame_space(tester, *, central, local):
             access_address=address,
         )
         handle = event.connection_handle
-        await data_path(tester, handle, 0)
-        await data_path(tester, handle, 1)
+        await data_path(tester, handle, 0, serving=(link, air))
+        await data_path(tester, handle, 1, serving=(link, air))
         return air, handle
 
     air, handle = await create(0x7654BA98)
@@ -952,21 +995,25 @@ async def cis_frame_space(tester, *, central, local):
         (CIS_IFS | CIS_MSS, FRAME_SPACE_MAX_US, FRAME_SPACE_MAX_US, 0x1027C4D1),
     ):
         if local:
-            await initiate(link, minimum, maximum, phys, spacing, minimum)
+            await initiate(
+                link, minimum, maximum, phys, spacing, minimum, serving=(air,)
+            )
             selected = minimum
         else:
-            selected = await respond(link, minimum, maximum, phys, spacing)
+            selected = await respond(
+                link, minimum, maximum, phys, spacing, serving=(air,)
+            )
         await verify_cis_spacing(air, handle, mss_us, buffers)
-        await disconnect_cis(tester, link, handle)
+        await disconnect_cis(tester, link, handle, air)
         if central:
-            await tester.command(hci.HCI_LE_Remove_CIG_Command(1))
+            await tester.ut.command(hci.HCI_LE_Remove_CIG_Command(1), serving=(link,))
         if spacing & CIS_IFS:
             ifs_us = selected
         if spacing & CIS_MSS:
             mss_us = selected
         air, handle = await create(address)
         await verify_cis_spacing(air, handle, mss_us, buffers)
-    await disconnect_cis(tester, link, handle)
+    await disconnect_cis(tester, link, handle, air)
     await link.disconnect()
 
 
@@ -990,7 +1037,7 @@ async def cis_creation_collision(tester):
     Reference:
         LL.TS.p28, 4.4.3.6, LL/TIM/PER/BV-28-C, Figure 4.4-19.
     """
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    buffers = await tester.ut.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
     link = await connect_fsu_cis(tester, central=False, interval=32)
     await check_timing(link)
     phys = phy_bit(Phy.LE_1M)
@@ -1000,25 +1047,30 @@ async def cis_creation_collision(tester):
         await event.send(more=True)
         event.acknowledged(await event.receive())
 
-    async def reject_frame_space(_handle):
+    async def reject_frame_space(link):
         error = (
             ErrorCode.LMP_ERROR_TRANSACTION_COLLISION_OR_LL_PROCEDURE_COLLISION_ERROR
         )
         await link.exchange(bytes((REJECT, REQ, error)), llid=LlId.CONTROL)
         await complete(link, initiator=LOCAL_INITIATOR, status=error)
 
+    async def after_rejection(ut, _handle):
+        # The Host accepts the CIS once the IUT reports the rejected update.
+        await ut.event(frame_event, timeout_us=PROCEDURE_TIMEOUT_US, claim=False)
+
     _, air, established = await establish_peer_cis(
         tester,
         central=False,
         link=link,
-        before_accept=reject_frame_space,
+        after_request=reject_frame_space,
+        before_accept=after_rejection,
         offset_us=5000,
     )
     handle = established.connection_handle
-    await data_path(tester, handle, 0)
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 0, serving=(link, air))
+    await data_path(tester, handle, 1, serving=(link, air))
     await verify_cis_spacing(air, handle, LL_IFS_US, buffers)
-    await disconnect_cis(tester, link, handle)
+    await disconnect_cis(tester, link, handle, air)
     await link.disconnect()
 
 
@@ -1059,11 +1111,12 @@ async def reject_active_interval(tester, *, central):
             await event.send()
     await received_acl(tester, link, data, False)
     phys = phy_bit(Phy.LE_1M)
-    await tester.command(
+    await tester.ut.command(
         FrameSpaceUpdate(
             link.handle, LONG_FRAME_SPACE_US, LONG_FRAME_SPACE_US, phys, CP
         ),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
+        serving=(link,),
     )
     rejected = await request_from_peer(
         link, request(LONG_FRAME_SPACE_US, LONG_FRAME_SPACE_US, phys, CP)
@@ -1071,7 +1124,7 @@ async def reject_active_interval(tester, *, central):
     assert rejected == bytes(
         [REJECT, REQ, ErrorCode.UNSUPPORTED_LMP_OR_LL_PARAMETER_VALUE_ERROR]
     )
-    assert not any(frame_event(event) for event in tester.events)
+    assert not any(frame_event(event) for event in tester.ut.events)
     await check_timing(link, 3)
     await link.disconnect()
 
@@ -1131,11 +1184,12 @@ async def reject_shorter_interval(tester, *, peer_request):
         assert rejected[2] != ErrorCode.SUCCESS
         await check_timing(link, 3, forbidden=Opcode.LL_CONNECTION_UPDATE_IND)
     else:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Connection_Update_Command(
                 link.handle, 6, 6, 0, link.parameters.timeout, 0, 0
             ),
             ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
+            serving=(link,),
         )
         await check_timing(link, 50, forbidden=Opcode.LL_CONNECTION_UPDATE_IND)
     await link.disconnect(local=False)
@@ -1338,21 +1392,19 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_frame_space(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
-async def test_negotiated_mces_preserves_next_anchor(air_dut):
+async def test_negotiated_mces_preserves_next_anchor(air_iut):
     """Apply T_MCES to the on-air event boundary (Core Vol 6, Part B, 4.1.5)."""
-    link = await connect(air_dut, central=True, interval=6)
+    link = await connect(air_iut, central=True, interval=6)
     phys = phy_bit(Phy.LE_1M)
     await initiate(link, 300, 300, phys, ACL_IFS, 300)
     async with link.event() as event:

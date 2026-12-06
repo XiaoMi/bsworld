@@ -3,23 +3,43 @@
 
 """Independent CIS Lower Tester wire fields (Core Vol 6, Part B, 2.4.2.29–32)."""
 
+import math
 import struct
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from bscontroller import hci
 from bscontroller.linklayer import ControlOpcode, LlId
 from bscontroller.radio.base import PHY_CODED_S8_FACTOR, Phy
-from tests.qualification.iso import channels
-from tests.qualification.link import _EncryptedPeer, start_encryption
-from tests.qualification.peer import PeerLink, change_phy, establish, exchange_features
+from tests.qualification.air_tester import ROLE_LEAD_US
+from tests.qualification.iso import IsoSource, channels
+from tests.qualification.packets import airtime_us
+from tests.qualification.peer import (
+    PeerLink,
+    change_phy,
+    disconnect,
+    establish,
+    exchange_features,
+)
+from tests.qualification.security import EncryptedPeer, start_encryption
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US, PROCEDURE_TIMEOUT_US
 from tests.support import LE_EVENT_MASK_V1
 
 CIS_REQ = 0x1F
 CIS_RSP = 0x20
 CIS_IND = 0x21
 CIS_TERMINATE_IND = 0x22
+# The CIS PDU header's NULL PDU Indicator (Core Vol 6, Part B, 2.6.1).
+NPI = 0x40
+# The first CIS anchor follows the event that carries LL_CIS_IND.
+CIS_IND_LEAD_EVENTS = 1
 PHY_BY_MASK = {1 << (phy.value - 1): phy for phy in Phy}
 CIS_PHYS = (Phy.LE_1M, Phy.LE_1M)
+# The PDU size of ``establish_peer_cis``'s default SDUs, framed or not.
+CIS_MAX_PDU = 251
+CIS_ESTABLISHED = (
+    hci.HCI_LE_CIS_Established_Event,
+    hci.HCI_LE_CIS_Established_V2_Event,
+)
 
 PEER_CIS_FEATURES = int(
     hci.LeFeatureMask.CONNECTED_ISOCHRONOUS_STREAM_CENTRAL
@@ -32,7 +52,7 @@ PEER_CIS_FEATURES = int(
 
 
 async def enable_cis(tester):
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Host_Feature_Command(
             hci.LeFeature.CONNECTED_ISOCHRONOUS_STREAM, 1
         )
@@ -101,7 +121,7 @@ async def connect_cis_acl(
     connection_parameters=None,
     acl_phy=Phy.LE_1M,
 ):
-    await tester.masks(le=LE_EVENT_MASK_V1)
+    await tester.ut.masks(le=LE_EVENT_MASK_V1)
     if enable:
         await enable_cis(tester)
     link = await establish(
@@ -113,7 +133,7 @@ async def connect_cis_acl(
         connection_parameters=connection_parameters,
     )
     if encrypted:
-        link = _EncryptedPeer(link)
+        link = EncryptedPeer(link)
         features |= int(hci.LeFeatureMask.LE_ENCRYPTION)
     await exchange_features(link, features)
     if acl_phy != Phy.LE_1M:
@@ -139,10 +159,54 @@ class CisPeer:
     subevent: int = 0
     phys: tuple[Phy, Phy] = CIS_PHYS
     coding: int = PHY_CODED_S8_FACTOR
+    # The CIS connection handle, once known.
+    handle: int | None = None
+    # IUT PDUs with a payload received while the Upper Tester waited, each
+    # with its event counter.
+    kept_received: list = field(default_factory=list, repr=False, compare=False)
+
+    def __post_init__(self):
+        # Once established, the Lower Tester serves the CIS, as a conformance
+        # tester does.
+        self.released = False
+        self.link.tester.keep(self)
+
+    def release(self):
+        """Stop serving the CIS, for a test of the IUT's loss of it."""
+        self.released = True
+        self.link.tester.release(self)
+
+    @property
+    def ended(self):
+        """Whether the Lower Tester no longer serves the CIS: released, or
+        its ACL ended."""
+        return self.released or self.link.ended
 
     @property
     def nominal_us(self):
         return self.anchor_us + self.subevent * self.subinterval_us
+
+    @property
+    def keep_us(self):
+        return self.nominal_us - ROLE_LEAD_US
+
+    async def keep(self):
+        """Serve the next subevent with a NULL PDU while the test waits."""
+        tester = self.link.tester
+        if self.link.ended:
+            # The ACL has ended, and the CIS with it.
+            self.release()
+            return
+        if self.keep_us < tester.radio.now_us:
+            # The radio served something else at this subevent: let it pass,
+            # so the tester serves the role due next.
+            while self.keep_us < tester.radio.now_us:
+                self.step()
+            return
+        counter = self.counter
+        packet = await self._subevent(b'', header=0x40, expect_rx=None)
+        if packet is not None and packet.pdu[1]:
+            self.kept_received.append((counter, packet))
 
     def step(self):
         self.subevent += 1
@@ -151,19 +215,24 @@ class CisPeer:
             self.counter += 1
             self.anchor_us += self.interval_us
 
+    def start_event(self):
+        """Let the rest of the current event pass: serve from its next start."""
+        ready_us = self.link.tester.radio.now_us + ROLE_LEAD_US
+        while self.subevent or self.nominal_us < ready_us:
+            self.step()
+
     def skip_elapsed(self):
-        """Advance the Lower Tester's clocks after an HCI observation wait."""
+        """Let the ACL events and CIS subevents that start too soon pass."""
         link = self.link
-        ready_us = link.tester.radio.now_us + 150
+        ready_us = link.tester.radio.now_us + ROLE_LEAD_US
         while link.anchor <= ready_us:
-            link.anchor += link.parameters.interval * 1250
-            link.counter = (link.counter + 1) & 0xFFFF
+            link.skip()
         while self.nominal_us <= ready_us:
             self.step()
 
     def _crypt(self, header, data, *, transmit):
         link = self.link
-        if not data or not isinstance(link, _EncryptedPeer):
+        if not data or not isinstance(link, EncryptedPeer):
             return data
         if not (link.tx_enabled if transmit else link.rx_enabled):
             return data
@@ -189,12 +258,65 @@ class CisPeer:
         bad_mic=False,
         bad_crc=False,
     ):
+        """Serve the next subevent, after the ACL events before it."""
+        link = self.link
+        while link.anchor + 1000 < self.nominal_us:
+            if link.anchor <= link.tester.radio.now_us + ROLE_LEAD_US:
+                # The CIS took the radio at this ACL event.
+                link.skip()
+                continue
+            await link.exchange()
+        return await self._subevent(
+            data,
+            header=header,
+            power_dbm=power_dbm,
+            transmit=transmit,
+            expect_rx=expect_rx,
+            bad_mic=bad_mic,
+            bad_crc=bad_crc,
+        )
+
+    async def until_payload(self, data=b'', *, header):
+        """Serve subevents until the IUT sends a payload; return its event
+        counter and PDU.
+
+        HCI defines no latency: the IUT sends a Host SDU in some event after
+        it takes the SDU. The first subevent carries ``data``, the others a
+        NULL PDU. ``header(received)`` gives each PDU's SN and NESN, from
+        the IUT's PDU in this subevent if it came first, else None.
+        """
+        if self.kept_received:
+            return self.kept_received.pop(0)
+        tester = self.link.tester
+        deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+        while tester.radio.now_us < deadline:
+            npi = 0 if data else NPI
+            counter = self.counter
+            packet = await self.exchange(
+                data,
+                header=lambda received, npi=npi: header(received) | npi,
+                expect_rx=None,
+            )
+            data = b''
+            if packet is not None and packet.pdu[1]:
+                return counter, packet
+        raise AssertionError('no IUT payload on the CIS within 1 s of simulation')
+
+    async def _subevent(
+        self,
+        data,
+        *,
+        header,
+        power_dbm=0,
+        transmit=True,
+        expect_rx=True,
+        bad_mic=False,
+        bad_crc=False,
+    ):
         link = self.link
         tester = link.tester
         rx_phy, tx_phy = self.phys if link.central else self.phys[::-1]
         nominal = self.nominal_us
-        while link.anchor + 1000 < nominal:
-            await link.exchange()
         channel = channels(
             self.counter,
             self.access_address,
@@ -255,7 +377,7 @@ class CisPeer:
                     **kwargs,
                 )
             else:
-                end = nominal + tx_phy.airtime_us(2, self.coding)
+                end = nominal + airtime_us(tx_phy, 2, self.coding)
             packet = await receive(end + self.spacing_us)
         if packet is None:
             self.step()
@@ -264,6 +386,38 @@ class CisPeer:
         plaintext = self._crypt(header, packet.pdu[2:], transmit=False)
         self.step()
         return replace(packet, pdu=bytes((header, len(plaintext))) + plaintext)
+
+
+async def host_stream(peer, handle, make):
+    """Start the Upper Tester's SDU stream on the CIS ``peer`` serves.
+
+    Returns the ``IsoSource`` at the start of an event, once the IUT has
+    the first SDUs; it takes those the IUT sent in events kept meanwhile.
+    """
+    tester = peer.link.tester
+    buffers = await tester.serve(
+        peer.link, peer, until=tester.ut.issue(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    )
+    source = await IsoSource(
+        tester,
+        handle,
+        make,
+        sdu_interval_us=peer.interval_us,
+        iso_interval_us=peer.interval_us,
+        buffers=buffers,
+        serving=(peer.link, peer),
+    ).start()
+    resume_stream(peer, source)
+    return source
+
+
+def resume_stream(peer, source):
+    """Take the SDUs the IUT sent in CIS events kept while the Upper Tester
+    waited; then move ``peer`` to the start of its next event."""
+    for _, packet in peer.kept_received:
+        source.take(packet.pdu[2:])
+    peer.kept_received.clear()
+    peer.start_event()
 
 
 async def establish_peer_cis(
@@ -276,8 +430,9 @@ async def establish_peer_cis(
     ifs_us=150,
     mss_us=150,
     access_address=0x7654BA98,
+    after_request=None,
     before_accept=None,
-    after_response=None,
+    after_accept=None,
     before_first_packet=None,
     test_nse=None,
     framed=False,
@@ -287,16 +442,22 @@ async def establish_peer_cis(
     coding=PHY_CODED_S8_FACTOR,
     exchange_first=True,
     choose_response=None,
-    check_request=None,
     subinterval_us=None,
     offset_max_us=None,
     choose_indication=None,
     request_rfu=False,
 ):
-    """Complete the four wire exchanges and establish with a peer NULL PDU."""
+    """Complete the four wire exchanges and establish with a peer NULL PDU.
+
+    The Upper Tester configures or accepts the CIS. ``before_accept``,
+    ``after_accept`` and ``before_first_packet`` are its further steps,
+    ``async def step(ut, handle)``: a Peripheral's around its Accept, and
+    either role's before the CIS's first packet. ``after_request(link)`` is
+    the Lower Tester's step after it sends LL_CIS_REQ to a Peripheral.
+    """
     if link is None:
         link = await connect_cis_acl(tester, central=central)
-    max_sdu = 246 if framed else 251
+    max_sdu = CIS_MAX_PDU - 5 if framed else CIS_MAX_PDU
     c_sdu, p_sdu = sdu_sizes or (
         0 if central and receive_only else max_sdu,
         0 if not central and receive_only else max_sdu,
@@ -345,7 +506,7 @@ async def establish_peer_cis(
                 [int(bool(c_sdu))],
                 [int(bool(p_sdu))],
             )
-        result = await tester.command(command)
+        result = await link.serve(until=tester.ut.issue(command))
         (handle,) = result.connection_handle
         return await establish_configured_cis(
             tester,
@@ -356,12 +517,11 @@ async def establish_peer_cis(
             coding=coding,
             exchange_first=exchange_first,
             choose_response=choose_response,
-            check_request=check_request,
         )
     else:
         # MPT reserves the MIC and assumes S=8 even when transmitting with S=2.
         max_packet_time = sum(
-            phy.airtime_us(pdu + 6) for phy, pdu in zip(phys, (c_pdu, p_pdu))
+            airtime_us(phy, pdu + 6) for phy, pdu in zip(phys, (c_pdu, p_pdu))
         )
         nse = 3 if test_nse is None else test_nse
         subinterval = 0 if nse == 1 else max(5000, max_packet_time + ifs_us + mss_us)
@@ -381,24 +541,29 @@ async def establish_peer_cis(
             offset_max_us=offset_max_us,
             rfu=request_rfu,
         )
-        await link.exchange(request, llid=LlId.CONTROL)
-        pending = await tester.event(hci.HCI_LE_CIS_Request_Event)
-        assert (pending.acl_connection_handle, pending.cig_id, pending.cis_id) == (
-            link.handle,
-            request[1],
-            request[2],
+        run = tester.ut.perform(
+            accept_cis,
+            before_accept,
+            after_accept,
+            before_first_packet,
+            exchange_first,
         )
-        handle = pending.cis_connection_handle
-        if before_accept is not None:
-            await before_accept(handle)
-        await tester.command(hci.HCI_LE_Accept_CIS_Request_Command(handle))
+        # The Host must be ready for the request before it comes.
+        await link.serve(until=tester.reached(run.at_us))
+        await link.exchange(request, llid=LlId.CONTROL)
+        if after_request is not None:
+            await after_request(link)
         response = await link.control(ControlOpcode.LL_CIS_RSP)
-        if after_response is not None:
-            await after_response(handle)
         count = int.from_bytes(response[-2:], 'little')
         offset = int.from_bytes(response[1:4], 'little')
         if choose_indication is not None:
             offset, count = choose_indication(request, response)
+        # Keep the first anchor after the indication, in an equivalent window,
+        # so later by whole ISO intervals (Core Vol 6, Part B, 5.1.15).
+        acl_us = link.parameters.interval * 1250
+        shift = interval_us // math.gcd(interval_us, acl_us)
+        while (count - link.counter + 0x8000) & 0xFFFF < 0x8000 + CIS_IND_LEAD_EVENTS:
+            count = (count + shift) & 0xFFFF
         address = access_address
         duration = (nse - 1) * subinterval + max_packet_time + ifs_us
         indication = (
@@ -412,13 +577,13 @@ async def establish_peer_cis(
     return await _observe_establishment(
         tester,
         link,
-        handle,
+        run,
         indication,
+        request=request,
         interval_us=interval_us,
         nse=nse,
         subinterval_us=subinterval,
         ifs_us=ifs_us,
-        before_first_packet=before_first_packet,
         phys=phys,
         coding=coding,
         exchange_first=exchange_first,
@@ -437,9 +602,13 @@ async def establish_configured_cis(
     coding=PHY_CODED_S8_FACTOR,
     exchange_first=True,
     choose_response=None,
+    serving=(),
 ):
-    """Create one configured CIS on the existing Central ACL."""
-    await tester.command(hci.HCI_LE_Create_CIS_Command([handle], [link.handle]))
+    """Create one configured CIS on the existing Central ACL, serving the
+    roles ``serving`` names too, such as the CISes already established."""
+    run = tester.ut.perform(
+        create_cis, handle, link.handle, before_first_packet, exchange_first
+    )
     request = await link.control(ControlOpcode.LL_CIS_REQ)
     if check_request is not None:
         check_request(request)
@@ -451,41 +620,93 @@ async def establish_configured_cis(
     return await _observe_establishment(
         tester,
         link,
-        handle,
+        run,
         indication,
         interval_us=1250 * int.from_bytes(request[26:28], 'little'),
         nse=request[19],
         subinterval_us=int.from_bytes(request[20:23], 'little'),
         ifs_us=ifs_us,
-        before_first_packet=before_first_packet,
         phys=(PHY_BY_MASK[request[3]], PHY_BY_MASK[request[4]]),
         coding=coding,
         exchange_first=exchange_first,
+        serving=serving,
+    )
+
+
+def _established(handle):
+    return lambda packet: (
+        isinstance(packet, CIS_ESTABLISHED) and packet.connection_handle == handle
+    )
+
+
+async def create_cis(ut, handle, acl_handle, before_first_packet, established):
+    """Upper Tester steps: the Central's Host creates the configured CIS ``handle``
+    and takes its step ``before_first_packet(ut, handle)``, if any.
+
+    Returns the CIS handle and, if ``established``, the CIS Established.
+    """
+    await ut.command(hci.HCI_LE_Create_CIS_Command([handle], [acl_handle]))
+    if before_first_packet is not None:
+        await before_first_packet(ut, handle)
+    if not established:
+        return handle, None
+    return handle, await ut.event(_established(handle), timeout_us=PROCEDURE_TIMEOUT_US)
+
+
+async def accept_cis(ut, before_accept, after_accept, before_first_packet, established):
+    """Upper Tester steps: the Peripheral's Host accepts the next CIS request, with
+    its steps ``step(ut, handle)`` before and after it accepts and before
+    the CIS's first packet.
+
+    Returns the request and, if ``established``, the CIS Established.
+    """
+    request = await ut.event(
+        hci.HCI_LE_CIS_Request_Event, timeout_us=PROCEDURE_TIMEOUT_US
+    )
+    handle = request.cis_connection_handle
+    if before_accept is not None:
+        await before_accept(ut, handle)
+    await ut.command(hci.HCI_LE_Accept_CIS_Request_Command(handle))
+    for step in (after_accept, before_first_packet):
+        if step is not None:
+            await step(ut, handle)
+    if not established:
+        return request, None
+    return request, await ut.event(
+        _established(handle), timeout_us=PROCEDURE_TIMEOUT_US
     )
 
 
 async def _observe_establishment(
     tester,
     link,
-    handle,
+    run,
     indication,
     *,
+    request=None,
     interval_us,
     nse,
     subinterval_us,
     ifs_us,
-    before_first_packet,
     phys,
     coding,
     exchange_first=True,
+    serving=(),
 ):
-    if before_first_packet is not None:
-        await before_first_packet(handle)
+    """Serve the CIS from the indication on; return the ACL, the CIS and,
+    after its first exchange, the CIS Established, else the CIS handle.
+
+    ``run`` is the Upper Tester run that created or accepted the CIS. Its steps
+    end before the CIS's first packet. ``request`` is the LL_CIS_REQ the
+    Lower Tester sent, which the IUT's CIS Request reports.
+    """
     address = int.from_bytes(indication[1:5], 'little')
     offset = int.from_bytes(indication[5:8], 'little')
     count = int.from_bytes(indication[-2:], 'little')
     difference = (count - link.counter + 32768) % 65536 - 32768
     anchor = link.anchor + difference * link.parameters.interval * 1250 + offset
+    if not exchange_first:
+        assert run.done(), 'the CIS starts before the Host step'
     air = CisPeer(
         link,
         address,
@@ -497,26 +718,38 @@ async def _observe_establishment(
         phys=phys,
         coding=coding,
     )
+    if exchange_first:
+        await air.exchange()
+    first, event = await tester.serve(link, air, *serving, until=run)
+    if request is not None:
+        assert (first.acl_connection_handle, first.cig_id, first.cis_id) == (
+            link.handle,
+            request[1],
+            request[2],
+        )
+    air.handle = handle = first if request is None else first.cis_connection_handle
     if not exchange_first:
         return link, air, handle
-    await air.exchange()
-    event = await tester.event(
-        (hci.HCI_LE_CIS_Established_Event, hci.HCI_LE_CIS_Established_V2_Event)
-    )
     assert (event.status, event.connection_handle) == (0, handle)
     return link, air, event
 
 
-async def disconnect_cis(tester, link, handle):
-    """Verify local CIS termination and another exchange on its surviving ACL."""
+async def disconnect_cis(tester, link, handle, air=None):
+    """Verify local CIS termination and another exchange on its surviving ACL.
+
+    The Lower Tester serves the CIS ``air`` too until the IUT terminates it.
+    """
     reason = hci.HCI_ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
-    await tester.command(hci.HCI_Disconnect_Command(handle, reason))
+    run = tester.ut.perform(disconnect, handle, reason)
+    if air is not None:
+        # The ACL's next payload is the IUT's termination.
+        await tester.serve(link, air, until=lambda: link.deferred is not None)
     assert await link.control(CIS_TERMINATE_IND) == bytes(
         (CIS_TERMINATE_IND, 1, 1, reason)
     )
     if not link.central:
         # The Lower Tester acknowledges the Peripheral's termination.
         await link.exchange()
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await link.serve(until=run)
     assert (event.status, event.connection_handle, event.reason) == (0, handle, 0x16)
     await link.exchange()

@@ -32,10 +32,9 @@ from bscontroller.linklayer import (
     PDU_CONTROL_INSTANT_SIZE,
     PDU_DATA_LLID_MASK,
     PDU_HEADER_SIZE,
+    ControlOpcode,
     LlId,
 )
-from bscontroller.linklayer.timing import LL_CLOCK_JITTER_US
-from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -45,32 +44,31 @@ from tests.qualification.cases import (
 from tests.qualification.connection import (
     HCI_OBSERVATION_STEP_US,
     PROCEDURE_COLLISION,
-    ErrorCode,
-    Opcode,
-    _accept_remote_parameters,
-    _advertiser_connection_parameters,
-    _check_parameter_choice,
-    _check_parameter_pdu,
-    _check_rf_stopped,
-    _disconnected,
-    _parameter_request,
-    _procedure_timeout,
-    _restore_peer,
-    _select_peer_interval,
-    _sequence_bits,
+    accept_remote_parameters,
+    advertiser_connection_parameters,
+    check_parameter_choice,
+    check_parameter_pdu,
+    check_parameter_update,
+    check_rf_stopped,
+    data_pdu,
+    disconnected,
+    parameter_request,
+    procedure_timeout,
+    restore_peer,
+    select_peer_interval,
+    sequence_bits,
+    wire_event,
 )
-from tests.qualification.link import (
-    _check_parameter_update,
-    _data_pdu,
-    _EncryptedPeer,
-    _wire_event,
-    start_encryption,
-)
-from tests.qualification.peer import establish, peer_send
-from tests.qualification.tester import (
+from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+    window_widening,
 )
+from tests.qualification.peer import establish, peer_send
+from tests.qualification.security import EncryptedPeer, start_encryption
+
+Opcode = ControlOpcode
+ErrorCode = hci.HCI_ErrorCode
 
 PROCEDURES = ProcedureMap()
 
@@ -104,17 +102,18 @@ async def _local_parameters(tester, *, central, reject=False):
             )
         )
     ):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Connection_Update_Command(
                 link.handle, interval, interval, 0, timeout, 0, 0
-            )
+            ),
+            serving=(link,),
         )
         if central:
             update = await link.control(Opcode.LL_CONNECTION_UPDATE_IND)
             assert struct.unpack('<BHHHHH', update[1:])[2:5] == (interval, 0, timeout)
         else:
             request = await link.control(Opcode.LL_CONNECTION_PARAM_REQ)
-            minimum, _, latency, supervision, *_ = _check_parameter_pdu(request)
+            minimum, _, latency, supervision, *_ = check_parameter_pdu(request)
             if reject:
                 await link.exchange(
                     bytes(
@@ -127,7 +126,9 @@ async def _local_parameters(tester, *, central, reject=False):
                     llid=LlId.CONTROL,
                     check_ack=True,
                 )
-                event = await tester.event(hci.HCI_LE_Connection_Update_Complete_Event)
+                event = await tester.ut.event(
+                    hci.HCI_LE_Connection_Update_Complete_Event, serving=(link,)
+                )
                 assert (event.status, event.connection_handle) == (
                     ErrorCode.COMMAND_DISALLOWED_ERROR,
                     link.handle,
@@ -135,7 +136,7 @@ async def _local_parameters(tester, *, central, reject=False):
                 await link.exchange()
                 assert not any(
                     isinstance(event, hci.HCI_LE_Connection_Update_Complete_Event)
-                    for event in tester.events
+                    for event in tester.ut.events
                 ), 'rejected parameter request produced another completion'
                 break
             interval, timeout = (minimum, supervision)
@@ -149,7 +150,7 @@ async def _local_parameters(tester, *, central, reject=False):
                 link.counter + LL_INSTANT_MIN_LISTENING_EVENTS & LL_EVENT_COUNTER_MASK,
             )
             await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
-        await _check_parameter_update(tester, link, update, interval, timeout)
+        await check_parameter_update(tester, link, update, interval, timeout)
     await link.disconnect(local=True)
 
 
@@ -174,11 +175,12 @@ async def _parameter_collision(tester, *, central=False, channel_map=False):
     if central:
         for attempt in range(20):
             candidate = new_map if not attempt else new_map & ~(1 << 2 * (attempt - 1))
-            result = await tester.command(
+            result = await tester.ut.command(
                 hci.HCI_LE_Set_Host_Channel_Classification_Command(
                     candidate.to_bytes(LL_CHANNEL_MAP_SIZE, 'little')
                 ),
                 status=tuple(ErrorCode),
+                serving=(link,),
             )
             if result.status == ErrorCode.SUCCESS:
                 break
@@ -189,7 +191,7 @@ async def _parameter_collision(tester, *, central=False, channel_map=False):
             pytest.skip('Inconclusive: all twenty Host channel classifications failed')
         update = await link.control(
             Opcode.LL_CHANNEL_MAP_IND,
-            response=_parameter_request(link, interval, timeout),
+            response=parameter_request(link, interval, timeout),
             required=False,
         )
         if update is None:
@@ -199,13 +201,14 @@ async def _parameter_collision(tester, *, central=False, channel_map=False):
             [Opcode.LL_REJECT_EXT_IND, Opcode.LL_CONNECTION_PARAM_REQ, reason]
         )
     else:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Connection_Update_Command(
                 link.handle, interval, interval, 0, timeout, 0, 0
-            )
+            ),
+            serving=(link,),
         )
         request = await link.control(Opcode.LL_CONNECTION_PARAM_REQ)
-        _check_parameter_pdu(request)
+        check_parameter_pdu(request)
         if channel_map:
             update = (
                 bytes([Opcode.LL_CHANNEL_MAP_IND])
@@ -218,7 +221,7 @@ async def _parameter_collision(tester, *, central=False, channel_map=False):
             await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
         else:
             packet = await link.exchange(
-                _parameter_request(link, interval, timeout),
+                parameter_request(link, interval, timeout),
                 llid=LlId.CONTROL,
                 check_ack=True,
             )
@@ -232,12 +235,14 @@ async def _parameter_collision(tester, *, central=False, channel_map=False):
             check_ack=True,
         )
         if channel_map:
-            event = await tester.event(hci.HCI_LE_Connection_Update_Complete_Event)
+            event = await tester.ut.event(
+                hci.HCI_LE_Connection_Update_Complete_Event, serving=(link,)
+            )
             assert (event.connection_handle, event.status) == (link.handle, reason)
         else:
             failures = [
                 event
-                for event in tester.events
+                for event in tester.ut.events
                 if isinstance(event, hci.HCI_LE_Connection_Update_Complete_Event)
             ]
             assert all(
@@ -245,13 +250,13 @@ async def _parameter_collision(tester, *, central=False, channel_map=False):
                 for event in failures
             )
             for event in failures:
-                tester.events.remove(event)
-            await _accept_remote_parameters(
+                tester.ut.events.remove(event)
+            await accept_remote_parameters(
                 tester, link, interval, timeout, optional_error=reason
             )
             assert not any(
                 isinstance(event, hci.HCI_LE_Remote_Connection_Parameter_Request_Event)
-                for event in tester.events
+                for event in tester.ut.events
             )
             await link.disconnect(local=True)
             return
@@ -268,9 +273,11 @@ async def _parameter_collision(tester, *, central=False, channel_map=False):
                 hci.HCI_LE_Connection_Update_Complete_Event,
             ),
         )
-        for event in tester.events
+        for event in tester.ut.events
     ), 'channel-map collision leaked a Host parameter event'
-    result = await tester.command(hci.HCI_LE_Read_Channel_Map_Command(link.handle))
+    result = await tester.ut.command(
+        hci.HCI_LE_Read_Channel_Map_Command(link.handle), serving=(link,)
+    )
     assert result.connection_handle == link.handle
     assert int.from_bytes(result.channel_map, 'little') == link.parameters.channel_map
     await peer_send(tester, link, b'after-channel-map-update')
@@ -290,16 +297,17 @@ async def _remote_parameters(
         ),
     )
     if masked:
-        await tester.masks(
+        await tester.ut.masks(
             le=(1 << 64) - 1
-            & ~(1 << hci.HCI_LE_REMOTE_CONNECTION_PARAMETER_REQUEST_EVENT - 1)
+            & ~(1 << hci.HCI_LE_REMOTE_CONNECTION_PARAMETER_REQUEST_EVENT - 1),
+            serving=(link,),
         )
     for interval, timeout in (
         ((6, 300),)
         if reject or masked or invalid
         else ((6, 300), (3200, 3200), (6, 300))
     ):
-        request = _parameter_request(link, interval if not invalid else 4, timeout)
+        request = parameter_request(link, interval if not invalid else 4, timeout)
         if invalid or masked:
             response = await link.control(Opcode.LL_REJECT_EXT_IND, request)
             assert response[1:] == bytes(
@@ -322,13 +330,13 @@ async def _remote_parameters(
                         hci.HCI_LE_Connection_Update_Complete_Event,
                     ),
                 )
-                for e in tester.events
+                for e in tester.ut.events
             )
             break
         await link.exchange(request, llid=LlId.CONTROL)
         if reject:
-            event = await tester.event(
-                hci.HCI_LE_Remote_Connection_Parameter_Request_Event
+            event = await tester.ut.event(
+                hci.HCI_LE_Remote_Connection_Parameter_Request_Event, serving=(link,)
             )
             assert (
                 event.connection_handle,
@@ -338,10 +346,11 @@ async def _remote_parameters(
                 event.timeout,
             ) == (link.handle, interval, interval, 0, timeout)
             reason = ErrorCode.UNACCEPTABLE_CONNECTION_PARAMETERS_ERROR
-            result = await tester.command(
+            result = await tester.ut.command(
                 hci.HCI_LE_Remote_Connection_Parameter_Request_Negative_Reply_Command(
                     link.handle, reason
-                )
+                ),
+                serving=(link,),
             )
             assert result.connection_handle == link.handle
             response = await link.control(Opcode.LL_REJECT_EXT_IND)
@@ -350,10 +359,10 @@ async def _remote_parameters(
                 await link.exchange()
             assert not any(
                 isinstance(e, hci.HCI_LE_Connection_Update_Complete_Event)
-                for e in tester.events
+                for e in tester.ut.events
             )
         else:
-            await _accept_remote_parameters(tester, link, interval, timeout)
+            await accept_remote_parameters(tester, link, interval, timeout)
     await link.disconnect(local=True)
 
 
@@ -385,15 +394,16 @@ async def _central_parameters(tester, *, reject=False, collision=False, legacy=F
             # Case 4: 3 s, or 2 s if already using 3 s; retain current latency.
             interval = 1600 if link.parameters.interval == 2400 else 2400
             latency = link.parameters.latency
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Connection_Update_Command(
                 link.handle, interval, interval, latency, timeout, 0, 0
-            )
+            ),
+            serving=(link,),
         )
         request = await link.control(Opcode.LL_CONNECTION_PARAM_REQ)
-        fields = _check_parameter_pdu(request)
+        fields = check_parameter_pdu(request)
         if collision:
-            peer_request = _parameter_request(link, interval, timeout)
+            peer_request = parameter_request(link, interval, timeout)
             rejection = await link.control(Opcode.LL_REJECT_EXT_IND, peer_request)
             assert rejection == bytes(
                 [
@@ -440,7 +450,9 @@ async def _central_parameters(tester, *, reject=False, collision=False, legacy=F
             required=not reject,
         )
         if reject and update is None:
-            event = await tester.event(hci.HCI_LE_Connection_Update_Complete_Event)
+            event = await tester.ut.event(
+                hci.HCI_LE_Connection_Update_Complete_Event, serving=(link,)
+            )
             assert (event.status, event.connection_handle) == (reason, link.handle)
             for _ in range(3):
                 packet = await link.exchange()
@@ -450,17 +462,17 @@ async def _central_parameters(tester, *, reject=False, collision=False, legacy=F
                 ), 'update followed the rejected-procedure completion'
             assert not any(
                 isinstance(event, hci.HCI_LE_Connection_Update_Complete_Event)
-                for event in tester.events
+                for event in tester.ut.events
             )
         else:
             assert not any(
                 isinstance(event, hci.HCI_LE_Connection_Update_Complete_Event)
-                for event in tester.events
+                for event in tester.ut.events
             ), 'procedure completion before the update Instant'
-            interval, timeout = _check_parameter_choice(
+            interval, timeout = check_parameter_choice(
                 update, None if reject or legacy else fields
             )
-            await _check_parameter_update(tester, link, update, interval, timeout)
+            await check_parameter_update(tester, link, update, interval, timeout)
     await link.disconnect()
 
 
@@ -495,7 +507,7 @@ async def _parameter_control(link, expected, *, without_features=False):
 async def _parameter_encryption_collision(tester, *, central):
     """Complete encryption and parameter negotiation in the prescribed collision
     order."""
-    link = _EncryptedPeer(
+    link = EncryptedPeer(
         await establish(
             tester,
             central=central,
@@ -509,17 +521,18 @@ async def _parameter_encryption_collision(tester, *, central):
     interval, timeout = (LL_CONN_INTERVAL_MIN, 300)
     if central:
         await start_encryption(
-            tester, link, parameter_request=_parameter_request(link, interval, timeout)
+            tester, link, parameter_request=parameter_request(link, interval, timeout)
         )
-        await _accept_remote_parameters(tester, link, interval, timeout)
+        await accept_remote_parameters(tester, link, interval, timeout)
     else:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Connection_Update_Command(
                 link.handle, interval, interval, 0, timeout, 0, 0
-            )
+            ),
+            serving=(link,),
         )
         request = await link.control(Opcode.LL_CONNECTION_PARAM_REQ)
-        interval, _, latency, timeout, *_ = _check_parameter_pdu(request)
+        interval, _, latency, timeout, *_ = check_parameter_pdu(request)
         requested_at = tester.radio.now_us
         await start_encryption(tester, link)
         assert tester.radio.now_us - requested_at < LL_RESPONSE_TIMEOUT_US
@@ -533,7 +546,7 @@ async def _parameter_encryption_collision(tester, *, central):
             link.counter + LL_INSTANT_MIN_LISTENING_EVENTS & LL_EVENT_COUNTER_MASK,
         )
         await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
-        await _check_parameter_update(tester, link, update, interval, timeout)
+        await check_parameter_update(tester, link, update, interval, timeout)
     await link.exchange()
     await link.disconnect()
 
@@ -584,12 +597,12 @@ async def _preferred_parameters(tester, *, central, anchors_only=False, anchors=
             )
             assert not any(
                 isinstance(event, hci.HCI_LE_Remote_Connection_Parameter_Request_Event)
-                for event in tester.events
+                for event in tester.ut.events
             )
         else:
             await link.exchange(request, llid=LlId.CONTROL)
-            event = await tester.event(
-                hci.HCI_LE_Remote_Connection_Parameter_Request_Event
+            event = await tester.ut.event(
+                hci.HCI_LE_Remote_Connection_Parameter_Request_Event, serving=(link,)
             )
             assert (
                 event.connection_handle,
@@ -598,10 +611,11 @@ async def _preferred_parameters(tester, *, central, anchors_only=False, anchors=
                 event.max_latency,
                 event.timeout,
             ) == (link.handle, minimum, maximum, latency, timeout)
-            result = await tester.command(
+            result = await tester.ut.command(
                 hci.HCI_LE_Remote_Connection_Parameter_Request_Reply_Command(
                     link.handle, minimum, maximum, latency, timeout, 0, 0
-                )
+                ),
+                serving=(link,),
             )
             assert result.connection_handle == link.handle
         if central:
@@ -610,7 +624,7 @@ async def _preferred_parameters(tester, *, central, anchors_only=False, anchors=
                 if reply is not None
                 else await link.control(Opcode.LL_CONNECTION_UPDATE_IND)
             )
-            interval, timeout = _check_parameter_choice(
+            interval, timeout = check_parameter_choice(
                 update, (minimum, maximum, latency, timeout)
             )
         else:
@@ -619,13 +633,13 @@ async def _preferred_parameters(tester, *, central, anchors_only=False, anchors=
                 if reply is not None
                 else await link.control(Opcode.LL_CONNECTION_PARAM_RSP)
             )
-            fields = _check_parameter_pdu(response)
+            fields = check_parameter_pdu(response)
             if anchors_only:
                 interval = link.parameters.interval
                 assert fields[0] <= interval <= fields[1]
                 assert fields[2:4] == (latency, timeout)
             else:
-                interval = _select_peer_interval(fields[0], fields[1], fields[4])
+                interval = select_peer_interval(fields[0], fields[1], fields[4])
                 latency, timeout = fields[2:4]
             instant = (
                 link.counter + LL_INSTANT_MIN_LISTENING_EVENTS & LL_EVENT_COUNTER_MASK
@@ -650,7 +664,7 @@ async def _preferred_parameters(tester, *, central, anchors_only=False, anchors=
                 instant,
             )
             await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
-        await _check_parameter_update(
+        await check_parameter_update(
             tester, link, update, interval, timeout, notify=not anchors_only
         )
         if central:
@@ -699,8 +713,9 @@ async def _unsupported_parameters(tester, *, central, features):
             if autonomous:
                 request = initial
             else:
-                await tester.command(
-                    hci.HCI_LE_Read_Remote_Features_Command(link.handle)
+                await tester.ut.command(
+                    hci.HCI_LE_Read_Remote_Features_Command(link.handle),
+                    serving=(link,),
                 )
                 request = await _parameter_control(link, Opcode.LL_FEATURE_REQ)
             assert len(request) == 1 + PDU_CONTROL_FEATURE_SET_SIZE
@@ -710,8 +725,8 @@ async def _unsupported_parameters(tester, *, central, features):
             if autonomous:
                 await link.exchange()
             else:
-                event = await tester.event(
-                    hci.HCI_LE_Read_Remote_Features_Complete_Event
+                event = await tester.ut.event(
+                    hci.HCI_LE_Read_Remote_Features_Complete_Event, serving=(link,)
                 )
                 assert (event.status, event.connection_handle, event.le_features) == (
                     ErrorCode.SUCCESS,
@@ -741,44 +756,46 @@ async def _unsupported_parameters(tester, *, central, features):
             link.handle, interval, interval, 0, timeout, 0, 0
         )
         if not central and features:
-            status = await tester.command(
+            status = await tester.ut.command(
                 command,
                 status=(ErrorCode.SUCCESS, ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR),
+                serving=(link,),
             )
         else:
-            status = await tester.command(command)
+            status = await tester.ut.command(command, serving=(link,))
         if not features and index == 0:
             request = await _parameter_control(
                 link, Opcode.LL_CONNECTION_PARAM_REQ, without_features=True
             )
-            _check_parameter_pdu(request)
+            check_parameter_pdu(request)
             await link.exchange(
                 bytes([Opcode.LL_UNKNOWN_RSP, Opcode.LL_CONNECTION_PARAM_REQ]),
                 llid=LlId.CONTROL,
             )
             if not central:
-                failure = await tester.event(
-                    hci.HCI_LE_Connection_Update_Complete_Event
+                failure = await tester.ut.event(
+                    hci.HCI_LE_Connection_Update_Complete_Event, serving=(link,)
                 )
                 assert (failure.status, failure.connection_handle) == (
                     ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR,
                     link.handle,
                 )
-                status = await tester.command(
+                status = await tester.ut.command(
                     command,
                     status=(
                         ErrorCode.SUCCESS,
                         ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR,
                     ),
+                    serving=(link,),
                 )
         if central:
             update = await _parameter_control(link, Opcode.LL_CONNECTION_UPDATE_IND)
-            interval, timeout = _check_parameter_choice(update)
-            await _check_parameter_update(tester, link, update, interval, timeout)
+            interval, timeout = check_parameter_choice(update)
+            await check_parameter_update(tester, link, update, interval, timeout)
         else:
             if status.status == ErrorCode.SUCCESS:
-                failure = await tester.event(
-                    hci.HCI_LE_Connection_Update_Complete_Event
+                failure = await tester.ut.event(
+                    hci.HCI_LE_Connection_Update_Complete_Event, serving=(link,)
                 )
                 assert (failure.status, failure.connection_handle) == (
                     ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR,
@@ -792,7 +809,7 @@ async def _unsupported_parameters(tester, *, central, features):
                 ), 'known unsupported PARAM_REQ was sent again'
         assert not any(
             isinstance(event, hci.HCI_LE_Connection_Update_Complete_Event)
-            for event in tester.events
+            for event in tester.ut.events
         ), 'unexpected or duplicate parameter completion'
     await link.disconnect()
 
@@ -801,21 +818,21 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
     """Accept only the source's disconnect or acknowledged-maintenance alternatives."""
     tester = link.tester
     sent_sn = link.sn
-    packet, sent = await _wire_event(
+    packet, sent = await wire_event(
         link,
-        lambda _: _data_pdu(link.sn, link.nesn, payload, llid=LlId.CONTROL),
+        lambda _: data_pdu(link.sn, link.nesn, payload, llid=LlId.CONTROL),
         required=False,
     )
     deadline = (
         link.last_sent_end_us + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     )
-    acknowledged = packet is not None and _sequence_bits(packet)[1] != sent_sn
+    acknowledged = packet is not None and sequence_bits(packet)[1] != sent_sn
     pending = b'' if acknowledged else payload
     maintained = True
     if packet is not None:
-        _restore_peer(link, packet, sent)
+        restore_peer(link, packet, sent)
     while True:
-        event = _disconnected(tester)
+        event = disconnected(tester)
         if event is not None:
             assert tester.radio.now_us < deadline, 'late past-Instant disconnection'
             assert (event.status, event.connection_handle, event.reason) == (
@@ -823,7 +840,7 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
                 link.handle,
                 ErrorCode.INSTANT_PASSED_ERROR,
             )
-            await _check_rf_stopped(link)
+            await check_rf_stopped(link)
             return
         if tester.radio.now_us >= deadline:
             break
@@ -831,9 +848,9 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
             await tester.wait(deadline - tester.radio.now_us)
             continue
         sent_sn = link.sn
-        packet, sent = await _wire_event(
+        packet, sent = await wire_event(
             link,
-            lambda _, data=pending: _data_pdu(
+            lambda _, data=pending: data_pdu(
                 link.sn,
                 link.nesn,
                 data,
@@ -843,10 +860,10 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
         )
         maintained &= packet is not None
         if packet is not None:
-            if pending and _sequence_bits(packet)[1] != sent_sn:
+            if pending and sequence_bits(packet)[1] != sent_sn:
                 acknowledged = True
                 pending = b''
-            _restore_peer(link, packet, sent)
+            restore_peer(link, packet, sent)
     assert allow_maintenance, 'past connection update did not disconnect'
     assert acknowledged, 'maintained connection did not acknowledge the channel map'
     assert maintained, 'connection was not maintained after the invalid channel map'
@@ -953,7 +970,7 @@ async def accepting_parameter_update(tester):
         while link.counter != instant:
             assert not any(
                 isinstance(event, hci.HCI_LE_Connection_Update_Complete_Event)
-                for event in tester.events
+                for event in tester.ut.events
             ), 'update completed before Instant'
             response = await link.exchange(required=False)
             responses += response is not None
@@ -962,11 +979,7 @@ async def accepting_parameter_update(tester):
         link.anchor += offset * LL_CONN_INTERVAL_UNIT_US
         elapsed = link.anchor - (link.last_sent_end_us - 1)
         accuracy_ppm = LL_SCA_PPM[LL_SCA_500_PPM] + LL_SCA_PPM[LL_SCA_50_PPM]
-        widening = (
-            LL_CLOCK_JITTER_US
-            + (elapsed * accuracy_ppm + PHY_TIME_UNITS_PER_SECOND - 1)
-            // PHY_TIME_UNITS_PER_SECOND
-        )
+        widening = window_widening(elapsed, accuracy_ppm)
         if edge == 'early':
             link.anchor -= widening - 1
         elif edge == 'late':
@@ -981,7 +994,9 @@ async def accepting_parameter_update(tester):
         )
         if await link.exchange(required=False) is None:
             tester.output.write('WARNING: no response at connection-update Instant\n')
-        event = await tester.event(hci.HCI_LE_Connection_Update_Complete_Event)
+        event = await tester.ut.event(
+            hci.HCI_LE_Connection_Update_Complete_Event, serving=(link,)
+        )
         assert (
             event.connection_handle == link.handle and event.status == ErrorCode.SUCCESS
         )
@@ -1885,7 +1900,7 @@ async def initiating_connection_parameter_request_timeout(tester):
         printed 4.3-233 through 4.3-234. Steps 1-3 and Expected Outcome;
         referenced Core Vol 6, Part B, Section 5.1.7.
     """
-    await _procedure_timeout(tester, central=False, parameters=True)
+    await procedure_timeout(tester, central=False, parameters=True)
 
 
 # Verify that a Peripheral starts Connection Parameter Request following a Host command
@@ -2900,7 +2915,7 @@ async def initiating_connection_parameter_request_timeout_ll_con_cen_bi_05_c(tes
         PDF pages 858-859, printed pages 4.3-385..386; source reference [3] 5.1.7.
         Core v6.3, Vol 6, Part B, 5.2.
     """
-    await _procedure_timeout(tester, central=True, parameters=True)
+    await procedure_timeout(tester, central=True, parameters=True)
 
 
 # Verify that a Central terminates the connection when its Connection Parameter Request
@@ -3003,7 +3018,7 @@ async def reject_invalid_connection_parameter_request_parameters(tester, *, cent
         Steps 1-2 and pass verdict; PDF 1006-1007, printed 4.3-533..534.
         Source reference [10] 2.4.2.16.
     """
-    parameters = _advertiser_connection_parameters()
+    parameters = advertiser_connection_parameters()
     link = await establish(
         tester,
         central=central,
@@ -3013,9 +3028,7 @@ async def reject_invalid_connection_parameter_request_parameters(tester, *, cent
             LOWER_PERIPHERAL_PUBLIC_ADDRESS if central else LOWER_CENTRAL_PUBLIC_ADDRESS
         ),
     )
-    request = _parameter_request(
-        link, LL_CONN_INTERVAL_MIN + 1, link.parameters.timeout
-    )
+    request = parameter_request(link, LL_CONN_INTERVAL_MIN + 1, link.parameters.timeout)
     fields = list(struct.unpack('<HHHHBH6H', request[1:]))
     fields[1] = LL_CONN_INTERVAL_MIN
     request = bytes([Opcode.LL_CONNECTION_PARAM_REQ]) + struct.pack(
@@ -3039,7 +3052,7 @@ async def reject_invalid_connection_parameter_request_parameters(tester, *, cent
                     hci.HCI_LE_Connection_Update_Complete_Event,
                 ),
             )
-            for event in tester.events
+            for event in tester.ut.events
         )
     await link.disconnect()
 
@@ -3061,12 +3074,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_connection_parameters(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

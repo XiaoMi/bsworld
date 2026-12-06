@@ -19,7 +19,6 @@ from bscontroller.linklayer import (
     PDU_ADV_ADI_DID_BITS,
     PDU_ADV_ADI_DID_MASK,
     PDU_ADV_AUX_OFFSET_PHY_SIZE,
-    PDU_ADV_EXT_FLAGS_RESERVED_MASK,
     PDU_ADV_EXT_HEADER_LENGTH_BITS,
     PDU_ADV_EXT_HEADER_OFFSET,
     PDU_ADV_EXT_PAYLOAD_SIZE_MAX,
@@ -28,14 +27,20 @@ from bscontroller.linklayer import (
     PDU_ADV_OFFSET_UNIT_30_US,
     PDU_ADV_OFFSET_UNIT_300_US,
     PDU_ADV_OFFSET_VALUE_MASK,
-    PDU_ADV_RESERVED_MASK,
     PDU_ADV_RXADD_MASK,
     PDU_ADV_TXADD_MASK,
+    PDU_ADV_TYPE_MASK,
     PDU_HEADER_SIZE,
     AdvertisingMode,
     AdvertisingPduType,
 )
 from bscontroller.radio.base import PHY_CODED_S2_FACTOR, PHY_CODED_S8_FACTOR, Phy
+from tests.qualification.air_tester import (
+    ADVERTISING_EVENT_US,
+    IFS_TOLERANCE_US,
+    receive_frame,
+    transmit_frame,
+)
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -43,54 +48,104 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.discovery import (
-    PHY_PAIRS,
-    RESPONSE_IFS_TOLERANCE_US,
-    SCAN_MAX_DATA,
-    LegacyEventType,
-    LegacyReport,
-    Report,
-    _advertising_public_peer_addresses,
-    _check_scan_reports,
-    _enable_legacy_scan,
-    _enable_scan,
-    _scan_compatibility_Flags,
-    _scan_phase,
-    _scan_reports,
-)
-from tests.qualification.link import (
     ADVERTISING_SID,
     AUXILIARY_CHANNEL,
     AUXILIARY_OFFSET_US,
+    PHY_PAIRS,
     REPORT_DELIVERY_US,
-    SCAN_ADV_INTERVAL_US,
     SCAN_INTERVAL_US,
-    SCAN_RESPONSE_IFS_TOLERANCE_US,
-    SCANNING_ADVERTISING_INTERVAL_US,
+    SCAN_MAX_DATA,
     SCANNING_SCAN_INTERVAL,
-    _corrupt_advertisements,
-    _encoding_take_reports,
-    _scanning_check_reports,
-    _scanning_Flags,
-    _ScanRound,
-    _start_scanning,
+    ExtendedEventType,
+    LegacyEventType,
+    LegacyReport,
+    Report,
+    ScanRound,
+    advertising_public_peer_addresses,
+    check_scan_reports,
+    enable_legacy_scan,
+    enable_scan,
+    scan_phase,
+    scan_reports,
+    scanning_check_reports,
 )
-from tests.qualification.periodic import PeriodicTrain
-from tests.qualification.tester import (
-    DUT_ADDRESS,
+from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.packets import (
+    IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     PEER_ADDRESS,
     adv_pdu,
+    airtime_us,
     aux_pointer,
     decode_extended,
     ext_pdu,
     request_pdu,
-    scan_parameters,
 )
+from tests.qualification.periodic import PeriodicTrain
+from tests.support import PDU_ADV_EXT_FLAGS_RESERVED_MASK, PDU_ADV_RESERVED_MASK
 
 PROCEDURES = ProcedureMap()
 
 ReportType = hci.HCI_LE_Advertising_Report_Event.EventType
+
+
+async def _start_scanning(tester, active):
+    peer = LOWER_CENTRAL_PUBLIC_ADDRESS
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    await tester.ut.command(
+        hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(peer.address_type, peer)
+    )
+    interval = SCAN_INTERVAL_US // hci.HCI_LE_SCAN_INTERVAL_UNIT_US
+    await tester.ut.command(
+        scan_parameters(
+            le_scan_type=int(active),
+            le_scan_interval=interval,
+            le_scan_window=interval,
+            scanning_filter_policy=0,
+        )
+    )
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+
+
+async def _corrupt_advertisements(tester, channel, *, active):
+    generator = random.Random(0)
+    kind = AdvertisingPduType.ADV_IND if active else AdvertisingPduType.ADV_NONCONN_IND
+    started = tester.radio.now_us
+    deadline = started + 20 * SCAN_INTERVAL_US + 1
+    requests = 0
+    reports = []
+    # Submit before the absolute start; PHY rejects TX at its current timestamp.
+    event_start = started + 100
+    while tester.radio.now_us < deadline:
+        await tester.transmit(
+            channel,
+            adv_pdu(kind, address=LOWER_CENTRAL_PUBLIC_ADDRESS),
+            start_us=event_start,
+            bad_crc=True,
+        )
+        response = await tester.receive(channel, duration_us=1000)
+        if response is not None:
+            assert response.pdu[0] & PDU_ADV_TYPE_MASK == AdvertisingPduType.SCAN_REQ
+            assert active
+            requests += 1
+        event_start = (
+            event_start
+            + ADVERTISING_EVENT_US
+            + generator.randrange(LL_ADV_DELAY_MAX_US + 1)
+        )
+        received = _encoding_take_reports(tester)
+        reports.extend(received)
+    return (requests, reports)
+
+
+def _encoding_take_reports(tester):
+    reports = []
+    while event := tester.ut.take(
+        lambda event: isinstance(event, hci.HCI_LE_Advertising_Report_Event)
+    ):
+        reports.extend(event.reports)
+    return reports
 
 
 async def _invalid_scanning_crc(tester, *, active=False):
@@ -120,12 +175,9 @@ async def _invalid_scanning_crc(tester, *, active=False):
                     assert request.pdu == request_pdu(
                         AdvertisingPduType.SCAN_REQ,
                         advertiser=peer,
-                        scanner=DUT_ADDRESS,
+                        scanner=IUT_ADDRESS,
                     )
-                    assert (
-                        abs(request.start_us - end - LL_IFS_US)
-                        <= SCAN_RESPONSE_IFS_TOLERANCE_US
-                    )
+                    assert abs(request.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
                     await tester.transmit(
                         channel,
                         adv_pdu(
@@ -140,7 +192,7 @@ async def _invalid_scanning_crc(tester, *, active=False):
                     break
                 start = (
                     start
-                    + SCAN_ADV_INTERVAL_US
+                    + ADVERTISING_EVENT_US
                     + generator.randrange(LL_ADV_DELAY_MAX_US + 1)
                 )
             else:
@@ -156,10 +208,10 @@ async def _invalid_scanning_crc(tester, *, active=False):
                 for report in reports
             )
         if active:
-            await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+            await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
         assert not _encoding_take_reports(tester)
     if not active:
-        await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
         assert not _encoding_take_reports(tester)
 
 
@@ -240,9 +292,6 @@ ACTIVE_CHAIN_OFFSET_US = PDU_ADV_OFFSET_VALUE_MASK * PDU_ADV_OFFSET_UNIT_300_US
 # Section4.2.4.7: scan response plus three chain PDUs, each229 octets.
 ACTIVE_DATA_LENGTH = 229
 
-# Source T_IFS checks use the raw peer's integer-us interface.
-IFS_TOLERANCE_US = 2
-
 # Section4.2.4.6: no report may remain incomplete for two seconds; ten truncations fail.
 INCOMPLETE_REPORT_TIMEOUT_US = 2000000
 
@@ -262,7 +311,7 @@ POWER_LEVELS = (-20, -10, 0, 10)
 
 
 def _chain_packets(chunks, powers, *, active, phy, adi):
-    """Return (offset, PDU, received-data-count) without DUT wire encoders."""
+    """Return (offset, PDU, received-data-count) without IUT wire encoders."""
     values = list(zip(chunks, powers))
     if not active:
         values.insert(0, (b'', powers[0]))
@@ -289,7 +338,7 @@ def _chain_packets(chunks, powers, *, active, phy, adi):
         if more:
             fields['aux'] = aux_pointer(AUXILIARY_CHANNEL, distance, phy)
             if not active:
-                minimum = phy.airtime_us(len(ext_pdu(**fields))) + LL_MAFS_US
+                minimum = airtime_us(phy, len(ext_pdu(**fields))) + LL_MAFS_US
                 distance = max(
                     distance,
                     (minimum + PDU_ADV_OFFSET_UNIT_30_US - 1)
@@ -404,7 +453,7 @@ async def _reporting_power(tester, *, active=False, phy=Phy.LE_1M):
         if active
         else (POWER_LEVELS[0],) * (PASSIVE_CHAIN_COUNT - 1) + (POWER_LEVELS[-1],)
     )
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scanning_phys=1 << phy - 1,
@@ -413,7 +462,7 @@ async def _reporting_power(tester, *, active=False, phy=Phy.LE_1M):
             scan_windows=[SCANNING_SCAN_INTERVAL],
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     truncated = 0
     for attempt in range(MAX_ADVERTISING_ATTEMPTS):
         adi = ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | attempt
@@ -457,7 +506,7 @@ async def _reporting_power(tester, *, active=False, phy=Phy.LE_1M):
                     max(
                         0,
                         start
-                        + SCANNING_ADVERTISING_INTERVAL_US
+                        + ADVERTISING_EVENT_US
                         + generator.randrange(LL_ADV_DELAY_MAX_US + 1)
                         - tester.radio.now_us,
                     )
@@ -467,7 +516,7 @@ async def _reporting_power(tester, *, active=False, phy=Phy.LE_1M):
             assert request.pdu == request_pdu(
                 AdvertisingPduType.SCAN_REQ,
                 LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-                scanner=DUT_ADDRESS,
+                scanner=IUT_ADDRESS,
             )
             assert abs(request.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
             assert len(records) == 1
@@ -512,23 +561,23 @@ async def _reporting_power(tester, *, active=False, phy=Phy.LE_1M):
             max(
                 0,
                 start
-                + SCANNING_ADVERTISING_INTERVAL_US
+                + ADVERTISING_EVENT_US
                 + generator.randrange(LL_ADV_DELAY_MAX_US + 1)
                 - tester.radio.now_us,
             )
         )
     else:
         raise AssertionError('no complete power-reporting advertising event')
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 def _scan_power_take_reports(tester, records, received):
-    for event in list(tester.events):
+    for event in list(tester.ut.events):
         if isinstance(event, Report):
             records.extend(
                 (tester.radio.now_us, received, report) for report in event.reports
             )
-            tester.events.remove(event)
+            tester.ut.events.remove(event)
 
 
 # Table4.2-52: minimum twenty advertising intervals and ten reported advertisements.
@@ -550,7 +599,7 @@ SCAN_DURATION = 500
 def _packets(
     round_, data, adi, primary_phy, secondary_phy, coding, *, channel=AUXILIARY_CHANNEL
 ):
-    """Pack every nonfinal auxiliary payload to255 octets, without DUT encoders."""
+    """Pack every nonfinal auxiliary payload to255 octets, without IUT encoders."""
     peer = LOWER_PERIPHERAL_PUBLIC_ADDRESS
     if round_.kind != AdvertisingPduType.ADV_EXT_IND:
         wire = (
@@ -611,7 +660,7 @@ def _packets(
         chunk = data[consumed : consumed + capacity]
         if more:
             probe = ext_pdu(**fields, data=chunk)
-            distance = secondary_phy.airtime_us(len(probe), coding) + LL_MAFS_US
+            distance = airtime_us(secondary_phy, len(probe), coding) + LL_MAFS_US
             distance = (
                 (distance + PDU_ADV_OFFSET_UNIT_30_US - 1)
                 // PDU_ADV_OFFSET_UNIT_30_US
@@ -628,7 +677,7 @@ def _packets(
 
 
 class _AdvertisingPeer:
-    """One independent lower-tester radio; no DUT encoders or Host stack."""
+    """One independent lower-tester radio; no IUT encoders or Host stack."""
 
     def __init__(self, radio, sid, output):
         self.radio, self.sid, self.output = (radio, sid, output)
@@ -643,7 +692,9 @@ class _AdvertisingPeer:
         next_start = self.radio.now_us + LL_MAFS_US
         while True:
             if self.data is None:
-                await self.radio.advance_to_us(self.radio.now_us + REPORT_DELIVERY_US)
+                await self.radio.advance_toward_us(
+                    self.radio.now_us + REPORT_DELIVERY_US
+                )
                 next_start = self.radio.now_us + LL_MAFS_US
                 continue
             self.busy = True
@@ -653,7 +704,7 @@ class _AdvertisingPeer:
             ) + generator.randrange(LL_ADV_DELAY_MAX_US + 1)
             advertisement_start = start
             train, _ = _packets(
-                _ScanRound(self.sid, len(data)),
+                ScanRound(self.sid, len(data)),
                 data,
                 None if self.active else adi,
                 primary,
@@ -662,7 +713,8 @@ class _AdvertisingPeer:
                 channel=channel,
             )
             if self.active:
-                end = await self.radio.transmit(
+                end = await transmit_frame(
+                    self.radio,
                     37,
                     ext_pdu(
                         adi=adi,
@@ -672,7 +724,8 @@ class _AdvertisingPeer:
                     start_us=start,
                     phy=primary,
                 )
-                end = await self.radio.transmit(
+                end = await transmit_frame(
+                    self.radio,
                     channel,
                     ext_pdu(
                         address=LOWER_PERIPHERAL_PUBLIC_ADDRESS,
@@ -682,12 +735,10 @@ class _AdvertisingPeer:
                     start_us=start + AUXILIARY_OFFSET_US,
                     phy=secondary,
                 )
-                request = await self.radio.receive(
+                request = await receive_frame(
+                    self.radio,
                     channel,
-                    end
-                    + LL_IFS_US
-                    + secondary.address_us
-                    + SCAN_RESPONSE_IFS_TOLERANCE_US,
+                    end + LL_IFS_US + secondary.address_us + IFS_TOLERANCE_US,
                     phy=secondary,
                 )
                 if request:
@@ -695,19 +746,17 @@ class _AdvertisingPeer:
                     assert request.pdu == request_pdu(
                         AdvertisingPduType.SCAN_REQ,
                         LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-                        scanner=DUT_ADDRESS,
+                        scanner=IUT_ADDRESS,
                     )
-                    assert (
-                        abs(request.start_us - end - LL_IFS_US)
-                        <= SCAN_RESPONSE_IFS_TOLERANCE_US
-                    )
+                    assert abs(request.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
                     start = request.end_us + LL_IFS_US - AUXILIARY_OFFSET_US
                 else:
                     train = []
             for index, (_, phy, offset, wire) in enumerate(train):
                 if self.active and index == 0:
                     continue
-                await self.radio.transmit(
+                await transmit_frame(
+                    self.radio,
                     37 if index == 0 else channel,
                     wire,
                     start_us=start + offset,
@@ -718,42 +767,42 @@ class _AdvertisingPeer:
                 f'{self.radio.now_us} length={len(data)}\n'
             )
             adi = self.sid << PDU_ADV_ADI_DID_BITS | adi + 1 & PDU_ADV_ADI_DID_MASK
-            next_start = advertisement_start + SCANNING_ADVERTISING_INTERVAL_US
+            next_start = advertisement_start + ADVERTISING_EVENT_US
             self.busy = False
 
 
 _scan_multiple_Flags = Report.EventType
 _scan_power_Flags = Report.EventType
 ROUNDS = (
-    _ScanRound(1, kind=AdvertisingPduType.ADV_IND, auxiliary=False),
-    _ScanRound(
+    ScanRound(1, kind=AdvertisingPduType.ADV_IND, auxiliary=False),
+    ScanRound(
         2, PDU_ADV_LEGACY_DATA_SIZE_MAX, AdvertisingPduType.ADV_IND, auxiliary=False
     ),
-    _ScanRound(
-        3, kind=AdvertisingPduType.ADV_DIRECT_IND, target=DUT_ADDRESS, auxiliary=False
+    ScanRound(
+        3, kind=AdvertisingPduType.ADV_DIRECT_IND, target=IUT_ADDRESS, auxiliary=False
     ),
-    _ScanRound(
+    ScanRound(
         4, kind=AdvertisingPduType.ADV_DIRECT_IND, target=PEER_ADDRESS, auxiliary=False
     ),
-    _ScanRound(5, kind=AdvertisingPduType.ADV_NONCONN_IND, auxiliary=False),
-    _ScanRound(
+    ScanRound(5, kind=AdvertisingPduType.ADV_NONCONN_IND, auxiliary=False),
+    ScanRound(
         6,
         PDU_ADV_LEGACY_DATA_SIZE_MAX,
         AdvertisingPduType.ADV_NONCONN_IND,
         auxiliary=False,
     ),
-    _ScanRound(7, auxiliary=False),
-    _ScanRound(8, target=DUT_ADDRESS, auxiliary=False),
-    _ScanRound(9, target=PEER_ADDRESS, auxiliary=False),
-    _ScanRound(10),
-    _ScanRound(11, target=DUT_ADDRESS),
-    _ScanRound(12, target=PEER_ADDRESS),
-    _ScanRound(13, 191),
-    _ScanRound(14, 382),
-    _ScanRound(15, SCAN_MAX_DATA),
-    _ScanRound(16, target=DUT_ADDRESS, auxiliary=False, duration=SCAN_DURATION),
-    _ScanRound(17, PDU_ADV_LEGACY_DATA_SIZE_MAX, primary_address=True),
-    _ScanRound(18, FIRST_AUXILIARY_DATA + REMAINING_AUXILIARY_DATA),
+    ScanRound(7, auxiliary=False),
+    ScanRound(8, target=IUT_ADDRESS, auxiliary=False),
+    ScanRound(9, target=PEER_ADDRESS, auxiliary=False),
+    ScanRound(10),
+    ScanRound(11, target=IUT_ADDRESS),
+    ScanRound(12, target=PEER_ADDRESS),
+    ScanRound(13, 191),
+    ScanRound(14, 382),
+    ScanRound(15, SCAN_MAX_DATA),
+    ScanRound(16, target=IUT_ADDRESS, auxiliary=False, duration=SCAN_DURATION),
+    ScanRound(17, PDU_ADV_LEGACY_DATA_SIZE_MAX, primary_address=True),
+    ScanRound(18, FIRST_AUXILIARY_DATA + REMAINING_AUXILIARY_DATA),
 )
 
 
@@ -762,7 +811,7 @@ async def _multiple_scanning(tester, *, active=False):
     """Receive every set in both six-set,all-PHY discovery matrix rounds."""
     generator = random.Random(0)
     for length in (191, SCAN_MAX_DATA):
-        await _enable_scan(tester, active=active)
+        await enable_scan(tester, active=active)
         data = [
             bytes([sid]) + bytes(generator.randint(1, 254) for _ in range(length - 1))
             for sid in range(1, 7)
@@ -774,7 +823,7 @@ async def _multiple_scanning(tester, *, active=False):
         def reports(
             *, fragments=fragments, data=data, length=length, complete=complete
         ):
-            while event := tester.take(lambda event: isinstance(event, Report)):
+            while event := tester.ut.take(lambda event: isinstance(event, Report)):
                 for report in event.reports:
                     sid = report.advertising_sid
                     assert 1 <= sid <= len(PHY_PAIRS)
@@ -793,16 +842,18 @@ async def _multiple_scanning(tester, *, active=False):
                     primary, secondary = PHY_PAIRS[sid - 1]
                     expected = data[sid - 1] if not active or response else b''
                     _, boundaries = _packets(
-                        _ScanRound(sid, length),
+                        ScanRound(sid, length),
                         expected,
                         None if response else sid << PDU_ADV_ADI_DID_BITS,
                         primary,
                         secondary,
                         PHY_CODED_S8_FACTOR,
                     )
-                    _, full = _scanning_check_reports(
-                        SimpleNamespace(events=[Report(reports=collected)]),
-                        _ScanRound(sid, length),
+                    _, full = scanning_check_reports(
+                        SimpleNamespace(
+                            ut=SimpleNamespace(events=[Report(reports=collected)])
+                        ),
+                        ScanRound(sid, length),
                         expected,
                         sid << PDU_ADV_ADI_DID_BITS,
                         primary,
@@ -818,6 +869,10 @@ async def _multiple_scanning(tester, *, active=False):
                     fragments.pop(key)
                     if full and (not active or response):
                         complete.add(sid)
+                        # The IUT follows one chain at a time: a set reported
+                        # stops, so its chains cannot keep the IUT from those
+                        # of a set not yet reported.
+                        tester.peers[sid - 1].data = None
 
         deadline = tester.radio.now_us + 10000000
         while len(complete) < len(PHY_PAIRS) and tester.radio.now_us < deadline:
@@ -836,7 +891,7 @@ async def _multiple_scanning(tester, *, active=False):
             await tester.wait(REPORT_DELIVERY_US)
             reports()
         assert not any(peer.busy for peer in tester.peers)
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
     if not active:
         for suffix in ('Tx.csv', 'Txv2.csv'):
             with (tester.phy_results / f'd_2G4_00.{suffix}').open() as capture:
@@ -887,7 +942,7 @@ async def passive_scanning(tester, *, kind):
         pages 269-271, printed pages 4.2-176-4.2-178, Table 4.2-49, Figure
         4.2-77, Steps 1-9 and the conditional pass verdict.
     """
-    await _scan_reports(tester, active=False, filtered=False, kind=kind)
+    await scan_reports(tester, active=False, filtered=False, kind=kind)
 
 
 # Verify that a passive scanner detects and reports non-connectable or undirected
@@ -967,7 +1022,7 @@ async def active_scanning(tester):
         Steps 1-18, pass verdict and Notes. Core Specification 6.3, Vol 4,
         Part E, 7.8.10/7.8.11 define LE scan parameters and enable.
     """
-    await _scan_reports(
+    await scan_reports(
         tester, kind=AdvertisingPduType.ADV_IND, active=True, filtered=False
     )
 
@@ -1045,12 +1100,12 @@ async def scanning_for_advertiser_types(tester):
         Steps 1-13, pass verdict and Notes.
     """
     interval = SCAN_INTERVAL_US // hci.HCI_LE_SCAN_INTERVAL_UNIT_US
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-    common, msb, lsb, both = _advertising_public_peer_addresses()
-    await tester.command(
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    common, msb, lsb, both = advertising_public_peer_addresses()
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(common.address_type, common)
     )
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             le_scan_type=1,
             scanning_filter_policy=0,
@@ -1058,16 +1113,16 @@ async def scanning_for_advertiser_types(tester):
             le_scan_window=interval,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
     for channel, peer, kind, intervals in (
         (37, msb, AdvertisingPduType.ADV_NONCONN_IND, 20),
         (38, lsb, AdvertisingPduType.ADV_SCAN_IND, 30),
         (39, both, AdvertisingPduType.ADV_DIRECT_IND, 15),
     ):
-        await _scan_phase(
+        await scan_phase(
             tester, channel, peer, kind, active=True, accepted=True, intervals=intervals
         )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
 
 
 # Verify that an accept-all active scanner detects different advertising types and
@@ -1122,7 +1177,7 @@ async def passive_scanning_directed_events(tester):
         pages 281-283, printed pages 4.2-188-4.2-190, Figure 4.2-82,
         Steps 1-9 and the complete pass verdict.
     """
-    await _scan_reports(
+    await scan_reports(
         tester, kind=AdvertisingPduType.ADV_DIRECT_IND, active=False, filtered=True
     )
 
@@ -1200,13 +1255,13 @@ async def passive_scanning_discoverable_events(tester):
         Steps 1-14 and pass/fail verdicts; PDF 283-285, printed 4.2-190..192.
         Source reference [3] 4.4.3.1.
     """
-    common, msb, lsb, _ = _advertising_public_peer_addresses()
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-    await tester.command(
+    common, msb, lsb, _ = advertising_public_peer_addresses()
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(common.address_type, common)
     )
     interval = SCAN_INTERVAL_US // hci.HCI_LE_SCAN_INTERVAL_UNIT_US
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             le_scan_type=0,
             scanning_filter_policy=1,
@@ -1214,14 +1269,14 @@ async def passive_scanning_discoverable_events(tester):
             le_scan_window=interval,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
     for channel, peer in (
         (37, common),
         (38, lsb),
         (39, hci.Address(bytes(msb), hci.AddressType.RANDOM_DEVICE)),
         (37, hci.Address(bytes(common), hci.AddressType.RANDOM_DEVICE)),
     ):
-        await _scan_phase(
+        await scan_phase(
             tester,
             channel,
             peer,
@@ -1230,8 +1285,8 @@ async def passive_scanning_discoverable_events(tester):
             accepted=peer == common,
             full_duration=True,
         )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
-    _check_scan_reports(tester, peer, AdvertisingPduType.ADV_SCAN_IND, set(), False)
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+    check_scan_reports(tester, peer, AdvertisingPduType.ADV_SCAN_IND, set(), False)
 
 
 # Verify passive discovery of undirected advertising on each selected channel, including
@@ -1368,12 +1423,12 @@ async def extended_scanning_passive(
         address restriction; Section 2.3.1.6, Table 2.5 defines auxiliary fields.
     """
     if coding_selection:
-        await tester.command(hci.HCI_LE_Set_Host_Feature_Command(41, 1))
+        await tester.ut.command(hci.HCI_LE_Set_Host_Feature_Command(41, 1))
     generator = random.Random(0)
     rounds = ROUNDS if primary_phy == secondary_phy == Phy.LE_1M else ROUNDS[9:]
     for round_ in rounds:
         tester.output.write(f'SCAN ROUND {round_.number}\n')
-        await tester.command(
+        await tester.ut.command(
             scan_parameters(
                 extended=True,
                 scanning_phys=1 << primary_phy - 1,
@@ -1383,7 +1438,7 @@ async def extended_scanning_passive(
             )
         )
         enabled_at = tester.radio.now_us
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, round_.duration, 0)
         )
         deadline = enabled_at + round_.duration * hci.HCI_LE_DURATION_UNIT_US
@@ -1399,13 +1454,10 @@ async def extended_scanning_passive(
         did = reports = complete = 0
         start = tester.radio.now_us + REPORT_DELIVERY_US
         observation_start = start
-        accepted = round_.target is None or round_.target == DUT_ADDRESS
+        accepted = round_.target is None or round_.target == IUT_ADDRESS
         attempts = max(
             ADVERTISING_INTERVALS * REQUIRED_REPORTS,
-            round_.duration
-            * hci.HCI_LE_DURATION_UNIT_US
-            // SCANNING_ADVERTISING_INTERVAL_US
-            + 2,
+            round_.duration * hci.HCI_LE_DURATION_UNIT_US // ADVERTISING_EVENT_US + 2,
         )
         for attempt in range(attempts):
             adi = ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | did
@@ -1422,14 +1474,14 @@ async def extended_scanning_passive(
                 )
                 is None
             ), f'round{round_.number}: passive scanner transmitted a response'
-            seen, full = _scanning_check_reports(
+            seen, full = scanning_check_reports(
                 tester, round_, data, adi, report_primary, report_secondary, boundaries
             )
             reports += seen
             complete += full
             if any(
                 isinstance(event, hci.HCI_LE_Scan_Timeout_Event)
-                for event in tester.events
+                for event in tester.ut.events
             ):
                 assert round_.duration and tester.radio.now_us >= deadline, (
                     'premature Scan Timeout'
@@ -1444,14 +1496,14 @@ async def extended_scanning_passive(
                 and attempt + 1 >= ADVERTISING_INTERVALS
                 and (
                     tester.radio.now_us - observation_start
-                    >= ADVERTISING_INTERVALS * SCANNING_ADVERTISING_INTERVAL_US
+                    >= ADVERTISING_INTERVALS * ADVERTISING_EVENT_US
                 )
                 and (not accepted or reports >= REQUIRED_REPORTS)
             ):
                 break
             start = max(
                 start
-                + SCANNING_ADVERTISING_INTERVAL_US
+                + ADVERTISING_EVENT_US
                 + generator.randrange(LL_ADV_DELAY_MAX_US + 1),
                 tester.radio.now_us + LL_MAFS_US,
             )
@@ -1464,13 +1516,13 @@ async def extended_scanning_passive(
         else:
             assert not reports
         if round_.duration:
-            await tester.event(hci.HCI_LE_Scan_Timeout_Event)
+            await tester.ut.event(hci.HCI_LE_Scan_Timeout_Event)
             for _ in range(3):
                 await tester.transmit(37, train[0][3], phy=primary_phy, coding=coding)
-                await tester.wait(SCANNING_ADVERTISING_INTERVAL_US)
-                assert not any(isinstance(event, Report) for event in tester.events)
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
-        assert not any(isinstance(event, Report) for event in tester.events)
+                await tester.wait(ADVERTISING_EVENT_US)
+                assert not any(isinstance(event, Report) for event in tester.ut.events)
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        assert not any(isinstance(event, Report) for event in tester.ut.events)
 
 
 # Verify that a passive scanner correctly detects and reports legacy and extended
@@ -1603,16 +1655,16 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
         the complete pass verdict.
     """
     rounds = (
-        _ScanRound(1, kind=AdvertisingPduType.ADV_IND, auxiliary=False),
-        _ScanRound(2, 31, AdvertisingPduType.ADV_IND, auxiliary=False),
-        _ScanRound(3, kind=AdvertisingPduType.ADV_SCAN_IND, auxiliary=False),
-        _ScanRound(4, 31, AdvertisingPduType.ADV_SCAN_IND, auxiliary=False),
-        _ScanRound(5, 1),
-        _ScanRound(6, 1, target=DUT_ADDRESS),
-        _ScanRound(7, 1, target=PEER_ADDRESS),
-        _ScanRound(8, 191),
-        _ScanRound(9, 382),
-        _ScanRound(10, SCAN_MAX_DATA),
+        ScanRound(1, kind=AdvertisingPduType.ADV_IND, auxiliary=False),
+        ScanRound(2, 31, AdvertisingPduType.ADV_IND, auxiliary=False),
+        ScanRound(3, kind=AdvertisingPduType.ADV_SCAN_IND, auxiliary=False),
+        ScanRound(4, 31, AdvertisingPduType.ADV_SCAN_IND, auxiliary=False),
+        ScanRound(5, 1),
+        ScanRound(6, 1, target=IUT_ADDRESS),
+        ScanRound(7, 1, target=PEER_ADDRESS),
+        ScanRound(8, 191),
+        ScanRound(9, 382),
+        ScanRound(10, SCAN_MAX_DATA),
     )
     generator = random.Random(0)
     if primary_phy != Phy.LE_1M or secondary_phy != Phy.LE_1M:
@@ -1622,7 +1674,7 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
         if round_.length > SCAN_MAX_DATA:
             continue
         tester.output.write(f'ACTIVE SCAN ROUND {round_.number}\n')
-        await tester.command(
+        await tester.ut.command(
             scan_parameters(
                 extended=True,
                 scanning_phys=1 << primary_phy - 1,
@@ -1631,8 +1683,8 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
                 scan_windows=[SCANNING_SCAN_INTERVAL],
             )
         )
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
-        accepted = round_.target is None or round_.target == DUT_ADDRESS
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+        accepted = round_.target is None or round_.target == IUT_ADDRESS
         data = bytes(generator.randint(1, 254) for _ in range(round_.length))
         observation_start = tester.radio.now_us
         start = observation_start + REPORT_DELIVERY_US
@@ -1674,10 +1726,10 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
             phy = secondary_phy if round_.auxiliary else primary_phy
             request = await tester.receive(
                 channel,
-                duration_us=LL_IFS_US + phy.address_us + SCAN_RESPONSE_IFS_TOLERANCE_US,
+                duration_us=LL_IFS_US + phy.address_us + IFS_TOLERANCE_US,
                 phy=phy,
             )
-            seen, _ = _scanning_check_reports(
+            seen, _ = scanning_check_reports(
                 tester,
                 round_,
                 b'',
@@ -1686,7 +1738,7 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
                 secondary_phy,
                 (),
                 properties=(
-                    _scanning_Flags.SCANNABLE_ADVERTISING if round_.auxiliary else 0
+                    ExtendedEventType.SCANNABLE_ADVERTISING if round_.auxiliary else 0
                 ),
             )
             if not accepted:
@@ -1694,15 +1746,12 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
             elif request:
                 assert request.valid_crc and request.phy == phy
                 assert request.pdu == request_pdu(
-                    AdvertisingPduType.SCAN_REQ, peer, scanner=DUT_ADDRESS
+                    AdvertisingPduType.SCAN_REQ, peer, scanner=IUT_ADDRESS
                 )
-                assert (
-                    abs(request.start_us - end - LL_IFS_US)
-                    <= SCAN_RESPONSE_IFS_TOLERANCE_US
-                )
+                assert abs(request.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
                 assert seen, 'no advertising report before scan response'
                 if round_.auxiliary:
-                    response_round = _ScanRound(round_.number, round_.length)
+                    response_round = ScanRound(round_.number, round_.length)
                     train, boundaries = _packets(
                         response_round,
                         data,
@@ -1729,7 +1778,7 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
                         start_us=request.end_us + LL_IFS_US,
                     )
                 await tester.wait(REPORT_DELIVERY_US)
-                seen, complete = _scanning_check_reports(
+                seen, complete = scanning_check_reports(
                     tester,
                     round_,
                     data,
@@ -1737,9 +1786,11 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
                     primary_phy,
                     secondary_phy,
                     boundaries,
-                    properties=_scanning_Flags.SCAN_RESPONSE
+                    properties=ExtendedEventType.SCAN_RESPONSE
                     | (
-                        _scanning_Flags.SCANNABLE_ADVERTISING if round_.auxiliary else 0
+                        ExtendedEventType.SCANNABLE_ADVERTISING
+                        if round_.auxiliary
+                        else 0
                     ),
                 )
                 assert seen, 'no scan-response report'
@@ -1750,18 +1801,18 @@ async def extended_scanning_active(tester, *, primary_phy, secondary_phy):
                 and attempt + 1 >= ADVERTISING_INTERVALS
                 and (
                     tester.radio.now_us - observation_start
-                    >= ADVERTISING_INTERVALS * SCANNING_ADVERTISING_INTERVAL_US
+                    >= ADVERTISING_INTERVALS * ADVERTISING_EVENT_US
                 )
             ):
                 break
             start = max(
                 start
-                + SCANNING_ADVERTISING_INTERVAL_US
+                + ADVERTISING_EVENT_US
                 + generator.randrange(LL_ADV_DELAY_MAX_US + 1),
                 tester.radio.now_us + LL_MAFS_US,
             )
         assert complete == accepted, f'round{round_.number}: missing complete response'
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify that active scanning requests and reports information from scannable extended
@@ -1958,7 +2009,7 @@ async def extended_scanning_multiple_sets_passive_multiple_phys_all_supported_ph
     Initial Condition:
         Passive scanning uses public own address, accept-all policy and selected
         interval/window on all supported primary PHYs. Scan_Max_Data is 1650
-        octets. This DUT supports LE 1M and Coded scanning and LE 1M/2M/Coded
+        octets. This IUT supports LE 1M and Coded scanning and LE 1M/2M/Coded
         auxiliary reception, so the unsupported-PHY conditional is not activated.
         Repeat the complete procedure for both Table 4.2-62 data-length rounds:
         191 octets and Scan_Max_Data.
@@ -1976,7 +2027,8 @@ async def extended_scanning_multiple_sets_passive_multiple_phys_all_supported_ph
            AUX_ADV_IND containing public LT AdvA and seeded random AdvData of
            the round's length. Chain remaining data through AuxPtr and fill
            each nonfinal PDU to capacity. Repeat for at least twenty advertising
-           intervals or until Step 4 occurs for every supported set.
+           intervals or until Step 4 occurs for every supported set; a set
+           stops once Step 4 occurs for it.
         4. For each set, receive one or more LE Extended Advertising Report
            events with matching type, SID, primary/secondary PHYs, zero periodic
            interval and exact data. Track interleaved fragments separately for
@@ -2031,7 +2083,7 @@ async def extended_scanning_multiple_sets_active_multiple_phys_all_supported_phy
     Initial Condition:
         Active scanning uses public own address, accept-all policy and selected
         interval/window on all supported primary PHYs. Scan_Max_Data is 1650
-        octets. This DUT supports all assigned primary/secondary PHY pairs.
+        octets. This IUT supports all assigned primary/secondary PHY pairs.
         Execute both Table 4.2-64 rounds, with 191 and Scan_Max_Data response
         octets. The selected BV-62 uses the Core 5.1 SID expectation in Table
         4.2-63; the Core 5.0 BV-24 variant is not selected.
@@ -2274,13 +2326,13 @@ async def passive_scanning_invalid_or_unsupported_phy(tester):
         printed pages 4.2-293..295, Table 4.2-78, Figure 4.2-120,
         Steps 1-6 and pass verdict; source reference [19] 4.4.3.
     """
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-    await tester.command(
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(
             hci.AddressType.PUBLIC_DEVICE, LOWER_PERIPHERAL_PUBLIC_ADDRESS
         )
     )
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scanning_filter_policy=1,
@@ -2290,7 +2342,7 @@ async def passive_scanning_invalid_or_unsupported_phy(tester):
             scan_windows=[hci.HCI_LE_SCAN_INTERVAL_MAX],
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     valid = aux_pointer(AUXILIARY_CHANNEL, AUXILIARY_OFFSET_US)
     field = int.from_bytes(valid[1:], 'little') | INVALID_AUX_PHY << PDU_ADV_OFFSET_BITS
     invalid = valid[:1] + field.to_bytes(PDU_ADV_AUX_OFFSET_PHY_SIZE, 'little')
@@ -2315,21 +2367,21 @@ async def passive_scanning_invalid_or_unsupported_phy(tester):
 
     async def positive(data):
         await send(valid, data)
-        report = (await tester.event(Report)).reports[0]
+        report = (await tester.ut.event(Report)).reports[0]
         assert report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
         assert report.address_type == hci.AddressType.PUBLIC_DEVICE
         assert report.primary_phy == report.secondary_phy == Phy.LE_1M
         assert report.event_type == 0 and report.data == data
-        assert not any(isinstance(event, Report) for event in tester.events)
+        assert not any(isinstance(event, Report) for event in tester.ut.events)
 
     await positive(b'valid-before')
     for index in range(INVALID_PHY_ROUNDS):
         await send(invalid, bytes([index]))
-        assert not any(isinstance(event, Report) for event in tester.events), (
+        assert not any(isinstance(event, Report) for event in tester.ut.events), (
             'reserved AUX PHY must not produce an advertising report'
         )
     await positive(b'valid-after')
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify that a scanner rejects an extended advertising AuxPtr whose AUX PHY value is
@@ -2396,8 +2448,8 @@ async def legacy_scanning_ignore_extended_advertising_packets(tester):
     """
     peer = LOWER_PERIPHERAL_PUBLIC_ADDRESS
     for channel in LL_ADV_PRIMARY_CHANNELS:
-        await _enable_legacy_scan(tester)
-        await _scan_phase(
+        await enable_legacy_scan(tester)
+        await scan_phase(
             tester,
             channel,
             peer,
@@ -2406,7 +2458,7 @@ async def legacy_scanning_ignore_extended_advertising_packets(tester):
             accepted=True,
             full_duration=True,
         )
-        assert not any(isinstance(event, Report) for event in tester.events)
+        assert not any(isinstance(event, Report) for event in tester.ut.events)
         for sequence in range(EXTENDED_PAIRS):
             start = tester.radio.now_us + REPORT_DELIVERY_US
             adi = ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | sequence
@@ -2423,11 +2475,11 @@ async def legacy_scanning_ignore_extended_advertising_packets(tester):
                 ext_pdu(address=peer, adi=adi, data=b'extended-only'),
                 start_us=start + LEGACY_AUXILIARY_OFFSET_US,
             )
-            await tester.wait(start + SCAN_ADV_INTERVAL_US - tester.radio.now_us)
+            await tester.wait(start + ADVERTISING_EVENT_US - tester.radio.now_us)
             assert not any(
-                isinstance(event, (LegacyReport, Report)) for event in tester.events
+                isinstance(event, (LegacyReport, Report)) for event in tester.ut.events
             ), 'legacy scanning reported an extended advertisement'
-        await _scan_phase(
+        await scan_phase(
             tester,
             channel,
             peer,
@@ -2436,8 +2488,8 @@ async def legacy_scanning_ignore_extended_advertising_packets(tester):
             accepted=True,
             full_duration=True,
         )
-        await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
-        assert not any(isinstance(event, Report) for event in tester.events)
+        await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+        assert not any(isinstance(event, Report) for event in tester.ut.events)
 
 
 # Verify that a legacy passive scanner reports sequenced nonconnectable legacy
@@ -2510,16 +2562,16 @@ async def legacy_scanning_properly_ignore_rfu_fields_legacy_advertising(tester):
         AdvertisingPduType.ADV_DIRECT_IND,
         AdvertisingPduType.ADV_NONCONN_IND,
     ):
-        await tester.command(
+        await tester.ut.command(
             scan_parameters(
                 le_scan_type=1,
                 le_scan_interval=SCANNING_SCAN_INTERVAL,
                 le_scan_window=SCANNING_SCAN_INTERVAL,
             )
         )
-        await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
         wire = (
-            request_pdu(kind, DUT_ADDRESS, scanner=peer)
+            request_pdu(kind, IUT_ADDRESS, scanner=peer)
             if kind == AdvertisingPduType.ADV_DIRECT_IND
             else adv_pdu(kind, address=peer, data=b'')
         )
@@ -2530,14 +2582,14 @@ async def legacy_scanning_properly_ignore_rfu_fields_legacy_advertising(tester):
         )
         seen = response_seen = 0
         start = tester.radio.now_us + REPORT_DELIVERY_US
-        deadline = start + 20 * SCANNING_ADVERTISING_INTERVAL_US
+        deadline = start + 20 * ADVERTISING_EVENT_US
         for attempt in range(200):
             end = await tester.transmit(37, wire, start_us=start)
             request = await tester.receive(37, duration_us=1000)
             if request:
                 assert request.valid_crc
                 assert scannable and request.pdu == request_pdu(
-                    AdvertisingPduType.SCAN_REQ, peer, scanner=DUT_ADDRESS
+                    AdvertisingPduType.SCAN_REQ, peer, scanner=IUT_ADDRESS
                 )
                 assert abs(request.start_us - end - LL_IFS_US) <= 2
                 await tester.transmit(
@@ -2546,7 +2598,9 @@ async def legacy_scanning_properly_ignore_rfu_fields_legacy_advertising(tester):
                     start_us=request.end_us + LL_IFS_US,
                 )
             await tester.wait(REPORT_DELIVERY_US)
-            while event := tester.take(lambda event: isinstance(event, LegacyReport)):
+            while event := tester.ut.take(
+                lambda event: isinstance(event, LegacyReport)
+            ):
                 for report in event.reports:
                     assert (
                         report.address == peer
@@ -2581,12 +2635,12 @@ async def legacy_scanning_properly_ignore_rfu_fields_legacy_advertising(tester):
                 break
             start = max(
                 start
-                + SCANNING_ADVERTISING_INTERVAL_US
+                + ADVERTISING_EVENT_US
                 + generator.randrange(LL_ADV_DELAY_MAX_US + 1),
                 tester.radio.now_us + LL_MAFS_US,
             )
         assert seen and (response_seen or not scannable)
-        await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
 
 
 # Verify that an active scanner ignores reserved fields in received legacy advertising
@@ -2731,7 +2785,7 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
         )
         scan_data = bytes(generator.randint(1, 255) for _ in range(scan_length))
         adi = ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | number
-        await tester.command(
+        await tester.ut.command(
             scan_parameters(
                 extended=True,
                 scan_types=[1],
@@ -2739,7 +2793,7 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
                 scan_windows=[0x10],
             )
         )
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
         seen = responses = 0
         adv_pending, response_pending = bytearray(), bytearray()
         start = tester.radio.now_us + 100
@@ -2750,7 +2804,7 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
         for _ in range(20):
             primary_fields = dict(
                 address=None if auxiliary else peer,
-                target=DUT_ADDRESS
+                target=IUT_ADDRESS
                 if directed and mode == AdvertisingMode.NONCONNECTABLE_NONSCANNABLE
                 else None,
                 adi=adi if auxiliary else None,
@@ -2794,7 +2848,7 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
                     fields['target'] = (
                         ignored_target
                         if mode == AdvertisingMode.NONCONNECTABLE_NONSCANNABLE
-                        else DUT_ADDRESS
+                        else IUT_ADDRESS
                     )
                 if number == 5:
                     fields['aux'] = aux_pointer(channel, AUXILIARY_OFFSET_US)
@@ -2809,7 +2863,7 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
                 else:
                     # ScanData rounds put RFU fields only in the final response.
                     wire = ext_pdu(
-                        **fields | ({'target': DUT_ADDRESS} if directed else {})
+                        **fields | ({'target': IUT_ADDRESS} if directed else {})
                     )
                 end = await tester.transmit(channel, wire, start_us=auxiliary_start)
             else:
@@ -2818,11 +2872,9 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
             if request is not None:
                 assert scan_length and request.valid_crc
                 assert request.pdu == request_pdu(
-                    AdvertisingPduType.SCAN_REQ, advertiser=peer, scanner=DUT_ADDRESS
+                    AdvertisingPduType.SCAN_REQ, advertiser=peer, scanner=IUT_ADDRESS
                 )
-                assert (
-                    abs(request.start_us - end - LL_IFS_US) <= RESPONSE_IFS_TOLERANCE_US
-                )
+                assert abs(request.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
                 response_start = request.end_us + LL_IFS_US
                 first = scan_data[:191]
                 if len(scan_data) > len(first):
@@ -2855,7 +2907,7 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
                     start_us=auxiliary_start + AUXILIARY_OFFSET_US,
                 )
             await tester.wait(REPORT_DELIVERY_US)
-            while event := tester.take(lambda event: isinstance(event, Report)):
+            while event := tester.ut.take(lambda event: isinstance(event, Report)):
                 for report in event.reports:
                     assert (
                         report.address == peer
@@ -2868,19 +2920,16 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
                     )
                     assert report.periodic_advertising_interval == 0
                     assert (
-                        bool(
-                            report.event_type
-                            & _scan_compatibility_Flags.DIRECTED_ADVERTISING
-                        )
+                        bool(report.event_type & ExtendedEventType.DIRECTED_ADVERTISING)
                         == directed
                     )
                     if directed:
-                        assert report.direct_address == DUT_ADDRESS
+                        assert report.direct_address == IUT_ADDRESS
                         assert (
                             report.direct_address_type == hci.AddressType.PUBLIC_DEVICE
                         )
                     is_response = bool(
-                        report.event_type & _scan_compatibility_Flags.SCAN_RESPONSE
+                        report.event_type & ExtendedEventType.SCAN_RESPONSE
                     )
                     pending = response_pending if is_response else adv_pending
                     pending.extend(report.data)
@@ -2911,12 +2960,10 @@ async def extended_scanning_properly_ignore_rfu_fields_extended_advertising(test
                             seen += 1
             if responses:
                 break
-            start += SCANNING_ADVERTISING_INTERVAL_US + generator.randrange(
-                LL_ADV_DELAY_MAX_US + 1
-            )
+            start += ADVERTISING_EVENT_US + generator.randrange(LL_ADV_DELAY_MAX_US + 1)
         assert seen and (responses if scan_length else not responses)
         assert not adv_pending and not response_pending
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify that a scanner ignores RFU fields in Advertising and Scanning PDUs. The Lower
@@ -2933,10 +2980,9 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
-async def test_scanning(air_dut, identifier, description, procedure, parameters, marks):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+async def test_scanning(air_iut, identifier, description, procedure, parameters, marks):
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

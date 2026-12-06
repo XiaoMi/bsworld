@@ -13,45 +13,6 @@ class ControllerError(Exception):
     """Base Error raised by BSController."""
 
 
-class BaseError(ControllerError):
-    """Base class for errors with an error code, error name and namespace"""
-
-    def __init__(
-        self,
-        error_code: int | None,
-        error_namespace: str = '',
-        error_name: str = '',
-        details: str = '',
-    ):
-        super().__init__()
-        self.error_code = error_code
-        self.error_namespace = error_namespace
-        self.error_name = error_name
-        self.details = details
-
-    def __str__(self):
-        if self.error_namespace:
-            namespace = f'{self.error_namespace}/'
-        else:
-            namespace = ''
-        have_name = self.error_name != ''
-        have_code = self.error_code is not None
-        if have_name and have_code:
-            error_text = f'{self.error_name} [0x{self.error_code:X}]'
-        elif have_name and not have_code:
-            error_text = self.error_name
-        elif not have_name and have_code:
-            error_text = f'0x{self.error_code:X}'
-        else:
-            error_text = '<unspecified>'
-
-        return f'{type(self).__name__}({namespace}{error_text})'
-
-
-class ProtocolError(BaseError):
-    """Protocol Error"""
-
-
 class InvalidArgumentError(ControllerError, ValueError):
     """Invalid Argument Error"""
 

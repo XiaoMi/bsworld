@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 from bsuml import timetravel
 from bsuml.timetravel import TimeTravelCalendar, _Op
-from tests.unit.helpers import bind_test_clock
+from tests.unit.helpers import run_on_test_clock
 
 from bsworld.uml import scheduler as scheduler_module
 from bsworld.uml.scheduler import TimeTravelScheduler
@@ -48,7 +48,8 @@ class _Timer:
 class _Loop:
     """The part of an event loop the calendar uses, driven by the test."""
 
-    def __init__(self) -> None:
+    def __init__(self, now_us: int = 0) -> None:
+        self.now_us = now_us
         self.timers: list[_Timer] = []
         self.readers: dict[object, Callable[[], None]] = {}
 
@@ -134,8 +135,8 @@ def guest(calendar):
     guest.close()
 
 
-def _connect(calendar, loop, clock, devices=None) -> TimeTravelScheduler:
-    scheduler = TimeTravelScheduler(loop, clock, calendar)
+def _connect(calendar, loop, devices=None) -> TimeTravelScheduler:
+    scheduler = TimeTravelScheduler(loop, calendar)
     calendar.connect(
         loop,
         now_ns=scheduler.now_ns,
@@ -155,10 +156,10 @@ def _us(value: int) -> float:
 def test_request_is_due_at_its_microsecond_and_resumed_at_its_nanosecond(
     calendar, loop, guest
 ) -> None:
-    clock = SimpleNamespace(now_us=1_000)
+    loop.now_us = 1_000
     guest.send(_Op.REQUEST, 2_000_999)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, clock)
+    _connect(calendar, loop)
     guest.acks(2)
     (timer,) = loop.pending()
     assert timer.when == _us(2_000)
@@ -169,7 +170,7 @@ def test_request_is_due_at_its_microsecond_and_resumed_at_its_nanosecond(
     get = guest.send(_Op.GET)
     request = guest.send(_Op.REQUEST, 2_001_000)
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-    clock.now_us = 2_000
+    loop.now_us = 2_000
     timer.fire()
 
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
@@ -180,7 +181,7 @@ def test_request_is_due_at_its_microsecond_and_resumed_at_its_nanosecond(
     assert next_timer.when == _us(2_001)
 
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-    clock.now_us = 2_001
+    loop.now_us = 2_001
     next_timer.fire()
 
     assert guest.receive() == (_Op.FREE_UNTIL, 3, 2_002_000)
@@ -192,7 +193,7 @@ def test_request_is_due_at_its_microsecond_and_resumed_at_its_nanosecond(
 def test_request_within_the_current_microsecond_runs_without_a_timer(
     calendar, loop, guest
 ) -> None:
-    clock = SimpleNamespace(now_us=2_000)
+    loop.now_us = 2_000
     guest.send(_Op.REQUEST, 2_000_400)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
     guest.send(_Op.ACK)
@@ -200,7 +201,7 @@ def test_request_within_the_current_microsecond_runs_without_a_timer(
     guest.send(_Op.REQUEST, 5_000_000)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
 
-    _connect(calendar, loop, clock)
+    _connect(calendar, loop)
 
     guest.acks(2)
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
@@ -212,7 +213,6 @@ def test_request_within_the_current_microsecond_runs_without_a_timer(
 def test_virtio_notification_after_a_run_uses_the_next_microsecond(
     calendar, loop, guest
 ) -> None:
-    clock = SimpleNamespace(now_us=0)
     requests = []
 
     def notify():
@@ -236,11 +236,11 @@ def test_virtio_notification_after_a_run_uses_the_next_microsecond(
     )
     guest.send(_Op.REQUEST, 2_000_768)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, clock, devices)
+    _connect(calendar, loop, devices)
     guest.acks(2)
 
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-    clock.now_us = 2_000
+    loop.now_us = 2_000
     (turn,) = loop.pending()
     turn.fire()
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
@@ -255,22 +255,25 @@ def test_virtio_notification_after_a_run_uses_the_next_microsecond(
     (notification,) = loop.pending()
     assert notification.when == _us(2_001)
 
-    clock.now_us = 2_001
+    loop.now_us = 2_001
     notification.fire()
     (get,) = requests
     assert guest.receive() == (_Op.ACK, get, 2_001_000)
     assert loop.pending() == []
 
 
-async def test_two_guests_due_in_one_microsecond_run_one_at_a_time(
+def test_two_guests_due_in_one_microsecond_run_one_at_a_time(
     tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setattr(scheduler_module, "UML_TIMEOUT", 1)
+    run_on_test_clock(lambda: _run_two_guests(tmp_path))
+
+
+async def _run_two_guests(tmp_path: Path) -> None:
     loop = asyncio.get_running_loop()
     guests = {}
 
-    with bind_test_clock(lambda: None), ExitStack() as resources:
-        clock = loop.clock
+    with ExitStack() as resources:
         for order, target_ns in ((1, 2_000_400), (0, 2_000_900)):
             calendar = TimeTravelCalendar(tmp_path / f"{order}.tt")
             calendar.listen()
@@ -280,7 +283,7 @@ async def test_two_guests_due_in_one_microsecond_run_one_at_a_time(
             guest.sock.settimeout(1)
             request = guest.send(_Op.REQUEST, target_ns)
             wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
-            scheduler = TimeTravelScheduler(loop, clock, calendar)
+            scheduler = TimeTravelScheduler(loop, calendar)
             resources.callback(scheduler.stop)
             calendar.connect(
                 loop,
@@ -303,7 +306,7 @@ async def test_two_guests_due_in_one_microsecond_run_one_at_a_time(
                 assert guest.receive() == (_Op.RUN, 2, target_ns)
                 get = guest.send(_Op.GET)
                 assert guest.receive() == (_Op.ACK, get, target_ns)
-                assert clock.now_us == 2_000
+                assert loop.now_us == 2_000
                 if sock is first_sock:
                     # Keep the first guest running long enough to detect another grant.
                     assert not select.select([second_sock], [], [], 0.05)[0]

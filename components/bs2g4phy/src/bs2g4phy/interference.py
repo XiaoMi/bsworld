@@ -154,7 +154,7 @@ class BurstInterference:
 
 @dataclass
 class WlanInterference:
-    """WLAN activity model: realistic WiFi channel occupancy pattern.
+    """WLAN activity model: WiFi channel occupancy pattern.
 
     Maps to bs_device_2G4_WLAN_actmod.
     Specify either channel (1-14) or center_freq_mhz, not both.

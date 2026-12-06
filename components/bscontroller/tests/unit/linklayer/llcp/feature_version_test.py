@@ -718,7 +718,7 @@ def test_unknown_handle(central, method):
     Expected:
         - The status is Unknown Connection Identifier.
     """
-    status = getattr(central.controller.le_procedures.ll, method)(0x0EFF)
+    status = getattr(central.controller.le_procedures.ll.connections, method)(0x0EFF)
     assert status == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
 
 

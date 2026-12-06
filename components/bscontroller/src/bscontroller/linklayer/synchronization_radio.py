@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from bscontroller.linklayer import (
@@ -70,6 +71,7 @@ async def periodic_receive(
         access_address=info.access_address,
         crc_init=info.crc_init,
         phy=sync.phy,
+        wanted=partial(synchronization.current, sync),
     )
     if packet:
         try:
@@ -90,10 +92,10 @@ async def periodic_receive(
 
             async for fragment in receive_chain(
                 link.radio,
-                link.resource,
+                link.resource.grant,
                 packet,
                 ext,
-                is_current=lambda: synchronization.active.get(sync.handle) is sync,
+                wanted=partial(synchronization.synchronized, sync),
                 access_address=info.access_address,
                 crc_init=info.crc_init,
             ):
@@ -112,8 +114,11 @@ async def subevent_receive(
     subevent: int,
     *,
     local_sca: int,
+    wanted: Callable[[], bool],
 ) -> tuple[Received, int] | None:
-    """Listen in a synchronized subevent (Core Vol 6, Part B, 4.4.5.1.2)."""
+    """Listen in a synchronized subevent while ``wanted()`` (Core Vol 6, Part B,
+    4.4.5.1.2).
+    """
     pawr, info = sync.pawr, sync.info
     assert pawr is not None and info is not None
     target = sync.next_us + pawr.timing.subevent_offset_us(subevent)
@@ -136,6 +141,7 @@ async def subevent_receive(
         access_address=info.access_address,
         crc_init=info.crc_init,
         phy=sync.phy,
+        wanted=wanted,
     )
     return (packet, channel) if packet is not None and packet.pdu else None
 
@@ -146,7 +152,8 @@ async def response_transmit(
     sync: PeriodicSync,
     response: ScheduledResponse,
     pdu: bytes,
-    transmit: Callable[..., Awaitable[int]],
+    transmit: Callable[..., Awaitable[int | None]],
+    wanted: Callable[[], bool],
 ) -> None:
     """Send Host response data in its slot, on RspAA (Core Vol 6, Part B,
     4.4.2.12.2). The data is sent once, or discarded if the radio is busy.
@@ -170,6 +177,7 @@ async def response_transmit(
         crc_init=info.crc_init,
         phy=sync.phy,
         power_dbm=RESPONSE_TX_POWER_DBM,
+        wanted=wanted,
     )
 
 
@@ -200,14 +208,18 @@ async def pawr_accept(
     )
     if start_us is None:
         return
-    await link.transmit(
+    synchronization = link.roles.synchronization
+    sent = await link.transmit(
         channel,
         response,
         start_us=start_us,
         access_address=sync.info.access_address,
         crc_init=sync.info.crc_init,
         phy=packet.phy,
+        wanted=partial(synchronization.synchronized, sync),
     )
+    if sent is None:
+        return
     link.roles.accepted(
         ConnectionAccepted(
             parameters,

@@ -13,19 +13,20 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
     LlId,
 )
+from tests.qualification.air_tester import Advertiser, check_scan_stopped
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
     procedure_cases,
     verify_case,
 )
-from tests.qualification.peer import establish, host_send, peer_send
-from tests.qualification.tester import (
-    adv_pdu,
+from tests.qualification.hci_tester import (
     create_connection,
     legacy_parameters,
     scan_parameters,
 )
+from tests.qualification.packets import adv_pdu
+from tests.qualification.peer import establish, host_send, peer_send
 
 # Local observation periods; the source does not prescribe these durations.
 ADVERTISING_OBSERVATION_US = 200_000
@@ -64,20 +65,24 @@ async def reset_in_advertising_state(tester):
         HCI/DSU/BV-02-C, Figure 4.5; PDF/printed page 33.
         Source reference [1], Section 7.3.2.
     """
-    await tester.command(legacy_parameters())
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(legacy_parameters())
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     for _ in range(OBSERVATION_PACKETS):
         await tester.expect_pdu(kind=AdvertisingPduType.ADV_IND)
-    await tester.command(hci.HCI_Reset_Command())
+    await tester.ut.command(hci.HCI_Reset_Command())
     assert await tester.receive(37, duration_us=ADVERTISING_OBSERVATION_US) is None
 
 
 async def _observe_reset_connection(tester, link):
     """Observe each original connection anchor until its supervision timeout."""
-    await tester.command(hci.HCI_Reset_Command())
+    # The Lower Tester serves the connection until the IUT resets.
+    await tester.ut.command(hci.HCI_Reset_Command(), serving=(link,))
     deadline = (
         tester.radio.now_us + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     )
+    # Observe from the reply on.
+    while link.anchor <= tester.radio.now_us + 1:
+        link.skip()
     while link.anchor < deadline:
         channel = link.channel
         if not link.central:
@@ -150,11 +155,11 @@ async def reset_in_scanning_state(tester):
         - The Upper Tester receives no further LE Advertising Reports.
 
     Observation Setup:
-        Enable passive scanning and inject five advertisements, requiring a
-        report for each. After Reset, restore event masks so mask suppression
-        cannot hide continued scanning. Send five more advertisements and
-        inspect HCI events after each packet and a 1 ms observation period.
-        Mask restoration, counts and durations are local observation choices.
+        Enable passive scanning; the Lower Tester advertises on every primary
+        channel until five reports arrive, as the IUT scans one channel at a
+        time. After Reset, restore event masks so mask suppression
+        cannot hide continued scanning. Advertise on all three channels for
+        three scan intervals while checking for further reports.
 
     Expected Outcome:
         Pass verdict: Reset completes successfully with matching opcode and one
@@ -166,21 +171,17 @@ async def reset_in_scanning_state(tester):
         HCI/DSU/BV-04-C, Figure 4.7; PDF/printed page 35.
         Source reference [1], Section 7.3.2.
     """
-    await tester.command(scan_parameters())
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
-    for _ in range(OBSERVATION_PACKETS):
-        await tester.transmit(37, adv_pdu())
-        await tester.event(hci.HCI_LE_Advertising_Report_Event)
-    await tester.command(hci.HCI_Reset_Command())
-    tester.events.clear()
-    await tester.masks()
-    for _ in range(OBSERVATION_PACKETS):
-        await tester.transmit(37, adv_pdu())
-        await tester.wait(POST_PACKET_OBSERVATION_US)
-        assert not any(
-            isinstance(event, hci.HCI_LE_Advertising_Report_Event)
-            for event in tester.events
-        )
+    await tester.ut.command(scan_parameters())
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+    with Advertiser.legacy(tester, adv_pdu()) as advertiser:
+        for _ in range(OBSERVATION_PACKETS):
+            await tester.ut.event(
+                hci.HCI_LE_Advertising_Report_Event, serving=(advertiser,)
+            )
+    await tester.ut.command(hci.HCI_Reset_Command())
+    reply = tester.ut.last_command_event
+    await tester.ut.masks()
+    await check_scan_stopped(tester, reply)
 
 
 async def reset_in_initiating_state(tester):
@@ -216,10 +217,10 @@ async def reset_in_initiating_state(tester):
         HCI/DSU/BV-05-C, Figure 4.8; PDF/printed pages 36-37.
         Source reference [1], Section 7.3.2.
     """
-    await tester.command(create_connection())
-    await tester.command(hci.HCI_Reset_Command())
-    tester.events.clear()
-    await tester.masks()
+    await tester.ut.command(create_connection())
+    await tester.ut.command(hci.HCI_Reset_Command())
+    tester.ut.events.clear()
+    await tester.ut.masks()
     for _ in range(OBSERVATION_PACKETS):
         await tester.transmit(37, adv_pdu())
         assert await tester.receive(37, duration_us=POST_PACKET_OBSERVATION_US) is None
@@ -231,7 +232,7 @@ async def reset_in_initiating_state(tester):
                     hci.HCI_LE_Enhanced_Connection_Complete_Event,
                 ),
             )
-            for event in tester.events
+            for event in tester.ut.events
         )
 
 
@@ -330,12 +331,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_device_setup(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

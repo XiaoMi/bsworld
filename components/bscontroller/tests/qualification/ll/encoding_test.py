@@ -27,31 +27,30 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import PHY_OCTET_BITS
+from tests.qualification.air_tester import IFS_TOLERANCE_US, check_advertising_stopped
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
     procedure_cases,
     verify_case,
 )
-from tests.qualification.link import (
-    CONNECTION_IFS_TOLERANCE_US,
-    ErrorCode,
-    _pending_connection,
-    check_advertising_stopped,
+from tests.qualification.connection import (
+    pending_connection,
 )
-from tests.qualification.peer import establish
-from tests.qualification.tester import (
-    DUT_ADDRESS,
+from tests.qualification.hci_tester import legacy_parameters, scan_parameters
+from tests.qualification.packets import (
+    IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_DATA_ACCESS_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     LinkParameters,
     adv_pdu,
     check_access_address,
-    legacy_parameters,
     request_pdu,
-    scan_parameters,
 )
+from tests.qualification.peer import establish
+
+ErrorCode = hci.HCI_ErrorCode
 
 # LL.TS.p28 Section 4.5: forty single-bit faults, bits 1..20 then 31..12.
 ADDRESS_BITS = (
@@ -118,7 +117,7 @@ async def _bad_data_exchange(tester, link, bit, *, window_us=0, require_ack=Fals
             assert packet.valid_crc
             assert len(packet.pdu) == PDU_HEADER_SIZE and packet.pdu[1] == 0
             assert packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTINUATION
-            assert abs(packet.start_us - end - LL_IFS_US) <= CONNECTION_IFS_TOLERANCE_US
+            assert abs(packet.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
             link._accept(packet)
     link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
     link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
@@ -126,7 +125,7 @@ async def _bad_data_exchange(tester, link, bit, *, window_us=0, require_ack=Fals
 
 
 def _take_disconnection(tester, handle):
-    event = tester.take(
+    event = tester.ut.take(
         lambda event: isinstance(event, hci.HCI_Disconnection_Complete_Event)
     )
     if event is not None:
@@ -152,7 +151,7 @@ async def _invalid_connection_address(tester, *, central=False, established=True
         hop_sca=5,
     )
     if central:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Host_Channel_Classification_Command(
                 COMMON_CHANNEL_MAP.to_bytes(LL_CHANNEL_MAP_SIZE, 'little')
             )
@@ -180,12 +179,14 @@ async def _invalid_connection_address(tester, *, central=False, established=True
             last_valid = link.last_sent_end_us
             connection_end = None
         else:
-            link, connection_end = await _pending_connection(
+            link, connection_end = await pending_connection(
                 tester, central=central, parameters=parameters
             )
             last_valid = connection_end
             if central:
-                event = await tester.event(hci.HCI_LE_Channel_Selection_Algorithm_Event)
+                event = await tester.ut.event(
+                    hci.HCI_LE_Channel_Selection_Algorithm_Event, serving=(link,)
+                )
                 assert (
                     event.connection_handle,
                     event.channel_selection_algorithm,
@@ -276,7 +277,7 @@ async def _invalid_connection_address(tester, *, central=False, established=True
             assert success, 'Peripheral did not report supervision timeout'
         if event is None:
             # Cleanup is outside the measured trial and cannot earn a success.
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_Disconnect_Command(
                     link.handle, ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
                 )
@@ -356,20 +357,20 @@ async def scan_request_invalid_address(tester):
         PDF 1140-1142, printed 4.5-2..4. References [3] 2.1.2, 4.4.2, 3.1.
     """
     peer = LOWER_CENTRAL_PUBLIC_ADDRESS
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(peer.address_type, peer)
     )
-    await tester.command(
+    await tester.ut.command(
         legacy_parameters(advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL)
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Response_Data_Command(b'LT'))
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Response_Data_Command(b'LT'))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     responses = 0
     for bit in ADDRESS_BITS:
         packet = await tester.expect_pdu(kind=AdvertisingPduType.ADV_IND)
         assert packet.pdu[
             PDU_HEADER_SIZE : PDU_HEADER_SIZE + PDU_ADV_ADDRESS_SIZE
-        ] == bytes(DUT_ADDRESS)
+        ] == bytes(IUT_ADDRESS)
         await tester.transmit(
             37,
             request_pdu(AdvertisingPduType.SCAN_REQ, scanner=peer),
@@ -382,7 +383,7 @@ async def scan_request_invalid_address(tester):
             responses += 1
     await tester.expect_pdu(kind=AdvertisingPduType.ADV_IND)
     assert responses <= 8
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 async def central_packets_invalid_address(tester):
@@ -468,24 +469,24 @@ async def _invalid_advertising_address(tester, *, active):
     scan_interval = scan_interval_us // hci.HCI_LE_SCAN_INTERVAL_UNIT_US
     peer = LOWER_PERIPHERAL_PUBLIC_ADDRESS
     kind = AdvertisingPduType.ADV_IND if active else AdvertisingPduType.ADV_NONCONN_IND
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(peer.address_type, peer)
     )
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             le_scan_type=int(active),
             le_scan_interval=scan_interval,
             le_scan_window=scan_interval,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
     for _ in range(20):
         await tester.transmit(37, adv_pdu(kind, address=peer, data=b'control'))
         await tester.receive(37, duration_us=1000)
         await tester.wait(1000)
         reports = [
             report
-            for event in tester.events
+            for event in tester.ut.events
             if isinstance(event, hci.HCI_LE_Advertising_Report_Event)
             for report in event.reports
         ]
@@ -500,7 +501,7 @@ async def _invalid_advertising_address(tester, *, active):
         raise AssertionError(
             'valid advertising AA was not detected before fault trials'
         )
-    tester.events.clear()
+    tester.ut.events.clear()
     first = start = tester.radio.now_us + 100
     for index, bit in enumerate(ADDRESS_BITS):
         # Alternating 0/10-ms AdvDelay gives the exact 5-ms mean used above.
@@ -518,7 +519,7 @@ async def _invalid_advertising_address(tester, *, active):
     await tester.wait(max(0, deadline - tester.radio.now_us))
     reports = [
         report
-        for event in tester.events
+        for event in tester.ut.events
         if isinstance(event, hci.HCI_LE_Advertising_Report_Event)
         for report in event.reports
     ]
@@ -531,7 +532,7 @@ async def _invalid_advertising_address(tester, *, active):
         f'AA FAULTS sent={len(ADDRESS_BITS)} reports={len(reports)} '
         f'observation_us={deadline - first}\n'
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
 
 
 async def passive_scanning_invalid_address(tester):
@@ -955,10 +956,9 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
-async def test_encoding(air_dut, identifier, description, procedure, parameters, marks):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+async def test_encoding(air_iut, identifier, description, procedure, parameters, marks):
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

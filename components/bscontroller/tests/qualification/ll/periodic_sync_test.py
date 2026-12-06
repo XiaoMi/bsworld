@@ -15,6 +15,7 @@ import pytest
 from bscontroller import hci
 from bscontroller.linklayer import (
     LL_ADV_DELAY_MAX_US,
+    LL_ADV_PRIMARY_CHANNELS,
     LL_CHANNEL_MAP_SIZE,
     LL_DATA_CHANNEL_COUNT,
     LL_DATA_CHANNEL_MAP_ALL,
@@ -27,22 +28,19 @@ from bscontroller.linklayer import (
     PDU_ADV_ADI_DID_MASK,
     PDU_ADV_AUX_CA_MASK,
     PDU_ADV_CHSEL_MASK,
-    PDU_ADV_EXT_FLAGS_RESERVED_MASK,
     PDU_ADV_EXT_HEADER_OFFSET,
     PDU_ADV_LEGACY_DATA_SIZE_MAX,
     PDU_ADV_OFFSET_UNIT_30_US,
     PDU_ADV_OFFSET_UNIT_300_US,
     PDU_ADV_OFFSET_VALUE_MASK,
-    PDU_ADV_RESERVED_MASK,
     PDU_ADV_RXADD_MASK,
     PDU_ADV_SYNC_INFO_SIZE,
-    PDU_ADV_SYNC_OFFSET_RESERVED_MASK,
     PDU_ADV_TXADD_MASK,
 )
-from bscontroller.linklayer.timing import LL_CLOCK_JITTER_US
 from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND, Phy
 from tests.qualification import pawr as pawr_peer
 from tests.qualification import privacy as privacy_peer
+from tests.qualification.air_tester import ROLE_LEAD_US
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -51,46 +49,62 @@ from tests.qualification.cases import (
 )
 from tests.qualification.discovery import (
     ADI_REPORTS_PER_PHASE,
-    PAWR_CONNECTION_COMPLETE,
-    PHY_PAIRS,
-    SCAN_MAX_DATA,
-    ErrorCode,
-    ExtendedReport,
-    Report,
-    _enable_scan,
-    _pawr_take_all,
-)
-from tests.qualification.link import (
     ADVERTISING_SID,
     AUXILIARY_OFFSET_US,
+    PAWR_CONNECTION_COMPLETE,
+    PHY_PAIRS,
     REPORT_DELIVERY_US,
+    SCAN_MAX_DATA,
     SCANNING_SCAN_INTERVAL,
+    Report,
+    enable_scan,
 )
-from tests.qualification.peer import PEER_FEATURES, PeerLink, exchange_features
-from tests.qualification.periodic import PeriodicAdvertiser, PeriodicTrain
-from tests.qualification.tester import (
-    DUT_ADDRESS,
+from tests.qualification.hci_tester import (
+    create_sync,
+    le_features,
+    scan_parameters,
+)
+from tests.qualification.packets import (
+    IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     PEER_ADDRESS,
     LinkParameters,
+    airtime_us,
     aux_pointer,
     check_access_address,
-    create_sync,
     csa2_channel,
     decode_extended,
     ext_pdu,
-    le_features,
     request_pdu,
-    scan_parameters,
+    window_widening,
 )
-from tests.qualification.transfer import SyncIndication, TransferSession, lower_train
+from tests.qualification.peer import PEER_FEATURES, PeerLink, exchange_features
+from tests.qualification.periodic import (
+    PeriodicAdvertiser,
+    PeriodicTrain,
+    terminate_sync,
+)
+from tests.qualification.transfer import (
+    SyncIndication,
+    TransferSession,
+    lower_train,
+    signed,
+)
 from tests.qualification.transfer import disconnect as _disconnect
 from tests.qualification.transfer import receive_transfer as _received
 from tests.qualification.transfer import set_transfer_mode as _transfer_mode
 from tests.qualification.transfer import transfer_link as _link
-from tests.support import AD_CHANNEL_MAP_UPDATE_INDICATION
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
+from tests.support import (
+    AD_CHANNEL_MAP_UPDATE_INDICATION,
+    PDU_ADV_EXT_FLAGS_RESERVED_MASK,
+    PDU_ADV_RESERVED_MASK,
+    PDU_ADV_SYNC_OFFSET_RESERVED_MASK,
+)
 from tests.support import advertising_data as build_advertising_data
+
+ErrorCode = hci.HCI_ErrorCode
 
 PROCEDURES = ProcedureMap()
 
@@ -155,15 +169,15 @@ def _check_periodic_reports(records, chunks, handle):
         assert report.tx_power in (
             (PERIODIC_POWER_DBM,)
             if index == 0
-            else (PERIODIC_POWER_DBM, ExtendedReport.TX_POWER_INFORMATION_NOT_AVAILABLE)
+            else (PERIODIC_POWER_DBM, Report.TX_POWER_INFORMATION_NOT_AVAILABLE)
         ), 'first report lost AUX_SYNC_IND TxPower'
         end = offset + len(report.data)
         assert end <= sum(map(len, chunks[:received])), 'report contains future data'
         assert report.data == expected[offset:end], 'periodic data lost or reordered'
         assert report.data_status == (
-            ExtendedReport.DATA_COMPLETE
+            Report.DATA_COMPLETE
             if index == len(records) - 1
-            else ExtendedReport.DATA_INCOMPLETE_MORE_TO_COME
+            else Report.DATA_INCOMPLETE_MORE_TO_COME
         )
         offset = end
     assert offset == len(expected), 'complete report omitted periodic data'
@@ -174,7 +188,7 @@ async def _periodic_header_compatibility(tester):
     generator = random.Random(0)
     data = generator.randbytes(COMPATIBILITY_DATA_LENGTH)
     did = generator.randrange(PDU_ADV_ADI_DID_MASK + 1)
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             own_address_type=hci.AddressType.PUBLIC_DEVICE,
@@ -185,7 +199,7 @@ async def _periodic_header_compatibility(tester):
             scan_windows=[SCANNING_SCAN_INTERVAL],
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     train = PeriodicTrain(
         tester.radio.now_us + COMPATIBILITY_INTERVAL * LL_PERIODIC_INTERVAL_UNIT_US,
         interval=COMPATIBILITY_INTERVAL,
@@ -198,7 +212,7 @@ async def _periodic_header_compatibility(tester):
         adi=ADVERTISING_SID << PDU_ADV_ADI_DID_BITS,
         aux=aux_pointer(COMPATIBILITY_AUX_CHANNEL, COMPATIBILITY_AUX_OFFSET_US),
     )
-    minimum_offset = Phy.LE_1M.airtime_us(len(primary)) + LL_MAFS_US
+    minimum_offset = airtime_us(Phy.LE_1M, len(primary)) + LL_MAFS_US
     unit = PDU_ADV_OFFSET_UNIT_30_US
     auxiliary_offset = max(
         COMPATIBILITY_AUX_OFFSET_US,
@@ -207,11 +221,10 @@ async def _periodic_header_compatibility(tester):
 
     async def announce_until(target):
         nonlocal next_advertisement
-        while (
-            announcements_enabled
-            and next_advertisement + auxiliary_offset + REPORT_DELIVERY_US < target
-        ):
+        while announcements_enabled:
             start = max(next_advertisement, tester.radio.now_us + REPORT_DELIVERY_US)
+            if start + auxiliary_offset + REPORT_DELIVERY_US >= target:
+                break
             auxiliary = start + auxiliary_offset
             await tester.transmit(
                 COMPATIBILITY_PRIMARY_CHANNEL,
@@ -235,34 +248,35 @@ async def _periodic_header_compatibility(tester):
             )
             next_advertisement = start + COMPATIBILITY_ADV_INTERVAL_US
 
+    sync_pdu = _rfu_periodic_pdu(
+        'periodic', adi=ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | did, data=data
+    )
+    # A periodic event's airtime and the IUT's report of it.
+    periodic_us = airtime_us(Phy.LE_1M, len(sync_pdu)) + REPORT_DELIVERY_US
+
     async def periodic_pdu():
+        # The events that passed while the Upper Tester waited go unsent.
+        train.next_free_event(tester)
         await announce_until(train.anchor)
         await tester.transmit(
-            train.channel,
-            _rfu_periodic_pdu(
-                'periodic',
-                adi=ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | did,
-                data=data,
-            ),
-            start_us=train.anchor,
-            **train.parameters,
+            train.channel, sync_pdu, start_us=train.anchor, **train.parameters
         )
         train.next_event()
 
     await periodic_pdu()
-    announcement = tester.take(lambda event: isinstance(event, ExtendedReport))
+    announcement = tester.ut.take(lambda event: isinstance(event, Report))
     assert announcement is not None, 'no extended announcement despite valid RF fields'
     report = announcement.reports[0]
     assert report.event_type == Report.EventType.DIRECTED_ADVERTISING
     assert report.periodic_advertising_interval == train.interval
-    assert report.direct_address == DUT_ADDRESS
+    assert report.direct_address == IUT_ADDRESS
     assert report.direct_address_type == hci.AddressType.PUBLIC_DEVICE
     assert report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
     assert report.address_type == hci.AddressType.PUBLIC_DEVICE
     assert report.advertising_sid == ADVERTISING_SID
     assert report.primary_phy == report.secondary_phy == Phy.LE_1M
-    assert not any(isinstance(event, PeriodicReport) for event in tester.events)
-    await tester.command(
+    assert not any(isinstance(event, PeriodicReport) for event in tester.ut.events)
+    await tester.ut.command(
         create_sync(
             options=0,
             advertiser_address=report.address,
@@ -275,44 +289,64 @@ async def _periodic_header_compatibility(tester):
             // hci.HCI_LE_PERIODIC_SYNC_TIMEOUT_UNIT_US,
         )
     )
-    established = None
-    for _ in range(RFU_REQUIRED_REPORTS):
+    # The Lower Tester announces and transmits the train until the IUT
+    # synchronizes: an event too close to the command has no announcement.
+    deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+    while (
+        established := tester.ut.take(lambda event: isinstance(event, SyncEstablished))
+    ) is None:
+        assert tester.radio.now_us < deadline, 'no Sync Established within 1 s'
         await periodic_pdu()
-        if established is None:
-            established = await tester.event(SyncEstablished)
-            assert established.status == hci.HCI_ErrorCode.SUCCESS
-            assert 0 <= established.sync_handle <= SYNC_HANDLE_MAX
-            assert established.advertising_sid == ADVERTISING_SID
-            assert established.advertiser_address == report.address
-            assert established.advertiser_address_type == report.address_type
-            assert established.advertiser_phy == Phy.LE_1M
-            assert established.periodic_advertising_interval == train.interval
-            assert established.advertiser_clock_accuracy == 0
+    assert established.status == hci.HCI_ErrorCode.SUCCESS
+    assert 0 <= established.sync_handle <= SYNC_HANDLE_MAX
+    assert established.advertising_sid == ADVERTISING_SID
+    assert established.advertiser_address == report.address
+    assert established.advertiser_address_type == report.address_type
+    assert established.advertiser_phy == Phy.LE_1M
+    assert established.periodic_advertising_interval == train.interval
+    assert established.advertiser_clock_accuracy == 0
+    for index in range(RFU_REQUIRED_REPORTS):
+        # The first report is of the event the IUT synchronized in.
+        if index:
+            await periodic_pdu()
         reports = []
-        while event := tester.take(lambda event: isinstance(event, PeriodicReport)):
+        while event := tester.ut.take(lambda event: isinstance(event, PeriodicReport)):
             reports.append(event)
         assert len(reports) == 1, 'each periodic PDU requires one complete report'
         assert reports[0].sync_handle == established.sync_handle
         assert reports[0].data == data
-        assert reports[0].data_status == ExtendedReport.DATA_COMPLETE
+        assert reports[0].data_status == Report.DATA_COMPLETE
         assert -127 <= reports[0].rssi <= 20
         assert not any(
             isinstance(
                 event,
                 (SyncEstablished, hci.HCI_LE_Periodic_Advertising_Sync_Lost_Event),
             )
-            for event in tester.events
+            for event in tester.ut.events
         ), 'synchronization was lost or established twice'
     announcements_enabled = False
-    await tester.command(
+    # The Lower Tester transmits the train until the IUT's Host sends the
+    # command: the sync must not time out before the IUT takes it.
+    terminate = tester.ut.issue(
         hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(established.sync_handle)
+    )
+    train.next_free_event(tester)
+    while train.anchor + periodic_us < terminate.at_us:
+        await periodic_pdu()
+        train.next_free_event(tester)
+    await tester.ut.finish(terminate)
+    # Its reports from before the reply belong to the ended sync.
+    tester.ut.take_before(
+        tester.ut.last_command_event,
+        lambda event: isinstance(event, PeriodicReport)
+        and event.sync_handle == established.sync_handle,
     )
     await periodic_pdu()
     assert not any(
         isinstance(event, (SyncEstablished, SyncLost, PeriodicReport))
-        for event in tester.events
+        for event in tester.ut.events
     ), 'terminated synchronization still reported periodic traffic'
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 def _rfu_periodic_pdu(role, **fields):
@@ -321,7 +355,7 @@ def _rfu_periodic_pdu(role, **fields):
     if role == 'primary':
         # Table 2.4: SyncInfo, CTEInfo, ACAD, and AdvData are RFU. TargetA is valid.
         fields.update(
-            target=DUT_ADDRESS,
+            target=IUT_ADDRESS,
             cte=RFU_CTE_INFO,
             sync=ignored_sync,
             acad=b'\x02\xffZ',
@@ -359,7 +393,6 @@ PERIODIC_RECEPTION_ADVERTISING_INTERVAL_US = 20500
 
 # Integer-us representation nearest below the source's200-ms AuxOffset.
 ANNOUNCEMENT_OFFSET_US = 199980
-AdvertisingReport = hci.HCI_LE_Extended_Advertising_Report_Event
 
 # Expected Outcome: complete reports and bounded differences between counters.
 COMPLETE_REPORT_PERCENT = 80
@@ -404,18 +437,18 @@ def _periodic_reception_check_reports(reports, data, boundaries, handle):
     for index, report in enumerate(reports):
         assert report.sync_handle == handle
         assert report.cte_type == hci.HCI_LE_PERIODIC_REPORT_CTE_NONE
-        assert report.tx_power == AdvertisingReport.TX_POWER_INFORMATION_NOT_AVAILABLE
+        assert report.tx_power == Report.TX_POWER_INFORMATION_NOT_AVAILABLE
         assert -127 <= report.rssi <= 20
         joined.extend(report.data)
         if index < len(reports) - 1:
-            assert report.data_status == AdvertisingReport.DATA_INCOMPLETE_MORE_TO_COME
+            assert report.data_status == Report.DATA_INCOMPLETE_MORE_TO_COME
         else:
             assert report.data_status in (
-                AdvertisingReport.DATA_COMPLETE,
-                AdvertisingReport.DATA_INCOMPLETE_TRUNCATED_NO_MORE_TO_COME,
+                Report.DATA_COMPLETE,
+                Report.DATA_INCOMPLETE_TRUNCATED_NO_MORE_TO_COME,
             )
     assert bytes(joined) == data[: len(joined)]
-    complete = reports[-1].data_status == AdvertisingReport.DATA_COMPLETE
+    complete = reports[-1].data_status == Report.DATA_COMPLETE
     if complete:
         assert bytes(joined) == data
     else:
@@ -439,14 +472,12 @@ class _PeriodicReceptionResults:
         for report in reports:
             assert report.sync_handle == handle
             assert report.cte_type == hci.HCI_LE_PERIODIC_REPORT_CTE_NONE
-            assert (
-                report.tx_power == AdvertisingReport.TX_POWER_INFORMATION_NOT_AVAILABLE
-            )
+            assert report.tx_power == Report.TX_POWER_INFORMATION_NOT_AVAILABLE
             assert -127 <= report.rssi <= 20
             assert report.data_status in (
-                AdvertisingReport.DATA_COMPLETE,
-                AdvertisingReport.DATA_INCOMPLETE_MORE_TO_COME,
-                AdvertisingReport.DATA_INCOMPLETE_TRUNCATED_NO_MORE_TO_COME,
+                Report.DATA_COMPLETE,
+                Report.DATA_INCOMPLETE_MORE_TO_COME,
+                Report.DATA_INCOMPLETE_TRUNCATED_NO_MORE_TO_COME,
             )
             self.pending.append(report)
             joined = b''.join(fragment.data for fragment in self.pending)
@@ -468,7 +499,7 @@ class _PeriodicReceptionResults:
                     assert joined == frame.data[: len(joined)]
             else:
                 assert not joined
-            if report.data_status == AdvertisingReport.DATA_INCOMPLETE_MORE_TO_COME:
+            if report.data_status == Report.DATA_INCOMPLETE_MORE_TO_COME:
                 continue
             if self.length:
                 assert self.current_counter is not None, (
@@ -527,10 +558,7 @@ def _pointer(offset):
 
 
 def _widening(offset):
-    return (
-        LL_CLOCK_JITTER_US
-        + (offset * 500 + PHY_TIME_UNITS_PER_SECOND - 1) // PHY_TIME_UNITS_PER_SECOND
-    )
+    return window_widening(offset, 500)
 
 
 def _periodic_sets(tester, length):
@@ -597,7 +625,7 @@ def _check_established(event, *, phy=Phy.LE_1M):
 
 
 async def _start_advertiser(tester, *, filtered=False, duplicates=False):
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scanning_filter_policy=int(filtered),
@@ -607,7 +635,7 @@ async def _start_advertiser(tester, *, filtered=False, duplicates=False):
             scan_windows=[SCANNING_SCAN_INTERVAL],
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, int(duplicates), 0, 0)
     )
     interval_us = SYNCHRONIZATION_PERIODIC_INTERVAL * LL_PERIODIC_INTERVAL_UNIT_US
@@ -644,19 +672,19 @@ async def _transmit_report(tester, advertiser, *, handle=None, filtered=False):
     ).randbytes(PERIODIC_DATA_LENGTH - 2)
     await advertiser.transmit(tester, data)
     if handle is None:
-        established = await tester.event(SyncEstablished)
+        established = await tester.ut.event(SyncEstablished, serving=(advertiser,))
         handle = _check_established(established)
-    report = await tester.event(PeriodicReport)
-    assert report.sync_handle == handle and report.data == data
-    assert report.data_status == ExtendedReport.DATA_COMPLETE
+    (report,) = await advertiser.reports(tester, data)
+    assert report.sync_handle == handle
+    assert report.data_status == Report.DATA_COMPLETE
     assert report.cte_type == hci.HCI_LE_PERIODIC_REPORT_CTE_NONE
     assert -127 <= report.rssi <= 20
     assert not any(
         isinstance(event, (SyncEstablished, SyncLost, PeriodicReport))
-        for event in tester.events
+        for event in tester.ut.events
     )
     if filtered:
-        assert not any(isinstance(event, ExtendedReport) for event in tester.events), (
+        assert not any(isinstance(event, Report) for event in tester.ut.events), (
             'periodic synchronization must not bypass the scan-report filter'
         )
     return handle
@@ -703,7 +731,11 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
            zero; require successful Command Complete.
         3. Send ADV_EXT_IND with AuxPtr to AUX_ADV_IND on the selected PHY.
            AUX_ADV_IND contains LT AdvA and SyncInfo for AUX_SYNC_IND. Continue
-           extended advertising throughout the test until the postamble.
+           extended advertising throughout the test until the postamble. The
+           announcements before Step 6 describe its AUX_SYNC_IND; one sent
+           while the next AUX_SYNC_IND is 2,457,600 us or more away has
+           syncPacketWindowOffset 0 and Offset Adjust 0 (Core Vol 6, Part B,
+           2.3.4.6).
         4. Receive LE Extended Advertising Report with nonzero periodic interval,
            complete status and valid RSSI. Check public peer identity, SID and PHYs.
         5. Send LE Periodic Advertising Create Sync with Options 0, the Step 3
@@ -745,7 +777,7 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
     chunks = [generator.randbytes(first_length)] + [
         generator.randbytes(chain_length) for _ in range(CHAIN_COUNT)
     ]
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             own_address_type=hci.AddressType.PUBLIC_DEVICE,
@@ -756,7 +788,7 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
             scan_windows=[SCANNING_SCAN_INTERVAL],
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     train = PeriodicTrain(
         tester.radio.now_us + FIRST_ANCHOR_US,
         interval=PERIODIC_PERIODIC_INTERVAL,
@@ -767,7 +799,7 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
     received = 0
 
     def take_reports():
-        while event := tester.take(lambda event: isinstance(event, PeriodicReport)):
+        while event := tester.ut.take(lambda event: isinstance(event, PeriodicReport)):
             records.append((received, event))
 
     async def announce_until(target):
@@ -781,7 +813,9 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
             data=b'announcement',
         )
         budget = (
-            AUXILIARY_OFFSET_US + phy.airtime_us(len(announcement)) + REPORT_DELIVERY_US
+            AUXILIARY_OFFSET_US
+            + airtime_us(phy, len(announcement))
+            + REPORT_DELIVERY_US
         )
         while next_advertisement + budget < target:
             await train.announce(
@@ -800,7 +834,7 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
         and next_advertisement < train.anchor - PERIODIC_ADVERTISING_INTERVAL_US
     ):
         await announce_until(next_advertisement + PERIODIC_ADVERTISING_INTERVAL_US)
-        event = tester.take(lambda event: isinstance(event, ExtendedReport))
+        event = tester.ut.take(lambda event: isinstance(event, Report))
         if event is not None:
             report = event.reports[0]
     assert report is not None, 'no periodic advertising announcement report'
@@ -817,7 +851,7 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
         * LL_PERIODIC_INTERVAL_UNIT_US
         // hci.HCI_LE_PERIODIC_SYNC_TIMEOUT_UNIT_US
     )
-    await tester.command(
+    await tester.ut.command(
         create_sync(
             advertising_sid=report.advertising_sid,
             advertiser_address_type=report.address_type,
@@ -840,7 +874,7 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
     )
     received = 1
     take_reports()
-    established = tester.take(lambda event: isinstance(event, SyncEstablished))
+    established = tester.ut.take(lambda event: isinstance(event, SyncEstablished))
     assert established is not None, 'sync establishment delayed until the chain ends'
     assert established.status == hci.HCI_ErrorCode.SUCCESS
     assert 0 <= established.sync_handle <= SYNC_HANDLE_MAX
@@ -872,10 +906,8 @@ async def periodic_advertising_report_rssi_power_and_data_status(tester, *, phy)
     await tester.wait(REPORT_DELIVERY_US)
     take_reports()
     _check_periodic_reports(records, chunks, established.sync_handle)
-    await tester.command(
-        hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(established.sync_handle)
-    )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await terminate_sync(tester, established.sync_handle)
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify a passive scanner reports periodic advertising RSSI, TxPower and data status
@@ -973,7 +1005,7 @@ async def extended_scanning_periodic_advertising_reception(
         Skip+1 in at least floor(95% of comparisons), including the phase boundary.
         Require complete data for at least 80% of prepared receive opportunities
         in every round, including nonzero Skip. Derive those opportunities from
-        the DUT's PHY receive requests for this train, counting each periodic
+        the IUT's PHY receive requests for this train, counting each periodic
         event once even when it has multiple chain-reception requests. Count
         prepared events without a complete report as failures; exclude events
         actually skipped. Do not infer a fixed cadence from the maximum Skip.
@@ -1015,11 +1047,11 @@ async def extended_scanning_periodic_advertising_reception(
     for number, (length, skip) in enumerate(RECEPTION_ROUNDS, 1):
         if number in (7, 8) and (not primary_phy == secondary_phy == Phy.LE_1M):
             continue
-        tester.events[:] = [
-            event for event in tester.events if not isinstance(event, AdvertisingReport)
+        tester.ut.events[:] = [
+            event for event in tester.ut.events if not isinstance(event, Report)
         ]
         tester.output.write(f'PERIODIC RECEPTION ROUND {number}\n')
-        await tester.command(
+        await tester.ut.command(
             scan_parameters(
                 extended=True,
                 scanning_phys=1 << primary_phy - 1,
@@ -1028,7 +1060,7 @@ async def extended_scanning_periodic_advertising_reception(
                 scan_windows=[SCANNING_SCAN_INTERVAL],
             )
         )
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
         train = PeriodicTrain(
             tester.radio.now_us + max(interval_us, ACQUISITION_LEAD_US),
             interval=interval,
@@ -1052,9 +1084,7 @@ async def extended_scanning_periodic_advertising_reception(
                 + PERIODIC_RECEPTION_ADVERTISING_INTERVAL_US,
             )
             await tester.wait(REPORT_DELIVERY_US)
-            announcement = tester.take(
-                lambda event: isinstance(event, AdvertisingReport)
-            )
+            announcement = tester.ut.take(lambda event: isinstance(event, Report))
             if announcement is not None:
                 break
         assert announcement is not None, 'no periodic advertiser announcement'
@@ -1067,7 +1097,7 @@ async def extended_scanning_periodic_advertising_reception(
             report.primary_phy == primary_phy and report.secondary_phy == secondary_phy
         )
         assert report.periodic_advertising_interval == interval
-        await tester.command(
+        await tester.ut.command(
             create_sync(
                 options=0,
                 advertising_sid=report.advertising_sid,
@@ -1090,6 +1120,9 @@ async def extended_scanning_periodic_advertising_reception(
             advertiser.advertising = advertising
             report_events = 0
             for _ in range(required * (skip + 1) * RECEPTION_ATTEMPT_FACTOR):
+                # The events that passed while the Lower Tester waited for the
+                # IUT go unsent: record the event the advertiser sends next.
+                train.next_free_event(tester, lead_us=ROLE_LEAD_US)
                 counter = train.counter
                 data = (
                     counter.to_bytes(DATA_COUNTER_SIZE, 'little')
@@ -1108,7 +1141,7 @@ async def extended_scanning_periodic_advertising_reception(
                     start_us=train.anchor,
                     end_us=train.anchor
                     + packets[-1][0]
-                    + secondary_phy.airtime_us(len(packets[-1][1])),
+                    + airtime_us(secondary_phy, len(packets[-1][1])),
                     data=data,
                     boundaries=tuple(boundaries),
                 )
@@ -1120,7 +1153,7 @@ async def extended_scanning_periodic_advertising_reception(
                 await advertiser.transmit(tester, data)
                 await tester.wait(REPORT_DELIVERY_US)
                 if handle is None:
-                    established = tester.take(
+                    established = tester.ut.take(
                         lambda event: isinstance(event, SyncEstablished)
                     )
                     if established is not None:
@@ -1136,13 +1169,13 @@ async def extended_scanning_periodic_advertising_reception(
                         assert established.advertiser_clock_accuracy == 0
                         handle = established.sync_handle
                 records = []
-                while event := tester.take(
+                while event := tester.ut.take(
                     lambda event: isinstance(event, PeriodicReport)
                 ):
                     records.append(event)
                 assert not any(
                     isinstance(event, (SyncLost, SyncEstablished))
-                    for event in tester.events
+                    for event in tester.ut.events
                 ), 'periodic reception lost or duplicated synchronization'
                 if records:
                     assert handle is not None, (
@@ -1156,8 +1189,11 @@ async def extended_scanning_periodic_advertising_reception(
         assert results.complete, 'the round never reported its complete periodic data'
         if length:
             _check_counters(results.counters, skip)
-        await tester.command(
-            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle)
+        await terminate_sync(tester, handle, serving=(advertiser,))
+        # Before it took the command, the IUT reported the events kept up.
+        tester.ut.take_before(
+            tester.ut.last_command_event,
+            lambda event: isinstance(event, PeriodicReport),
         )
         for _ in range(skip + 1):
             data = (
@@ -1170,9 +1206,12 @@ async def extended_scanning_periodic_advertising_reception(
             await tester.wait(REPORT_DELIVERY_US)
             assert not any(
                 isinstance(event, (PeriodicReport, SyncLost, SyncEstablished))
-                for event in tester.events
+                for event in tester.ut.events
             )
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        await tester.ut.command(
+            hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0),
+            serving=(advertiser,),
+        )
         with (tester.phy_results / 'd_2G4_00.Rx.csv').open() as capture:
             prepared = _periodic_reception_opportunities(
                 capture, measured, interval_us, train.access_address
@@ -1183,6 +1222,8 @@ async def extended_scanning_periodic_advertising_reception(
             f'complete={results.complete} prepared={len(prepared)} '
             f'transmitted={len(measured)} pending_fragments={len(results.pending)}\n'
         )
+        # The next round starts a new Lower Tester train.
+        advertiser.stop()
 
 
 # Verify a passive scanner locates periodic advertising through extended announcements,
@@ -1228,6 +1269,64 @@ PROCEDURES |= procedure_cases(
 )
 
 
+class _PeriodicSets:
+    """The Lower Tester's six sets of LL/DDI/SCN/BV-25-C on its one radio.
+
+    It serves one announcement or periodic event at a time, also while the
+    Upper Tester waits for HCI.
+    """
+
+    def __init__(self, tester, advertisers, payloads):
+        self.tester, self.advertisers, self.payloads = tester, advertisers, payloads
+        self.delays = random.Random(0)
+        # The periodic events served.
+        self.events = 0
+        tester.keep(self)
+
+    @property
+    def keep_us(self):
+        due = min(advertiser.train.anchor for advertiser in self.advertisers)
+        for advertiser in self.advertisers:
+            if advertiser.advertising:
+                due = min(due, advertiser.next_advertisement)
+        return due - ROLE_LEAD_US
+
+    async def keep(self):
+        tester = self.tester
+        passed = False
+        for advertiser in self.advertisers:
+            # Events that passed while the radio served another event.
+            while advertiser.train.anchor < tester.radio.now_us + ROLE_LEAD_US:
+                advertiser.train.next_event()
+                passed = True
+        if passed:
+            # The tester serves the role due next.
+            return
+        index = min(range(6), key=lambda item: self.advertisers[item].train.anchor)
+        target = self.advertisers[index].train.anchor
+        enabled = [item for item in self.advertisers if item.advertising]
+        if enabled:
+            advertiser = min(enabled, key=lambda item: item.next_advertisement)
+            start = max(advertiser.next_advertisement, tester.radio.now_us + 100)
+            if start + AUXILIARY_OFFSET_US + 5000 < target:
+                await advertiser.train.announce(
+                    tester,
+                    sid=advertiser.sid,
+                    start=start,
+                    primary_phy=advertiser.primary_phy,
+                    address=advertiser.address,
+                    auxiliary_offset=AUXILIARY_OFFSET_US,
+                )
+                advertiser.next_advertisement = (
+                    start
+                    + advertiser.advertising_interval_us
+                    + self.delays.randrange(LL_ADV_DELAY_MAX_US + 1)
+                )
+                return
+        await self.advertisers[index].train.transmit(tester, self.payloads[index])
+        self.events += 1
+
+
 async def multiple_periodic_advertisers_all_supported_phys(
     tester,
 ):
@@ -1236,7 +1335,7 @@ async def multiple_periodic_advertisers_all_supported_phys(
 
     Initial Condition:
         Continuous passive scanning uses public own address and accept-all policy.
-        Scan_Max_Data is 1650 octets. This DUT supports all assigned PHY pairs
+        Scan_Max_Data is 1650 octets. This IUT supports all assigned PHY pairs
         and at least six simultaneous periodic synchronizations. Execute all five
         Table 4.2-65 data-length rounds: empty, 31, 191, 382 and Scan_Max_Data.
         Each set has a distinct SID, valid Access Address/CRC and independent
@@ -1252,7 +1351,12 @@ async def multiple_periodic_advertisers_all_supported_phys(
         3. Start six extended sets with distinct SIDs: 1/2 use 1M/1M, 3/4
            Coded/Coded and 5/6 1M/2M. ADV_EXT_IND points to AUX_ADV_IND with
            public LT AdvA and SyncInfo for the corresponding AUX_SYNC_IND.
-           Continue each set's extended announcements until its Step 9.
+           Continue each set's extended announcements until its Step 9. In
+           the Scan_Max_Data round, with a 2-s periodic interval, the first
+           announcements of sets 3-6 precede their first AUX_SYNC_IND by
+           2,457,600 us or more: their SyncInfo has syncPacketWindowOffset 0
+           and Offset Adjust 0 (Core Vol 6, Part B, 2.3.4.6), and the IUT
+           synchronizes from the later announcements, which describe it.
         4. Receive extended reports with SID and nonzero periodic interval for
            each supported set. On the first report for a set, start its Steps
            6-12 while continuing discovery of others. Serialize Step 6; permit
@@ -1272,7 +1376,7 @@ async def multiple_periodic_advertisers_all_supported_phys(
            6d. If Command Status or Sync Established reports a synchronization
                capacity limit, defer this acquisition until another set finishes
                Step 12, then retry. This conditional is not activated for the
-               selected DUT, which accommodates all six sets; no synthetic
+               selected IUT, which accommodates all six sets; no synthetic
                resource-exhaustion behavior is substituted.
         7. Receive periodic report events containing the transmitted data, with
            the source's Unused octet 0xFF (current CTE_Type). Validate handle,
@@ -1317,124 +1421,85 @@ async def multiple_periodic_advertisers_all_supported_phys(
         synchronization command parameters and periodic report fields.
     """
     for length in (0, 31, 191, 382, SCAN_MAX_DATA):
-        tester.events[:] = [
-            event for event in tester.events if not isinstance(event, Report)
+        tester.ut.events[:] = [
+            event for event in tester.ut.events if not isinstance(event, Report)
         ]
-        await _enable_scan(tester, active=False)
+        await enable_scan(tester, active=False)
         advertisers = _periodic_sets(tester, length)
         payloads = []
         for index in range(6):
             generator = random.Random(index + 1)
             payloads.append(bytes(generator.randint(1, 254) for _ in range(length)))
-        delays = random.Random(0)
+        sets = _PeriodicSets(tester, advertisers, payloads)
+        boundaries = []
+        for index in range(6):
+            consumed, limits = 0, []
+            for _, wire in list(advertisers[index].train.packets(payloads[index]))[:-1]:
+                consumed += len(decode_extended(wire)['data'])
+                limits.append(consumed)
+            boundaries.append(limits)
         handles, seen, done = ({}, set(), set())
         counts = [0] * 6
         phases = [0] * 6
         complete = [False] * 6
+        # Report fragments of one periodic event, by sync handle.
+        fragments = {}
         pending = None
-        for _ in range(2000):
-            index = min(range(6), key=lambda item: advertisers[item].train.anchor)
-            target = advertisers[index].train.anchor
-            while True:
-                enabled = [item for item in range(6) if advertisers[item].advertising]
-                if not enabled:
-                    break
-                candidate = min(
-                    enabled, key=lambda item: advertisers[item].next_advertisement
-                )
-                advertiser = advertisers[candidate]
-                start = max(advertiser.next_advertisement, tester.radio.now_us + 100)
-                if start + AUXILIARY_OFFSET_US + 5000 >= target:
-                    break
-                await advertiser.train.announce(
-                    tester,
-                    sid=advertiser.sid,
-                    start=start,
-                    primary_phy=advertiser.primary_phy,
-                    address=advertiser.address,
-                    auxiliary_offset=AUXILIARY_OFFSET_US,
-                )
-                advertiser.next_advertisement = (
-                    start
-                    + advertiser.advertising_interval_us
-                    + delays.randrange(LL_ADV_DELAY_MAX_US + 1)
-                )
-                await tester.wait(REPORT_DELIVERY_US)
-                while event := tester.take(lambda event: isinstance(event, Report)):
-                    for report in event.reports:
-                        sid = report.advertising_sid
-                        assert (
-                            1 <= sid <= 6
-                            and report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
-                        )
-                        assert report.address_type == hci.AddressType.PUBLIC_DEVICE
-                        assert (report.primary_phy, report.secondary_phy) == PHY_PAIRS[
-                            sid - 1
-                        ]
-                        assert (
-                            report.periodic_advertising_interval
-                            == advertisers[sid - 1].train.interval
-                        )
-                        assert report.event_type == 0
-                        seen.add(sid - 1)
-                if pending is None:
-                    available = sorted(seen - handles.keys())
-                    if available:
-                        pending = available[0]
-                        item = advertisers[pending]
-                        await tester.command(
-                            create_sync(
-                                options=0,
-                                advertising_sid=item.sid,
-                                advertiser_address_type=hci.AddressType.PUBLIC_DEVICE,
-                                advertiser_address=item.address,
-                                skip=0,
-                                sync_timeout=10
-                                * item.train.interval
-                                * LL_PERIODIC_INTERVAL_UNIT_US
-                                // hci.HCI_LE_PERIODIC_SYNC_TIMEOUT_UNIT_US,
-                                sync_cte_type=0,
-                            )
-                        )
-            train = advertisers[index].train
-            boundaries = []
-            consumed = 0
-            for _, wire in list(train.packets(payloads[index]))[:-1]:
-                consumed += len(decode_extended(wire)['data'])
-                boundaries.append(consumed)
-            await train.transmit(tester, payloads[index])
+        while sets.events < 2000:
+            await sets.keep()
             await tester.wait(REPORT_DELIVERY_US)
-            if established := tester.take(
+            while event := tester.ut.take(lambda event: isinstance(event, Report)):
+                for report in event.reports:
+                    sid = report.advertising_sid
+                    assert (
+                        1 <= sid <= 6
+                        and report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
+                    )
+                    assert report.address_type == hci.AddressType.PUBLIC_DEVICE
+                    assert (report.primary_phy, report.secondary_phy) == PHY_PAIRS[
+                        sid - 1
+                    ]
+                    assert (
+                        report.periodic_advertising_interval
+                        == advertisers[sid - 1].train.interval
+                    )
+                    assert report.event_type == 0
+                    seen.add(sid - 1)
+            if established := tester.ut.take(
                 lambda event: isinstance(event, SyncEstablished)
             ):
-                assert (
-                    pending == index and established.status == hci.HCI_ErrorCode.SUCCESS
-                )
-                assert established.advertising_sid == index + 1
+                assert pending is not None
+                assert established.status == hci.HCI_ErrorCode.SUCCESS
+                assert established.advertising_sid == pending + 1
                 assert established.advertiser_address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
                 assert (
                     established.advertiser_address_type == hci.AddressType.PUBLIC_DEVICE
                 )
                 assert 0 <= established.sync_handle <= SYNC_HANDLE_MAX
                 assert established.advertiser_clock_accuracy == 0
+                train = advertisers[pending].train
                 assert (
                     established.advertiser_phy == train.phy
                     and established.periodic_advertising_interval == train.interval
                 )
                 assert established.sync_handle not in handles.values()
-                handles[index] = established.sync_handle
+                handles[pending] = established.sync_handle
                 pending = None
-            reports = []
-            while event := tester.take(lambda event: isinstance(event, PeriodicReport)):
-                assert (
-                    index in handles
-                    and index not in done
-                    and (event.sync_handle == handles[index])
-                )
-                reports.append(event)
-            if reports:
+            indexes = {handle: index for index, handle in handles.items()}
+            finished = []
+            while event := tester.ut.take(
+                lambda event: isinstance(event, PeriodicReport)
+            ):
+                # Reports name their train: the Lower Tester also served the
+                # other trains while the Upper Tester waited.
+                index = indexes.get(event.sync_handle)
+                assert index is not None and index not in done
+                fragments.setdefault(index, []).append(event)
+                if event.data_status == Report.DATA_INCOMPLETE_MORE_TO_COME:
+                    continue
+                reports = fragments.pop(index)
                 complete[index] |= _periodic_reception_check_reports(
-                    reports, payloads[index], boundaries, handles[index]
+                    reports, payloads[index], boundaries[index], handles[index]
                 )
                 counts[index] += len(reports)
                 if counts[index] >= 100:
@@ -1442,24 +1507,42 @@ async def multiple_periodic_advertisers_all_supported_phys(
                         phases[index] = 1
                         counts[index] = 0
                         advertisers[index].advertising = False
-                    else:
-                        assert complete[index], (
-                            'no complete periodic result for this set'
-                        )
-                        await tester.command(
-                            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(
-                                handles[index]
-                            )
-                        )
-                        done.add(index)
-            assert not any(
-                isinstance(event, (SyncLost, SyncEstablished))
-                for event in tester.events
+                    elif index not in finished:
+                        finished.append(index)
+            for index in finished:
+                assert complete[index], 'no complete periodic result for this set'
+                done.add(index)
+                await terminate_sync(tester, handles[index], serving=(sets,))
+            if pending is None:
+                available = sorted(seen - handles.keys())
+                if available:
+                    pending = available[0]
+                    item = advertisers[pending]
+                    await tester.ut.command(
+                        create_sync(
+                            options=0,
+                            advertising_sid=item.sid,
+                            advertiser_address_type=hci.AddressType.PUBLIC_DEVICE,
+                            advertiser_address=item.address,
+                            skip=0,
+                            sync_timeout=10
+                            * item.train.interval
+                            * LL_PERIODIC_INTERVAL_UNIT_US
+                            // hci.HCI_LE_PERIODIC_SYNC_TIMEOUT_UNIT_US,
+                            sync_cte_type=0,
+                        ),
+                        serving=(sets,),
+                    )
+            # Only the requested synchronization may establish meanwhile.
+            unexpected = (
+                (SyncLost,) if pending is not None else (SyncLost, SyncEstablished)
             )
+            assert not any(isinstance(event, unexpected) for event in tester.ut.events)
             if len(done) == 6:
                 break
+        tester.release(sets)
         assert len(done) == 6, (length, handles, counts, phases)
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify periodic advertising discovery, synchronization and data reporting across all
@@ -1555,14 +1638,14 @@ async def extended_scanning_periodic_advertising_reception_filter_policies(teste
     """
     foreign = hci.Address(random.Random(0).randbytes(6), hci.AddressType.PUBLIC_DEVICE)
     assert foreign != LOWER_PERIPHERAL_PUBLIC_ADDRESS
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(
             foreign.address_type, foreign
         )
     )
     advertiser = await _start_advertiser(tester, filtered=True)
     await advertiser.transmit(tester, b'before-sync')
-    assert not any(isinstance(event, ExtendedReport) for event in tester.events)
+    assert not any(isinstance(event, Report) for event in tester.ut.events)
     for index, (address, sid) in enumerate(
         (
             (LOWER_PERIPHERAL_PUBLIC_ADDRESS, ADVERTISING_SID),
@@ -1572,36 +1655,43 @@ async def extended_scanning_periodic_advertising_reception_filter_policies(teste
         )
     ):
         if index:
-            await tester.command(hci.HCI_LE_Clear_Periodic_Advertiser_List_Command())
-            await tester.command(
+            await tester.ut.command(
+                hci.HCI_LE_Clear_Periodic_Advertiser_List_Command(),
+                serving=(advertiser,),
+            )
+            await tester.ut.command(
                 hci.HCI_LE_Add_Device_To_Periodic_Advertiser_List_Command(
                     address.address_type, address, sid
-                )
+                ),
+                serving=(advertiser,),
             )
-        await tester.command(_sync_command(use_list=bool(index)))
+        await tester.ut.command(
+            _sync_command(use_list=bool(index)), serving=(advertiser,)
+        )
         if index < 2:
             handle = await _transmit_report(tester, advertiser, filtered=True)
-            await tester.command(
-                hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle)
-            )
+            await terminate_sync(tester, handle, serving=(advertiser,))
         else:
             for _ in range(FILTER_OBSERVATION_EVENTS):
                 await advertiser.transmit(tester, b'unmatched-periodic-data')
                 assert not any(
                     isinstance(
                         event,
-                        (SyncEstablished, SyncLost, PeriodicReport, ExtendedReport),
+                        (SyncEstablished, SyncLost, PeriodicReport, Report),
                     )
-                    for event in tester.events
+                    for event in tester.ut.events
                 ), 'unmatched advertiser search must remain pending'
-            await tester.command(
-                hci.HCI_LE_Periodic_Advertising_Create_Sync_Cancel_Command()
+            await tester.ut.command(
+                hci.HCI_LE_Periodic_Advertising_Create_Sync_Cancel_Command(),
+                serving=(advertiser,),
             )
-            canceled = await tester.event(SyncEstablished)
+            canceled = await tester.ut.event(SyncEstablished, serving=(advertiser,))
             assert canceled.status == ErrorCode.OPERATION_CANCELLED_BY_HOST_ERROR
-        assert not any(isinstance(event, ExtendedReport) for event in tester.events)
+        assert not any(isinstance(event, Report) for event in tester.ut.events)
     advertiser.advertising = False
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0), serving=(advertiser,)
+    )
 
 
 # Verify periodic synchronization follows either explicit peer selection or the Periodic
@@ -1693,7 +1783,7 @@ async def first_aux_sync_ind_never_received(tester):
     """
     interval = 120
     interval_us = interval * LL_PERIODIC_INTERVAL_UNIT_US
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scan_types=[0],
@@ -1701,7 +1791,7 @@ async def first_aux_sync_ind_never_received(tester):
             scan_windows=[SCANNING_SCAN_INTERVAL],
         )
     )
-    await tester.command(
+    await tester.ut.command(
         create_sync(
             options=0,
             advertising_sid=ADVERTISING_SID,
@@ -1712,7 +1802,7 @@ async def first_aux_sync_ind_never_received(tester):
             sync_cte_type=0,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     advertiser = PeriodicAdvertiser(
         PeriodicTrain(tester.radio.now_us + FIRST_SYNC_LEAD_US, interval=interval),
         tester.radio.now_us + REPORT_DELIVERY_US + LL_MAFS_US,
@@ -1727,7 +1817,7 @@ async def first_aux_sync_ind_never_received(tester):
             ),
         )
         await tester.wait(REPORT_DELIVERY_US)
-        if announcement := tester.take(lambda event: isinstance(event, ExtendedReport)):
+        if announcement := tester.ut.take(lambda event: isinstance(event, Report)):
             break
     else:
         raise AssertionError('no first periodic announcement report')
@@ -1751,9 +1841,9 @@ async def first_aux_sync_ind_never_received(tester):
     def check_events(missed):
         nonlocal failure
         assert not any(
-            isinstance(event, (SyncLost, PeriodicReport)) for event in tester.events
+            isinstance(event, (SyncLost, PeriodicReport)) for event in tester.ut.events
         ), 'a failed acquisition must not receive periodic data or lose sync'
-        while event := tester.take(lambda event: isinstance(event, SyncEstablished)):
+        while event := tester.ut.take(lambda event: isinstance(event, SyncEstablished)):
             assert event.status == ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR
             assert missed >= FIRST_SYNC_MISSED_EVENTS, (
                 'premature synchronization failure'
@@ -1781,7 +1871,9 @@ async def first_aux_sync_ind_never_received(tester):
         check_events(FIRST_SYNC_MISSED_EVENTS)
         assert failure is not None, 'no synchronization failure after six missed events'
     advertiser.advertising = False
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0), serving=(advertiser,)
+    )
     check_events(FIRST_SYNC_MISSED_EVENTS)
 
 
@@ -1877,7 +1969,7 @@ async def extended_scanning_periodic_advertising_reception_reporting_initially_d
         Core Specification 6.3, Vol 4, Part E, 7.8.67 and 7.8.65 define
         the Options field and extended scan control.
     """
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scanning_phys=1 << primary_phy - 1,
@@ -1886,7 +1978,7 @@ async def extended_scanning_periodic_advertising_reception_reporting_initially_d
             scan_windows=[SCANNING_SCAN_INTERVAL],
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     interval_us = SYNCHRONIZATION_PERIODIC_INTERVAL * LL_PERIODIC_INTERVAL_UNIT_US
     advertiser = PeriodicAdvertiser(
         PeriodicTrain(
@@ -1900,7 +1992,7 @@ async def extended_scanning_periodic_advertising_reception_reporting_initially_d
         primary_phy=primary_phy,
     )
     await advertiser.transmit(tester, b'before-sync')
-    report = (await tester.event(ExtendedReport)).reports[0]
+    report = (await tester.ut.event(Report, serving=(advertiser,))).reports[0]
     assert report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
     assert report.address_type == hci.AddressType.PUBLIC_DEVICE
     assert report.advertising_sid == ADVERTISING_SID
@@ -1908,12 +2000,14 @@ async def extended_scanning_periodic_advertising_reception_reporting_initially_d
     assert report.periodic_advertising_interval == SYNCHRONIZATION_PERIODIC_INTERVAL
     command = _sync_command()
     command.options = SyncOptions.REPORTING_INITIALLY_DISABLED
-    await tester.command(command)
+    await tester.ut.command(command, serving=(advertiser,))
     handle = None
     for _ in range(6):
         await advertiser.transmit(tester, b'acquisition')
         await tester.wait(REPORT_DELIVERY_US)
-        if established := tester.take(lambda event: isinstance(event, SyncEstablished)):
+        if established := tester.ut.take(
+            lambda event: isinstance(event, SyncEstablished)
+        ):
             handle = _check_established(established, phy=secondary_phy)
             break
     assert handle is not None, 'periodic synchronization was not established'
@@ -1925,38 +2019,42 @@ async def extended_scanning_periodic_advertising_reception_reporting_initially_d
         await advertiser.transmit(tester, data)
         await tester.wait(REPORT_DELIVERY_US)
         if enabled:
-            reports = [await tester.event(PeriodicReport)]
-            while (
-                reports[-1].data_status == ExtendedReport.DATA_INCOMPLETE_MORE_TO_COME
-            ):
-                reports.append(await tester.event(PeriodicReport))
+            reports = await advertiser.reports(tester, data)
             assert _periodic_reception_check_reports(reports, data, (), handle)
         assert not any(
             isinstance(event, (PeriodicReport, SyncLost, SyncEstablished))
-            for event in tester.events
+            for event in tester.ut.events
         )
         return len(reports) if enabled else 0
 
     for index in range(11):
         await send(index, enabled=False)
-    await tester.command(
-        hci.HCI_LE_Set_Periodic_Advertising_Receive_Enable_Command(handle, 1)
+    await tester.ut.command(
+        hci.HCI_LE_Set_Periodic_Advertising_Receive_Enable_Command(handle, 1),
+        serving=(advertiser,),
     )
     report_count = 0
     sequence = 11
     while report_count < 30:
         report_count += await send(sequence, enabled=True)
         sequence += 1
-    await tester.command(
-        hci.HCI_LE_Set_Periodic_Advertising_Receive_Enable_Command(handle, 0)
+    await tester.ut.command(
+        hci.HCI_LE_Set_Periodic_Advertising_Receive_Enable_Command(handle, 0),
+        serving=(advertiser,),
+    )
+    # The IUT reported the events it received until it took the command.
+    tester.ut.take_before(
+        tester.ut.last_command_event, lambda event: isinstance(event, PeriodicReport)
     )
     for _ in range(11):
         await send(sequence, enabled=False)
         sequence += 1
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
+    await terminate_sync(tester, handle, serving=(advertiser,))
     await send(sequence, enabled=False)
     advertiser.advertising = False
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0), serving=(advertiser,)
+    )
 
 
 # Verify periodic synchronization can succeed while reporting is initially disabled,
@@ -2051,7 +2149,7 @@ async def periodic_advertising_reception_channel_map_update(tester):
     generator = random.Random(0)
     data = bytes(generator.randint(1, 254) for _ in range(PERIODIC_DATA_LENGTH))
     await advertiser.transmit(tester, data)
-    report = (await tester.event(ExtendedReport)).reports[0]
+    report = (await tester.ut.event(Report, serving=(advertiser,))).reports[0]
     assert (
         report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
         and report.address_type == hci.AddressType.PUBLIC_DEVICE
@@ -2060,13 +2158,15 @@ async def periodic_advertising_reception_channel_map_update(tester):
         and report.periodic_advertising_interval == train.interval
         and report.event_type == 0
     )
-    await tester.command(_sync_command())
+    await tester.ut.command(_sync_command(), serving=(advertiser,))
     data = bytes(generator.randint(1, 254) for _ in range(PERIODIC_DATA_LENGTH))
     await advertiser.transmit(tester, data)
-    handle = _check_established(await tester.event(SyncEstablished))
-    event = await tester.event(PeriodicReport)
-    assert event.sync_handle == handle and event.data == data
-    assert event.data_status == ExtendedReport.DATA_COMPLETE
+    handle = _check_established(
+        await tester.ut.event(SyncEstablished, serving=(advertiser,))
+    )
+    (event,) = await advertiser.reports(tester, data)
+    assert event.sync_handle == handle
+    assert event.data_status == Report.DATA_COMPLETE
     assert event.cte_type == hci.HCI_LE_PERIODIC_REPORT_CTE_NONE
     advertiser.advertising = False
     channels = sum(1 << channel for channel in range(0, LL_DATA_CHANNEL_COUNT, 2))
@@ -2098,17 +2198,19 @@ async def periodic_advertising_reception_channel_map_update(tester):
             **train.parameters,
         )
         train.next_event()
-        event = await tester.event(PeriodicReport)
+        event = await tester.ut.event(PeriodicReport, serving=(advertiser,))
         assert event.sync_handle == handle and event.data == data
-        assert event.data_status == ExtendedReport.DATA_COMPLETE
+        assert event.data_status == Report.DATA_COMPLETE
         assert event.cte_type == hci.HCI_LE_PERIODIC_REPORT_CTE_NONE
         assert not any(
             isinstance(event, (SyncLost, SyncEstablished, PeriodicReport))
-            for event in tester.events
+            for event in tester.ut.events
         )
     assert changed_channel_events, 'the updated map must exercise a different channel'
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await terminate_sync(tester, handle, serving=(advertiser,))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0), serving=(advertiser,)
+    )
 
 
 # Verify that a passive scanner locates and receives periodic advertising, reports its
@@ -2145,46 +2247,58 @@ async def _synchronize_with_adi(tester, data, did, *, filter_duplicates=False):
     adi = ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | did
     advertiser = await _start_advertiser(tester, duplicates=filter_duplicates)
     await advertiser.transmit(tester, data, adi=adi)
-    report = (await tester.event(ExtendedReport)).reports[0]
+    report = (await tester.ut.event(Report, serving=(advertiser,))).reports[0]
     assert report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
     assert report.address_type == hci.AddressType.PUBLIC_DEVICE
     assert report.advertising_sid == ADVERTISING_SID
     assert report.periodic_advertising_interval == SYNCHRONIZATION_PERIODIC_INTERVAL
-    await tester.command(_sync_command(filter_duplicates=filter_duplicates))
+    await tester.ut.command(
+        _sync_command(filter_duplicates=filter_duplicates), serving=(advertiser,)
+    )
     for _ in range(LL_PERIODIC_SYNC_ESTABLISHMENT_EVENTS):
         await advertiser.transmit(tester, data, adi=adi)
         await tester.wait(REPORT_DELIVERY_US)
-        if established := tester.take(lambda event: isinstance(event, SyncEstablished)):
+        if established := tester.ut.take(
+            lambda event: isinstance(event, SyncEstablished)
+        ):
             break
     else:
         raise AssertionError('periodic synchronization was not established')
     handle = _check_established(established)
     reports = 0
-    while event := tester.take(lambda event: isinstance(event, PeriodicReport)):
+    while event := tester.ut.take(lambda event: isinstance(event, PeriodicReport)):
         assert event.sync_handle == handle and event.data == data
         reports += 1
     return advertiser, handle, reports
 
 
-async def _send_adi_event(tester, advertiser, handle, data, did):
+async def _send_adi_event(tester, advertiser, handle, data, did, *, kept=None):
     """Send one AUX_SYNC_IND with the ADI; return how many reports it caused.
 
     Each report must carry this event's data, complete, with a valid RSSI, and
-    the sync must stay established.
+    the sync must stay established. With ``kept``, a list, the reports that
+    the IUT sent before this event began go to it instead: they are of the
+    events the Lower Tester kept up while it waited for the IUT.
     """
+    # The advertiser sends the next event it can still serve.
+    advertiser.train.next_free_event(tester, lead_us=ROLE_LEAD_US)
+    start_us = advertiser.train.anchor
     await advertiser.transmit(
         tester, data, adi=ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | did
     )
     await tester.wait(REPORT_DELIVERY_US)
     reports = []
-    while event := tester.take(lambda event: isinstance(event, PeriodicReport)):
+    while event := tester.ut.take(lambda event: isinstance(event, PeriodicReport)):
         assert event.sync_handle == handle and event.data == data
-        assert event.data_status == ExtendedReport.DATA_COMPLETE
+        assert event.data_status == Report.DATA_COMPLETE
         assert -127 <= event.rssi <= 20
-        reports.append(event)
+        if kept is not None and event.time_us < start_us:
+            kept.append(event)
+        else:
+            reports.append(event)
     assert len(reports) <= 1, 'one periodic event produced several reports'
     assert not any(
-        isinstance(event, (SyncLost, SyncEstablished)) for event in tester.events
+        isinstance(event, (SyncLost, SyncEstablished)) for event in tester.ut.events
     ), 'synchronization was lost or established twice'
     return len(reports)
 
@@ -2283,8 +2397,10 @@ async def periodic_adi_duplicates_filtered(tester):
     )
     await duplicates()
     advertiser.advertising = False
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await terminate_sync(tester, handle, serving=(advertiser,))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0), serving=(advertiser,)
+    )
 
 
 # Verify that duplicate filtering enabled at Create Sync reports the first AUX_SYNC_IND
@@ -2387,8 +2503,17 @@ async def periodic_duplicate_filtering_enabled_after_sync(tester):
     did = generator.randrange(PDU_ADV_ADI_DID_MASK + 1)
     advertiser, handle, _ = await _synchronize_with_adi(tester, data, did)
 
-    async def send():
-        return await _send_adi_event(tester, advertiser, handle, data, did)
+    async def send(kept=None):
+        return await _send_adi_event(tester, advertiser, handle, data, did, kept=kept)
+
+    async def after_command():
+        """The events from the command on; return their report counts and the
+        reports of the events kept up until the IUT took it, under the setting
+        it replaced. The IUT may report the last of those after its reply."""
+        kept = []
+        counts = [await send(kept)]
+        counts += [await send() for _ in range(ADI_REPORTS_PER_PHASE - 1)]
+        return counts, kept
 
     def warn(step, reports):
         if reports:
@@ -2397,9 +2522,10 @@ async def periodic_duplicate_filtering_enabled_after_sync(tester):
     # Steps 8-9: reports for ten events with duplicate filtering disabled.
     assert all([await send() for _ in range(ADI_REPORTS_PER_PHASE)])
     receive_enable = hci.HCI_LE_Set_Periodic_Advertising_Receive_Enable_Command
-    await tester.command(receive_enable(handle, 0x03))
-    # Steps 11-13: the first event may be reported, later ones only warn.
-    counts = [await send() for _ in range(ADI_REPORTS_PER_PHASE)]
+    await tester.ut.command(receive_enable(handle, 0x03), serving=(advertiser,))
+    # Steps 11-13: the first event may be reported, later ones only warn. The
+    # events kept up until the IUT took the command belong to steps 8-9.
+    counts, _ = await after_command()
     assert not all(counts), 'duplicate filtering reported every event'
     warn('12-13', sum(counts[1:]))
     did = (did + 1 + generator.randrange(PDU_ADV_ADI_DID_MASK)) & PDU_ADV_ADI_DID_MASK
@@ -2408,13 +2534,17 @@ async def periodic_duplicate_filtering_enabled_after_sync(tester):
     # Steps 16-17.
     counts = [await send() for _ in range(ADI_REPORTS_PER_PHASE)]
     assert not all(counts), 'duplicate filtering reported every event'
-    warn('16-17', sum(counts))
-    await tester.command(receive_enable(handle, 0x01))
-    # Steps 19-21: every event is reported again.
-    assert all([await send() for _ in range(ADI_REPORTS_PER_PHASE)])
+    await tester.ut.command(receive_enable(handle, 0x01), serving=(advertiser,))
+    # Steps 19-21: every event is reported again. The events kept up until the
+    # IUT took the command belong to steps 16-17.
+    reported, kept = await after_command()
+    warn('16-17', sum(counts) + len(kept))
+    assert all(reported)
     advertiser.advertising = False
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await terminate_sync(tester, handle, serving=(advertiser,))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0), serving=(advertiser,)
+    )
 
 
 # Verify that Receive Enable starts and stops duplicate filtering on a running
@@ -2583,7 +2713,7 @@ async def pawr_trains_with_same_identity_do_not_synchronize(tester):
     """
     advertiser = await _start_advertiser(tester, duplicates=True)
     await advertiser.transmit(tester, b'before-sync')
-    report = (await tester.event(ExtendedReport)).reports[0]
+    report = (await tester.ut.event(Report, serving=(advertiser,))).reports[0]
     assert report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
     assert report.address_type == hci.AddressType.PUBLIC_DEVICE
     assert report.advertising_sid == ADVERTISING_SID
@@ -2592,21 +2722,25 @@ async def pawr_trains_with_same_identity_do_not_synchronize(tester):
         and report.periodic_advertising_interval == SYNCHRONIZATION_PERIODIC_INTERVAL
     )
     assert report.primary_phy == report.secondary_phy == hci.Phy.LE_1M
-    await tester.command(_sync_command())
+    await tester.ut.command(_sync_command(), serving=(advertiser,))
     handle = await _transmit_report(tester, advertiser)
     for _ in range(DUPLICATE_OBSERVATION_EVENTS):
         await _transmit_report(tester, advertiser, handle=handle)
     valid_statuses = tuple(
         code for code in ErrorCode if code != ErrorCode.RESERVED_FOR_FUTURE_USE
     )
-    result = await tester.command(_sync_command(), valid_statuses)
+    result = await tester.ut.command(
+        _sync_command(), valid_statuses, serving=(advertiser,)
+    )
     if result.status == ErrorCode.SUCCESS:
-        event = await tester.event(SyncEstablished)
+        event = await tester.ut.event(SyncEstablished, serving=(advertiser,))
         assert event.status in valid_statuses and event.status != ErrorCode.SUCCESS
     await _transmit_report(tester, advertiser, handle=handle)
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
+    await terminate_sync(tester, handle, serving=(advertiser,))
     advertiser.advertising = False
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0), serving=(advertiser,)
+    )
 
 
 # Verify that an IUT already synchronized to a periodic advertiser rejects a second
@@ -2735,11 +2869,11 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
     if v2:
         from tests.support import LE_EVENT_MASK_V1
 
-        await tester.masks(
+        await tester.ut.masks(
             le=LE_EVENT_MASK_V1
             | 1 << (hci.HCI_LE_PERIODIC_ADVERTISING_REPORT_V2_EVENT - 1)
         )
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scan_types=[0],
@@ -2747,7 +2881,7 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
             scan_windows=[SCANNING_SCAN_INTERVAL],
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     train = PeriodicTrain(
         tester.radio.now_us + PHY_TIME_UNITS_PER_SECOND,
         interval=PERIODIC_RECEPTION_PERIODIC_INTERVAL,
@@ -2770,7 +2904,7 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
             start_us=reference,
         )
         await tester.wait(1000)
-        if event := tester.take(lambda event: isinstance(event, AdvertisingReport)):
+        if event := tester.ut.take(lambda event: isinstance(event, Report)):
             report = event.reports[0]
             assert (
                 report.event_type == 0
@@ -2805,7 +2939,7 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
             else:
                 raise AssertionError('no auxiliary window-edge report')
     for latest in (False, True):
-        await tester.command(
+        await tester.ut.command(
             create_sync(
                 options=0,
                 advertising_sid=ADVERTISING_SID,
@@ -2819,6 +2953,9 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
                 sync_cte_type=0,
             )
         )
+        # The IUT takes SyncInfo from a scan window that starts once it has
+        # the command, not from the window then in progress.
+        await tester.wait(0x0010 * hci.HCI_LE_SCAN_INTERVAL_UNIT_US)
         train.anchor = tester.radio.now_us + PHY_TIME_UNITS_PER_SECOND
         for _ in range(20):
             if observed := (await announce()):
@@ -2839,7 +2976,7 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
             start_us=start,
             **candidate.parameters,
         )
-        event = await tester.event(SyncEstablished)
+        event = await tester.ut.event(SyncEstablished)
         assert event.status == hci.HCI_ErrorCode.SUCCESS
         assert (
             event.advertising_sid == ADVERTISING_SID
@@ -2853,11 +2990,11 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
         assert event.advertiser_clock_accuracy == LL_SCA_500_PPM
         handle = event.sync_handle
         if not latest:
-            await tester.command(
-                hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle)
-            )
-            tester.events[:] = [
-                event for event in tester.events if not isinstance(event, report_type)
+            await terminate_sync(tester, handle)
+            tester.ut.events[:] = [
+                event
+                for event in tester.ut.events
+                if not isinstance(event, report_type)
             ]
             continue
         train.anchor = (
@@ -2885,12 +3022,12 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
             - 1
         )
         last_pdu = ext_pdu(data=data[2:])
-        assert second + candidate.phy.airtime_us(len(last_pdu)) < train.anchor
+        assert second + airtime_us(candidate.phy, len(last_pdu)) < train.anchor
         await continue_announcements(second)
         await tester.transmit(0, last_pdu, start_us=second, **candidate.parameters)
         await tester.wait(1000)
         reports = []
-        while report := tester.take(lambda event: isinstance(event, report_type)):
+        while report := tester.ut.take(lambda event: isinstance(event, report_type)):
             assert type(report) is report_type and report.sync_handle == handle
             if v2:
                 assert report.subevent == 0xFF
@@ -2898,14 +3035,12 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
         assert len(reports) > 1
         assert b''.join(report.data for report in reports) == data
         assert all(
-            report.data_status == AdvertisingReport.DATA_INCOMPLETE_MORE_TO_COME
+            report.data_status == Report.DATA_INCOMPLETE_MORE_TO_COME
             for report in reports[:-1]
         )
-        assert reports[-1].data_status == AdvertisingReport.DATA_COMPLETE
-        await tester.command(
-            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle)
-        )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        assert reports[-1].data_status == Report.DATA_COMPLETE
+        await terminate_sync(tester, handle)
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify reception of extended and periodic advertising packets at both edges of the
@@ -2963,7 +3098,7 @@ async def privacy_periodic_reception(tester, *, random_identity):
     """
     identity = PEER_ADDRESS if random_identity else LOWER_PERIPHERAL_PUBLIC_ADDRESS
     await privacy_peer.add_peer(tester, identity=identity)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(
             identity.address_type,
             identity,
@@ -2985,7 +3120,7 @@ async def privacy_periodic_reception(tester, *, random_identity):
         and report.periodic_advertising_interval == train.interval
         for report in reports
     )
-    await tester.command(
+    await tester.ut.command(
         create_sync(
             advertiser_address_type=identity.address_type,
             advertiser_address=identity,
@@ -2998,20 +3133,22 @@ async def privacy_periodic_reception(tester, *, random_identity):
     )
     for _ in range(3):
         await advertiser.transmit(tester, b'private periodic')
-    event = await tester.event(hci.HCI_LE_Periodic_Advertising_Sync_Established_Event)
+    event = await tester.ut.event(
+        hci.HCI_LE_Periodic_Advertising_Sync_Established_Event, serving=(advertiser,)
+    )
     assert event.status == 0 and event.advertiser_address == identity
     assert (
         event.advertising_sid == 3
         and event.periodic_advertising_interval == train.interval
     )
-    report = await tester.event(hci.HCI_LE_Periodic_Advertising_Report_Event)
+    report = await tester.ut.event(
+        hci.HCI_LE_Periodic_Advertising_Report_Event, serving=(advertiser,)
+    )
     assert (
         report.sync_handle == event.sync_handle and report.data == b'private periodic'
     )
-    await tester.command(
-        hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(event.sync_handle)
-    )
-    await privacy_peer.scan_enable(tester, False, extended=True)
+    await terminate_sync(tester, event.sync_handle, serving=(advertiser,))
+    await privacy_peer.scan_enable(tester, False, extended=True, serving=(advertiser,))
 
 
 # Verify periodic synchronization with an advertiser using an RPA when the Host selects
@@ -3031,6 +3168,26 @@ PROCEDURES |= procedure_cases(
         ),
     },
 )
+
+
+def _pawr_take_all(tester, kind):
+    result = []
+    while event := tester.ut.take(lambda event: isinstance(event, kind)):
+        result.append(event)
+    return result
+
+
+def _began_before(train, time_us):
+    """A predicate on PAwR reports: whether the report's periodic event
+    began before ``time_us``, on the schedule of ``train`` as it is now."""
+    anchor, counter = train.anchor, train.counter
+    interval_us = train.interval * LL_PERIODIC_INTERVAL_UNIT_US
+
+    def began(report):
+        events = signed(report.periodic_event_counter - counter)
+        return anchor + events * interval_us < time_us
+
+    return began
 
 
 async def pawr_scanner_assigned_subevents(tester):
@@ -3057,22 +3214,28 @@ async def pawr_scanner_assigned_subevents(tester):
     """
     for spacing, selected, slot in ((10, 1, 0), (3, 3, 2), (3, 3, 1)):
         train, handle = await pawr_peer.scanner(tester, timing=(5, 12, 1, spacing))
-        await tester.command(pawr_peer.SET_SUBEVENTS(handle, 0, [selected]))
-        # Selection can take effect in the next periodic event.
+        await tester.ut.command(pawr_peer.SET_SUBEVENTS(handle, 0, [selected]))
+        # Until it took the command, the IUT listened to subevent 0: in each
+        # event that began before then, even if it reports the event later.
+        unselected = _began_before(train, tester.ut.last_command_event.time_us)
+        tester.ut.take_before(
+            tester.ut.last_command_event,
+            lambda event: isinstance(event, pawr_peer.REPORT) and event.subevent == 0,
+        )
+        # The response is due 1.25 ms after the report: the Upper Tester
+        # submits it on the report.
+        responses = await pawr_peer.respond(
+            tester,
+            handle,
+            selected,
+            [(slot, b'OK', ErrorCode.SUCCESS)],
+            indication=b'0123456789',
+        )
+        # Selection takes effect in a later periodic event.
         train.next_event()
+        train.next_free_event(tester)
         start, channel = await pawr_peer.transmit_indication(
             tester, train, selected, b'0123456789'
-        )
-        report = await tester.event(pawr_peer.REPORT)
-        assert (report.subevent, report.periodic_event_counter, report.data) == (
-            selected,
-            train.counter,
-            b'0123456789',
-        )
-        await tester.command(
-            pawr_peer.SET_RESPONSE(
-                handle, train.counter, selected, selected, slot, b'OK'
-            )
         )
         target = start + 1250 + slot * spacing * 125
         packet = await tester.receive(
@@ -3085,22 +3248,46 @@ async def pawr_scanner_assigned_subevents(tester):
         assert packet is not None and packet.valid_crc
         assert abs(packet.start_us - target) <= 2
         assert decode_extended(packet.pdu)['data'] == b'OK'
+        report = await tester.ut.event(pawr_peer.REPORT)
+        while report.periodic_event_counter != train.counter:
+            # The Lower Tester did not serve the events while the Upper
+            # Tester waited: the IUT reports them as failed receptions.
+            assert report.subevent == selected or (
+                report.subevent == 0 and unselected(report)
+            )
+            assert report.data_status == 0xFF
+            report = await tester.ut.event(pawr_peer.REPORT)
+        assert (report.subevent, report.periodic_event_counter, report.data) == (
+            selected,
+            train.counter,
+            b'0123456789',
+        )
+        await tester.ut.finish(responses)
         if selected == 3 and slot == 1:
-            await tester.command(pawr_peer.SET_SUBEVENTS(handle, 0, [4]))
-            train.next_event()
+            with pawr_peer.Indicating(tester, train, subevents=(3, 4)) as indicating:
+                await tester.ut.command(
+                    pawr_peer.SET_SUBEVENTS(handle, 0, [4]), serving=(indicating,)
+                )
+            # The events that began before the IUT took the command are of
+            # subevent 3, even if the IUT reports them later.
+            unselected = _began_before(train, tester.ut.last_command_event.time_us)
+            _pawr_take_all(tester, pawr_peer.REPORT)
+            train.next_free_event(tester)
             await pawr_peer.transmit_indication(tester, train, 3, b'not selected')
             await pawr_peer.transmit_indication(tester, train, 4, b'selected')
-            reports = _pawr_take_all(tester, pawr_peer.REPORT)
+            reports = [
+                r
+                for r in _pawr_take_all(tester, pawr_peer.REPORT)
+                if not (r.subevent == 3 and unselected(r))
+            ]
             assert reports and all(r.subevent == 4 for r in reports)
             await tester.wait(train.interval * 1250 + 1000)
             assert any(
                 r.subevent == 4 and r.data_status == 255
                 for r in _pawr_take_all(tester, pawr_peer.REPORT)
             )
-        await tester.command(
-            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle)
-        )
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        await terminate_sync(tester, handle)
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify reception only in selected PAwR subevents, correctly timed responses in
@@ -3136,7 +3323,7 @@ async def pawr_scanner_failure(tester):
     """
     train, _ = await pawr_peer.scanner(tester, timing=(5, 12, 1, 10), acquire=False)
     await tester.wait(7 * train.interval * 1250)
-    event = await tester.event(pawr_peer.ESTABLISHED)
+    event = await tester.ut.event(pawr_peer.ESTABLISHED)
     assert event.status == 0x3E and event.sync_handle == 0
     assert not _pawr_take_all(tester, pawr_peer.REPORT)
 
@@ -3152,6 +3339,19 @@ PROCEDURES |= procedure_cases(
         ),
     },
 )
+
+
+def _announcement_channel(counter):
+    """The primary channel of the announcement before ACL event ``counter``.
+
+    The 300-ms ACL interval is a whole number of 30-ms cycles of the IUT's
+    three 10-ms scan windows, so the IUT scans the same channel at the same
+    point of every interval. The announcement moves by under a millisecond per
+    event, and can sit at a window edge, where every third announcement meets
+    the next window's channel. Keeping each channel for three events lets every
+    channel meet both sides of such an edge.
+    """
+    return LL_ADV_PRIMARY_CHANNELS[counter // 3 % len(LL_ADV_PRIMARY_CHANNELS)]
 
 
 async def pawr_invalid_transfer_timing(tester):
@@ -3197,9 +3397,9 @@ async def pawr_invalid_transfer_timing(tester):
     await session.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     announced = None
     for _ in range(64):
-        session.announce['primary_channel'] = 37 + link.counter % 3
+        session.announce['primary_channel'] = _announcement_channel(link.counter)
         await session.step()
-        announced = tester.take(
+        announced = tester.ut.take(
             lambda event: isinstance(
                 event, hci.HCI_LE_Extended_Advertising_Report_Event
             )
@@ -3235,7 +3435,7 @@ async def pawr_invalid_transfer_timing(tester):
         )
         outcome = None
         for _ in range(32):
-            outcome = tester.take(
+            outcome = tester.ut.take(
                 lambda event: isinstance(
                     event,
                     hci.HCI_LE_Periodic_Advertising_Sync_Transfer_Received_V2_Event,
@@ -3311,24 +3511,27 @@ async def pawr_scanner_same_identity(tester):
     for _ in range(10):
         train.next_event()
         await pawr_peer.transmit_indication(tester, train)
-    await tester.command(
-        create_sync(
-            advertising_sid=3,
-            advertiser_address_type=LOWER_PERIPHERAL_PUBLIC_ADDRESS.address_type,
-            advertiser_address=LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-        ),
-        0x0B,
-    )
+    # The train goes on while the Upper Tester waits, as a conformance tester's does.
+    with pawr_peer.Indicating(tester, train) as indicating:
+        await tester.ut.command(
+            create_sync(
+                advertising_sid=3,
+                advertiser_address_type=LOWER_PERIPHERAL_PUBLIC_ADDRESS.address_type,
+                advertiser_address=LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+            ),
+            0x0B,
+            serving=(indicating,),
+        )
     assert not _pawr_take_all(tester, pawr_peer.ESTABLISHED)
-    train.next_event()
+    train.next_free_event(tester)
     await pawr_peer.transmit_indication(tester, train, data=b'original sync')
-    report = await tester.expect(
+    report = await tester.ut.expect(
         lambda event: isinstance(event, pawr_peer.REPORT)
         and event.sync_handle == handle
         and event.data == b'original sync'
     )
     assert report.data_status == 0 and report.periodic_event_counter == train.counter
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
+    await terminate_sync(tester, handle)
 
 
 # Verify rejection of a second PAwR synchronization with the same address, address
@@ -3378,13 +3581,13 @@ async def pawr_scanner_future_response(tester):
     train, handle = await pawr_peer.scanner(
         tester, timing=(5, 255, 254, 2), interval=1275
     )
-    await tester.command(pawr_peer.SET_SUBEVENTS(handle, 0, [1, 2, 4]))
+    await tester.ut.command(pawr_peer.SET_SUBEVENTS(handle, 0, [1, 2, 4]))
     for target in (4, 1, 2):
         train.next_event()
         await pawr_peer.transmit_indication(tester, train, 1, b'')
         data = bytes(generator.randint(1, 254) for _ in range(10))
         await pawr_peer.transmit_indication(tester, train, 2, data)
-        report = await tester.expect(
+        report = await tester.ut.expect(
             lambda event: isinstance(event, pawr_peer.REPORT)
             and event.subevent == 2
             and event.data == data
@@ -3400,7 +3603,7 @@ async def pawr_scanner_future_response(tester):
             train.next_event()
             await pawr_peer.transmit_indication(tester, train, 1, b'')
             await pawr_peer.transmit_indication(tester, train, 2, b'')
-            await tester.command(
+            await tester.ut.command(
                 pawr_peer.SET_RESPONSE(handle, counter, 2, 2, 3, b'x'), 0x46
             )
             due = train.anchor + 2 * 318_750 + 317_500 + 3 * 250
@@ -3417,7 +3620,7 @@ async def pawr_scanner_future_response(tester):
             await pawr_peer.transmit_indication(tester, train, 4, b'')
             continue
         payload = bytes([generator.randint(1, 254)])
-        await tester.command(
+        await tester.ut.command(
             pawr_peer.SET_RESPONSE(handle, counter, 2, target, 3, payload)
         )
         if target == 1:
@@ -3438,9 +3641,9 @@ async def pawr_scanner_future_response(tester):
         fields = decode_extended(packet.pdu)
         assert fields['data'] == payload
         if 'address' in fields:
-            assert fields['address'] == bytes(DUT_ADDRESS)
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+            assert fields['address'] == bytes(IUT_ADDRESS)
+    await terminate_sync(tester, handle)
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify responses queued for a future subevent use the requested slot and exact
@@ -3483,16 +3686,22 @@ async def pawr_scanner_connection(tester):
     train, handle = await pawr_peer.scanner(
         tester, timing=(10, 12, 1, 10), interval=160, observe_us=10_000_000
     )
-    await tester.command(pawr_peer.SET_SUBEVENTS(handle, 0, [5]))
-    train.next_event()
+    # The train serves both selections while the IUT takes the new one.
+    with pawr_peer.Indicating(tester, train, subevents=(0, 5)) as indicating:
+        await tester.ut.command(
+            pawr_peer.SET_SUBEVENTS(handle, 0, [5]), serving=(indicating,)
+        )
+    train.next_free_event(tester)
     data = random.Random(0).randbytes(100)
     await pawr_peer.transmit_indication(tester, train, 5, data)
-    report = await tester.event(pawr_peer.REPORT)
-    assert report.subevent == 5 and report.data == data
+    report = await tester.ut.expect(
+        lambda event: isinstance(event, pawr_peer.REPORT) and event.data == data
+    )
+    assert report.subevent == 5
     parameters = LinkParameters(interval=80, timeout=400)
     request = request_pdu(
         5,
-        advertiser=DUT_ADDRESS,
+        advertiser=IUT_ADDRESS,
         scanner=LOWER_PERIPHERAL_PUBLIC_ADDRESS,
         data=parameters.encode(),
     )
@@ -3515,12 +3724,12 @@ async def pawr_scanner_connection(tester):
         assert packet is not None and packet.valid_crc
         assert packet.start_us == end + 150
         fields = decode_extended(packet.pdu)
-        assert fields['address'] == bytes(DUT_ADDRESS) and fields['target'] == bytes(
+        assert fields['address'] == bytes(IUT_ADDRESS) and fields['target'] == bytes(
             LOWER_PERIPHERAL_PUBLIC_ADDRESS
         )
         link = PeerLink(tester, parameters, end + 1250, central=False, csa2=True)
         await link.exchange()
-        event = await tester.event(PAWR_CONNECTION_COMPLETE)
+        event = await tester.ut.event(PAWR_CONNECTION_COMPLETE, serving=(link,))
         assert (
             event.status == 0
             and event.sync_handle == handle
@@ -3534,10 +3743,11 @@ async def pawr_scanner_connection(tester):
                 await link.exchange()
             await pawr_peer.transmit_indication(tester, train, 5, b'continued')
             await link.exchange()
-            report = await tester.expect(
+            report = await tester.ut.expect(
                 lambda event: isinstance(event, pawr_peer.REPORT)
                 and event.sync_handle == handle
-                and event.data == b'continued'
+                and event.data == b'continued',
+                serving=(link,),
             )
             assert (
                 report.subevent == 5 and report.periodic_event_counter == train.counter
@@ -3545,8 +3755,8 @@ async def pawr_scanner_connection(tester):
             assert report.data_status == 0
         await exchange_features(link, PEER_FEATURES)
         await link.disconnect(local=False)
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await terminate_sync(tester, handle)
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 # Verify that only a selected PAwR subevent accepts AUX_CONNECT_REQ, that connection
@@ -3590,7 +3800,7 @@ async def pawr_scanner_existing_connection(tester, *, central):
         Table 4.2-87; Core 4.4.2.12.2.
     """
     link = await _link(tester, central=central, interval=240, pawr=True)
-    await tester.masks(le=(1 << 64) - 1)
+    await tester.ut.masks(le=(1 << 64) - 1, serving=(link,))
     peer = LOWER_PERIPHERAL_PUBLIC_ADDRESS if central else LOWER_CENTRAL_PUBLIC_ADDRESS
     train = lower_train(link, interval=480, pawr=True)
     train.pawr = (10, 12, 1, 10)
@@ -3598,17 +3808,15 @@ async def pawr_scanner_existing_connection(tester, *, central):
     session.announce = dict(address=peer, sid=3)
 
     async def scan_step():
-        # A 300-ms ACL interval is a multiple of the 10-ms scan window.
-        # Rotate primary channels to avoid testing only one fixed scan phase.
-        session.announce['primary_channel'] = 37 + link.counter % 3
+        session.announce['primary_channel'] = _announcement_channel(link.counter)
         await session.step()
 
     async def scanning_until(predicate, *, events=64):
         for _ in range(events):
-            if (result := tester.take(predicate)) is not None:
+            if (result := tester.ut.take(predicate)) is not None:
                 return result
             await scan_step()
-        return tester.take(predicate)
+        return tester.ut.take(predicate)
 
     await session.command(
         scan_parameters(
@@ -3668,7 +3876,7 @@ async def pawr_scanner_existing_connection(tester, *, central):
         await session.step()
     channel = train.channel
     request = request_pdu(
-        5, advertiser=DUT_ADDRESS, scanner=peer, data=LinkParameters().encode()
+        5, advertiser=IUT_ADDRESS, scanner=peer, data=LinkParameters().encode()
     )
     end = await tester.transmit(
         channel, request, start_us=train.anchor, **train.parameters
@@ -3708,12 +3916,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_periodic_sync(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

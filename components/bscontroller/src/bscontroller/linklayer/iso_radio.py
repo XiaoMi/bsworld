@@ -10,6 +10,7 @@ distinct associated payload to the shared ISO data path exactly once.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from cryptography.exceptions import InvalidTag
@@ -83,15 +84,16 @@ async def run_big_event(manager: BroadcastManager, group: Big) -> None:
                 channel, info.phy, transmit=True
             ):
                 continue
-            await manager.transmit(
+            sent = await manager.transmit(
                 channel,
                 bytes([header, len(data)]) + data,
                 start_us=nominal,
                 access_address=info.access_address(number),
                 crc_init=info.crc_init(number),
                 phy=info.phy,
+                wanted=partial(manager.current, group),
             )
-            if not manager.owns(group):
+            if sent is None or not manager.current(group):
                 return
             manager.iso.get_stream(handle, True).transmitted(payload_count)
         else:
@@ -113,8 +115,9 @@ async def run_big_event(manager: BroadcastManager, group: Big) -> None:
                 crc_init=info.crc_init(number),
                 phy=info.phy,
                 accept_bad_crc=True,
+                wanted=partial(manager.current, group),
             )
-            if not manager.owns(group):
+            if not manager.current(group):
                 return
             if packet is None:
                 continue
@@ -141,7 +144,7 @@ async def run_big_event(manager: BroadcastManager, group: Big) -> None:
                 return
             received = True
             manager.received(group, packet.start_us, offset)
-            if not manager.owns(group):
+            if not manager.current(group):
                 return
             control_announced &= bool(header & 0x20)
             index = subevent % info.bn
@@ -180,6 +183,7 @@ async def _control(manager: BroadcastManager, group: Big) -> None:
                 access_address=info.access_address(0),
                 crc_init=info.crc_init(0),
                 phy=info.phy,
+                wanted=partial(manager.current, group),
             )
         return
     widening = group.receive_window_us(
@@ -198,8 +202,9 @@ async def _control(manager: BroadcastManager, group: Big) -> None:
         access_address=info.access_address(0),
         crc_init=info.crc_init(0),
         phy=info.phy,
+        wanted=partial(manager.current, group),
     )
-    if not manager.owns(group):
+    if not manager.current(group):
         return
     if packet is None or not packet.valid_crc or len(packet.pdu) < 2:
         return

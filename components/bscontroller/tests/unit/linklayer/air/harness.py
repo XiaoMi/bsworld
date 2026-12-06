@@ -191,9 +191,12 @@ class ScriptedRadio:
             self.now_us, channel, phy, transmit=transmit
         )
 
-    async def advance_to_us(self, target):
+    async def advance_toward_us(self, target):
         self.now_us = max(self.now_us, target)
         return self.now_us
+
+    async def settle(self):
+        await asyncio.sleep(0)
 
     async def transmit(
         self,
@@ -205,8 +208,12 @@ class ScriptedRadio:
         coding=PHY_CODED_S8_FACTOR,
         access_address=None,
         power_dbm=0,
+        wanted=None,
         **_,
     ):
+        # Anything the test did before this call is the work due before it.
+        if wanted is not None and not wanted():
+            return None
         phy = Phy(phy)
         ready = self.earliest_start_us(channel, phy, transmit=True)
         start_us = ready if start_us is None else start_us
@@ -229,6 +236,8 @@ class ScriptedRadio:
         phy=Phy.LE_1M,
         access_address=None,
         accept_bad_crc=False,
+        wanted=None,
+        interrupt_at_us=None,
         **_,
     ):
         phy = Phy(phy)
@@ -238,6 +247,15 @@ class ScriptedRadio:
         )
         if deadline_us is not None:
             until_us = min(until_us, deadline_us)
+        if interrupt_at_us is not None and (limit := interrupt_at_us()) is not None:
+            deadline_us = limit if deadline_us is None else min(limit, deadline_us)
+            if start >= deadline_us:
+                return None
+            until_us = min(until_us, deadline_us)
+        if wanted is not None and not wanted():
+            # Nobody listens: the peer's packet in this window is lost on air.
+            self._match(channel, phy, start, until_us, access_address)
+            return None
         self.listens.append((start, until_us, channel, phy))
         packet = self._match(channel, phy, start, until_us, access_address)
         if (
@@ -289,6 +307,14 @@ class ScriptedRadio:
             phy,
         )
         return packet
+
+
+async def scan_window(link, scan, end_us):
+    """Run ``scan``'s next slice before ``end_us`` alone, without planning."""
+    scanning = link.roles.scanning
+    event = scanning.prepare_window(scan, end_us)
+    if event is not None:
+        await scanning.run_event(event)
 
 
 # ---------------------------------------------------------------------------

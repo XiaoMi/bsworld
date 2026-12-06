@@ -23,6 +23,7 @@ from bscontroller.linklayer import (
 )
 from bscontroller.radio.base import Phy
 from tests.qualification import privacy as privacy_peer
+from tests.qualification.air_tester import ADVERTISING_EVENT_US, IFS_TOLERANCE_US
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -31,27 +32,23 @@ from tests.qualification.cases import (
 )
 from tests.qualification.decision import TAG_KEY, address_parameters, flag_vectors
 from tests.qualification.discovery import (
-    RESPONSE_IFS_TOLERANCE_US,
-    ExtendedReport,
-    LegacyEventType,
-    LegacyReport,
-    Report,
-    _enable_legacy_scan,
-    _scan_compatibility_Flags,
-    _scan_phase,
-    _scan_reports,
-)
-from tests.qualification.link import (
     ADVERTISING_SID,
     AUXILIARY_CHANNEL,
     AUXILIARY_OFFSET_US,
     REPORT_DELIVERY_US,
     SCAN_INTERVAL_US,
-    SCANNING_ADVERTISING_INTERVAL_US,
     SCANNING_SCAN_INTERVAL,
+    ExtendedEventType,
+    LegacyEventType,
+    LegacyReport,
+    Report,
+    enable_legacy_scan,
+    scan_phase,
+    scan_reports,
 )
-from tests.qualification.tester import (
-    DUT_ADDRESS,
+from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.packets import (
+    IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     PEER_ADDRESS,
@@ -59,7 +56,6 @@ from tests.qualification.tester import (
     aux_pointer,
     ext_pdu,
     request_pdu,
-    scan_parameters,
 )
 
 PROCEDURES = ProcedureMap()
@@ -72,6 +68,10 @@ DUPLICATE_EXTENDED_WAIT_INTERVALS = 5
 
 # Both procedures continue responding for 128 scan intervals after the first report.
 DUPLICATE_OBSERVATION_SCAN_INTERVALS = 128
+
+# A one-event monitoring phase goes on, for at most this many more advertising
+# events, until the IUT has received one: 1 s at the 100-ms interval.
+MONITOR_RETRY_EVENTS = 10
 
 
 async def _duplicate_active_scanning(tester, *, extended):
@@ -86,11 +86,11 @@ async def _duplicate_active_scanning(tester, *, extended):
     interval_us = interval * hci.HCI_LE_SCAN_INTERVAL_UNIT_US
     if not extended:
         # Provision the initial list; source Step 3 then selects accept-all scanning.
-        await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-        await tester.command(
+        await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(peer.address_type, peer)
         )
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=extended,
             **(
@@ -108,7 +108,7 @@ async def _duplicate_active_scanning(tester, *, extended):
             ),
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 1, 0, 0)
         if extended
         else hci.HCI_LE_Set_Scan_Enable_Command(1, 1)
@@ -148,9 +148,9 @@ async def _duplicate_active_scanning(tester, *, extended):
         request = await tester.receive(channel, duration_us=1000)
         if request:
             assert request.valid_crc and request.pdu == request_pdu(
-                AdvertisingPduType.SCAN_REQ, peer, scanner=DUT_ADDRESS
+                AdvertisingPduType.SCAN_REQ, peer, scanner=IUT_ADDRESS
             )
-            assert abs(request.start_us - end - LL_IFS_US) <= RESPONSE_IFS_TOLERANCE_US
+            assert abs(request.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
             if first_request_us is None:
                 first_request_us = request.end_us
                 first_request_event = event_number
@@ -184,7 +184,7 @@ async def _duplicate_active_scanning(tester, *, extended):
             else:
                 unanswered_requests += 1
         await tester.wait(REPORT_DELIVERY_US)
-        while event := tester.take(
+        while event := tester.ut.take(
             lambda event: isinstance(event, Report if extended else LegacyReport)
         ):
             for report in event.reports:
@@ -193,13 +193,13 @@ async def _duplicate_active_scanning(tester, *, extended):
                     and report.address_type == hci.AddressType.PUBLIC_DEVICE
                 )
                 scan_response = (
-                    bool(report.event_type & _scan_compatibility_Flags.SCAN_RESPONSE)
+                    bool(report.event_type & ExtendedEventType.SCAN_RESPONSE)
                     if extended
                     else report.event_type == LegacyEventType.SCAN_RSP
                 )
                 assert report.event_type == (
-                    _scan_compatibility_Flags.SCANNABLE_ADVERTISING
-                    | (_scan_compatibility_Flags.SCAN_RESPONSE if scan_response else 0)
+                    ExtendedEventType.SCANNABLE_ADVERTISING
+                    | (ExtendedEventType.SCAN_RESPONSE if scan_response else 0)
                     if extended
                     else (
                         LegacyEventType.SCAN_RSP
@@ -227,9 +227,7 @@ async def _duplicate_active_scanning(tester, *, extended):
         if observation_end is not None and tester.radio.now_us >= observation_end:
             break
         start = max(
-            start
-            + SCANNING_ADVERTISING_INTERVAL_US
-            + generator.randrange(LL_ADV_DELAY_MAX_US + 1),
+            start + ADVERTISING_EVENT_US + generator.randrange(LL_ADV_DELAY_MAX_US + 1),
             tester.radio.now_us + LL_MAFS_US,
         )
     assert (
@@ -242,7 +240,7 @@ async def _duplicate_active_scanning(tester, *, extended):
         tester.output.write(
             f'WARNING duplicate reports:advertising={ads},scan_response={responses}\n'
         )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0)
         if extended
         else hci.HCI_LE_Set_Scan_Enable_Command(0, 0)
@@ -296,7 +294,7 @@ async def passive_scanning_device_filtering(tester):
         Steps 1-13 and the complete pass verdict. Core Specification 6.3,
         Vol 4, Part E, 7.8.10/7.8.11 define LE scan control.
     """
-    await _scan_reports(
+    await scan_reports(
         tester, kind=AdvertisingPduType.ADV_NONCONN_IND, active=False, filtered=True
     )
 
@@ -374,7 +372,7 @@ async def active_scanning_device_filtering(tester):
         Steps 1-17 and pass verdict. Core Specification 6.3, Vol 4, Part E,
         7.8.10/7.8.11 define the LE scan commands.
     """
-    await _scan_reports(
+    await scan_reports(
         tester, kind=AdvertisingPduType.ADV_IND, active=True, filtered=True
     )
 
@@ -442,13 +440,13 @@ async def ignore_directed_advertising_address_not_in_filter_accept_list(tester):
         Source reference [3] 4.4.3.1.
     """
     common, different = (LOWER_PERIPHERAL_PUBLIC_ADDRESS, LOWER_CENTRAL_PUBLIC_ADDRESS)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(common.address_type, common)
     )
     for channel in LL_ADV_PRIMARY_CHANNELS:
         for peer, accepted in ((common, True), (different, False)):
-            await _enable_legacy_scan(tester, filtered=True)
-            await _scan_phase(
+            await enable_legacy_scan(tester, filtered=True)
+            await scan_phase(
                 tester,
                 channel,
                 peer,
@@ -457,9 +455,9 @@ async def ignore_directed_advertising_address_not_in_filter_accept_list(tester):
                 accepted=accepted,
                 full_duration=True,
             )
-            await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+            await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
             assert not any(
-                isinstance(event, (LegacyReport, Report)) for event in tester.events
+                isinstance(event, (LegacyReport, Report)) for event in tester.ut.events
             )
 
 
@@ -554,22 +552,22 @@ async def decision_based_advertisements_ignored_legacy_scanning(tester):
     await tester.transmit(
         AUXILIARY_CHANNEL, auxiliary, start_us=start + AUXILIARY_OFFSET_US
     )
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             le_scan_type=0,
             le_scan_interval=SCANNING_SCAN_INTERVAL,
             le_scan_window=SCANNING_SCAN_INTERVAL,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
 
     async def positive():
         for _ in range(30):
             await tester.transmit(
                 37, adv_pdu(address=LOWER_PERIPHERAL_PUBLIC_ADDRESS, data=b'positive')
             )
-            await tester.wait(SCANNING_ADVERTISING_INTERVAL_US)
-            if event := tester.take(lambda event: isinstance(event, LegacyReport)):
+            await tester.wait(ADVERTISING_EVENT_US)
+            if event := tester.ut.take(lambda event: isinstance(event, LegacyReport)):
                 assert event.reports[0].event_type == LegacyEventType.ADV_IND
                 assert event.reports[0].address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
                 assert event.reports[0].address_type == hci.AddressType.PUBLIC_DEVICE
@@ -590,18 +588,18 @@ async def decision_based_advertisements_ignored_legacy_scanning(tester):
         )
         assert await tester.receive(AUXILIARY_CHANNEL, duration_us=1000) is None
         assert not any(
-            isinstance(event, (LegacyReport, Report)) for event in tester.events
+            isinstance(event, (LegacyReport, Report)) for event in tester.ut.events
         )
         start = max(
-            start
-            + SCANNING_ADVERTISING_INTERVAL_US
-            + generator.randrange(LL_ADV_DELAY_MAX_US + 1),
+            start + ADVERTISING_EVENT_US + generator.randrange(LL_ADV_DELAY_MAX_US + 1),
             tester.radio.now_us + LL_MAFS_US,
         )
     await tester.wait(max(0, deadline - tester.radio.now_us))
-    assert not any(isinstance(event, (LegacyReport, Report)) for event in tester.events)
+    assert not any(
+        isinstance(event, (LegacyReport, Report)) for event in tester.ut.events
+    )
     await positive()
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
 
 
 # Verify that a legacy passive scanner without Decision-Based Advertising Filtering
@@ -832,7 +830,9 @@ async def privacy_passive_scanning(tester, *, identity_only=False, device=False)
         Section 4.2.4.12, PDF pages 332-334, Table 4.2-66, Figure 4.2-99;
         Core Vol 6, Part B, 4.7 and 6.3.
     """
-    await tester.command(hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK)
+    )
     await privacy_peer.add_peer(tester, device=device)
     address = (
         PEER_ADDRESS
@@ -841,7 +841,7 @@ async def privacy_passive_scanning(tester, *, identity_only=False, device=False)
     )
     for resolved in (True,) if identity_only else (True, False):
         if not resolved:
-            await tester.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(0))
+            await tester.ut.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(0))
         await privacy_peer.scanning(tester, own_type=3)
         reports, requests = await privacy_peer.observe_advertising(
             tester,
@@ -918,8 +918,12 @@ async def privacy_active_scanning(tester, *, local_irk, peer_irk, renew=False):
         LL.TS.p28, Section 4.2.4.3 and DDI/SCN/BV-16-C, PDF pages 290-294,
         Table 4.2-50, Figures 4.2-86/87; Core Vol 6, Part B, 6.3 and 6.5.
     """
-    await tester.command(hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK))
-    await tester.command(hci.HCI_LE_Set_Resolvable_Private_Address_Timeout_Command(1))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK)
+    )
+    await tester.ut.command(
+        hci.HCI_LE_Set_Resolvable_Private_Address_Timeout_Command(1)
+    )
     await privacy_peer.add_peer(
         tester,
         peer_irk=privacy_peer.PEER_IRK if peer_irk else bytes(16),
@@ -1000,7 +1004,7 @@ async def privacy_scan_response_address(tester):
         Core Vol 6, Part B, 4.4.3.2 and 6.3.
     """
     await privacy_peer.add_peer(tester)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(1, PEER_ADDRESS)
     )
     await privacy_peer.scanning(tester, active=True, own_type=2, policy=1)
@@ -1063,7 +1067,9 @@ async def privacy_extended_active_scanning(tester):
     """
     peer = LOWER_PERIPHERAL_PUBLIC_ADDRESS
     await privacy_peer.add_peer(tester, identity=peer)
-    await tester.command(hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, peer))
+    await tester.ut.command(
+        hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, peer)
+    )
     await privacy_peer.scanning(
         tester, active=True, extended=True, policy=1, own_type=2
     )
@@ -1106,7 +1112,7 @@ PROCEDURES |= procedure_cases(
 
 
 async def _decision_instructions(tester, flags, fields, parameters):
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Decision_Instructions_Command(flags, fields, parameters)
     )
 
@@ -1167,7 +1173,7 @@ async def decision_scanning_test_flags(tester, *, active=False, rpa=False):
         Tables 4.2-88/89/90, Figure 4.2-137;
         Core Vol 6, Part B, 4.4.3.6; Vol 4, Part E, 7.8.145.
     """
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(1, PEER_ADDRESS)
     )
     if rpa:
@@ -1470,7 +1476,7 @@ async def decision_scanning_filter_policy(tester):
         LL.TS.p28, DDI/SCN/BV-107-C, PDF pages 444-446, Table 4.2-94;
         Core Vol 6, Part B, 4.3.3.2 and 4.4.3.6; Vol 4, Part E, 7.8.64.
     """
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(1, PEER_ADDRESS)
     )
     for policy in (3, 7, 15):
@@ -1666,20 +1672,20 @@ async def privacy_directed_scanning_policies(tester):
         (1, 1, 'random', False, True),
     ]
     for number, (own, policy, kind, resolving, listed) in enumerate(rounds, 1):
-        await tester.command(hci.HCI_LE_Set_Random_Address_Command(random_own))
-        await tester.command(hci.HCI_LE_Clear_Resolving_List_Command())
-        await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+        await tester.ut.command(hci.HCI_LE_Set_Random_Address_Command(random_own))
+        await tester.ut.command(hci.HCI_LE_Clear_Resolving_List_Command())
+        await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
         if resolving:
             await privacy_peer.add_peer(
                 tester, identity=peer, peer_irk=bytes(16), enabled=False
             )
-        await tester.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(1))
+        await tester.ut.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(1))
         if listed:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, peer)
             )
         target = (
-            DUT_ADDRESS
+            IUT_ADDRESS
             if kind == 'public'
             else random_own
             if kind == 'random'
@@ -1702,7 +1708,7 @@ async def privacy_directed_scanning_policies(tester):
                 assert report.direct_address_type == expected_type, number
                 assert report.direct_address in (
                     target,
-                    random_own if own & 1 else DUT_ADDRESS,
+                    random_own if own & 1 else IUT_ADDRESS,
                 )
             else:
                 assert report.direct_address_type == target.address_type
@@ -1731,9 +1737,9 @@ async def _monitor_scan(tester, *, extended, active, policy, enabled):
             if extended
             else hci.HCI_LE_Set_Scan_Enable_Command(0, 0)
         )
-        await tester.command(command)
+        await tester.ut.command(command)
         return
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scan_types=[int(active)],
@@ -1749,7 +1755,7 @@ async def _monitor_scan(tester, *, extended, active, policy, enabled):
             scanning_filter_policy=policy,
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0)
         if extended
         else hci.HCI_LE_Set_Scan_Enable_Command(1, 0)
@@ -1757,12 +1763,23 @@ async def _monitor_scan(tester, *, extended, active, policy, enabled):
 
 
 async def _monitor_advertisements(tester, count, power, *, extended, active, policy):
-    """Send 100-ms events and check advertising and monitoring reports."""
+    """Send 100-ms events and check advertising and monitoring reports.
+
+    The scanner hops channels on its own schedule, so it may miss any one
+    event. A one-event phase, which starts the next RSSI level, goes on for
+    up to MONITOR_RETRY_EVENTS more events until the IUT reports one of its
+    events or a monitoring condition.
+    """
     monitor = hci.HCI_LE_Monitored_Advertisers_Report_Event
-    report_type = ExtendedReport if extended else LegacyReport
+    report_type = Report if extended else LegacyReport
     found = []
     reports = 0
-    for sequence in range(count):
+    sequence = 0
+    while sequence < count or (
+        count == 1
+        and not (reports or found)
+        and sequence < count + MONITOR_RETRY_EVENTS
+    ):
         start = tester.radio.now_us + 100
         data = sequence.to_bytes(2, 'little')
         adi = ADVERTISING_SID << PDU_ADV_ADI_DID_BITS | sequence & PDU_ADV_ADI_DID_MASK
@@ -1809,7 +1826,9 @@ async def _monitor_advertisements(tester, count, power, *, extended, active, pol
                     )
             await tester.wait(max(0, end + 1000 - tester.radio.now_us))
         await tester.wait(max(0, start + 100_000 - tester.radio.now_us))
-        while (event := tester.take(lambda e: isinstance(e, report_type))) is not None:
+        while (
+            event := tester.ut.take(lambda e: isinstance(e, report_type))
+        ) is not None:
             assert not policy, 'Filter Accept List rejected advertiser was reported'
             for report in event.reports:
                 assert report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
@@ -1824,11 +1843,12 @@ async def _monitor_advertisements(tester, count, power, *, extended, active, pol
                 else:
                     assert report.rssi >= -35
                 reports += 1
-        while (event := tester.take(lambda e: isinstance(e, monitor))) is not None:
+        while (event := tester.ut.take(lambda e: isinstance(e, monitor))) is not None:
             assert event.subevent_code == 0x34
             assert event.address_type == 0
             assert event.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
             found.append(event.condition)
+        sequence += 1
     if not policy:
         assert reports, 'no received advertising reports in this RSSI phase'
     return found
@@ -1881,7 +1901,7 @@ async def monitoring_advertisers(tester, *, extended, active):
         LL.TS.p28, Section 4.2.4.28, Table 4.2-96, Figures 4.2-147/148,
         printed pages 4.2-358 through 4.2-363; Core Vol 6, Part B, 4.4.3.8.
     """
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
     for policy in (0, 1):
         await _monitor_scan(
             tester, extended=extended, active=active, policy=policy, enabled=True
@@ -1889,13 +1909,13 @@ async def monitoring_advertisers(tester, *, extended, active):
         add = hci.HCI_LE_Add_Device_To_Monitored_Advertisers_List_Command(
             0, LOWER_PERIPHERAL_PUBLIC_ADDRESS, -65, -35, 10
         )
-        await tester.command(add)
-        await tester.command(
+        await tester.ut.command(add)
+        await tester.ut.command(
             hci.HCI_LE_Remove_Device_From_Monitored_Advertisers_List_Command(
                 0, LOWER_PERIPHERAL_PUBLIC_ADDRESS
             )
         )
-        await tester.command(add)
+        await tester.ut.command(add)
 
         async def burst(count, power):
             return await _monitor_advertisements(
@@ -1903,7 +1923,7 @@ async def monitoring_advertisers(tester, *, extended, active):
             )
 
         assert not await burst(1, -5)
-        await tester.command(hci.HCI_LE_Enable_Monitoring_Advertisers_Command(1))
+        await tester.ut.command(hci.HCI_LE_Enable_Monitoring_Advertisers_Command(1))
         assert not await burst(20, -5)
         assert not await burst(50, -40)
         assert not await burst(50, -5)
@@ -1918,9 +1938,9 @@ async def monitoring_advertisers(tester, *, extended, active):
         assert await burst(1, 20) == [1]
         assert not await burst(10, -5)
         assert not await burst(1, 20)
-        await tester.command(hci.HCI_LE_Enable_Monitoring_Advertisers_Command(0))
+        await tester.ut.command(hci.HCI_LE_Enable_Monitoring_Advertisers_Command(0))
         assert not await burst(100, -40)
-        await tester.command(hci.HCI_LE_Clear_Monitored_Advertisers_List_Command())
+        await tester.ut.command(hci.HCI_LE_Clear_Monitored_Advertisers_List_Command())
         await _monitor_scan(
             tester, extended=extended, active=active, policy=policy, enabled=False
         )
@@ -1993,8 +2013,8 @@ async def monitoring_advertisers_clear_list(tester, *, extended, active):
     add = hci.HCI_LE_Add_Device_To_Monitored_Advertisers_List_Command(
         0, LOWER_PERIPHERAL_PUBLIC_ADDRESS, -65, -35, 10
     )
-    await tester.command(add)
-    await tester.command(add)
+    await tester.ut.command(add)
+    await tester.ut.command(add)
 
     async def burst(count, power):
         return await _monitor_advertisements(
@@ -2002,11 +2022,11 @@ async def monitoring_advertisers_clear_list(tester, *, extended, active):
         )
 
     assert not await burst(1, -5)
-    await tester.command(hci.HCI_LE_Enable_Monitoring_Advertisers_Command(1))
+    await tester.ut.command(hci.HCI_LE_Enable_Monitoring_Advertisers_Command(1))
     assert not await burst(96, -40)
     assert await burst(5, -40) == [0]
     assert not await burst(1, -5)
-    await tester.command(hci.HCI_LE_Clear_Monitored_Advertisers_List_Command())
+    await tester.ut.command(hci.HCI_LE_Clear_Monitored_Advertisers_List_Command())
     assert not await burst(1, 20)
     assert not await burst(20, -5)
     await _monitor_scan(
@@ -2040,12 +2060,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_scan_filtering(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

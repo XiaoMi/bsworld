@@ -68,7 +68,7 @@ def accept_scan_request(
     if item.notify_scan_request:
         # The Host may change the set from inside the HCI notification callback.
         advertising.report_scan_request(item, identity)
-        return advertising.event_is_current(item)
+        return advertising.event_current(item)
     return True
 
 

@@ -127,8 +127,3 @@ def name_or_number(dictionary: dict[int, str], number: int, width: int = 2) -> s
     if name is not None:
         return name
     return f'[0x{number:0{width}X}]'
-
-
-def padded_bytes(buffer, size):
-    padding_size = max(size - len(buffer), 0)
-    return buffer + bytes(padding_size)

@@ -298,6 +298,31 @@ def test_unchanged_data_operation_renews_did_only(iut):
     assert second.ext.data == b'same' and second.ext.adi != first.ext.adi
 
 
+def test_extended_event_keeps_adi_and_data_when_host_updates_them(iut):
+    """One advertising event uses the same DID and payload on every channel."""
+    configure_extended(iut, data=b'old')
+    enable_extended(iut)
+    with iut.pause_radio(
+        iut.link.advance_to_us(iut.now_us + 1), 'transmit', occurrence=3
+    ):
+        iut.ut(
+            hci.HCI_LE_Set_Extended_Advertising_Data_Command(
+                0, Operation.COMPLETE_DATA, 0, b'new'
+            )
+        )
+    first = iut.lt_rx_all()
+    assert [packet.channel for packet in first[:3]] == [37, 38, 39]
+    old_adi = first[0].ext.adi
+    assert old_adi is not None
+    assert [packet.ext.adi for packet in first] == [old_adi] * 4
+    assert first[-1].ext.data == b'old'
+
+    iut.run_until(iut.link.advertisers[0].next_us)
+    second = iut.lt_rx_all()
+    assert second[-1].ext.data == b'new'
+    assert second[-1].ext.adi != old_adi
+
+
 @pytest.mark.parametrize(
     'properties,pdu_type',
     [
@@ -803,9 +828,10 @@ def test_host_command_during_aux_connection_exchange(iut, phase, action):
 
     Expected:
         Re-enable preserves the exchange. Stopping the set before the request
-        is accepted suppresses the response. Once transmitting, the response
-        creates a connection unless Reset releases it. The completion cannot
-        terminate a newer enable or a replacement set.
+        is accepted suppresses the response. Once the response is due, it
+        creates a connection even if the Host stops the set; only Reset
+        withdraws it, and then it is not sent. The completion cannot terminate
+        a newer enable or a replacement set.
     """
     configure_extended(iut, CONNECTABLE, primary_advertising_channel_map=1)
     enable_extended(iut)
@@ -831,13 +857,13 @@ def test_host_command_during_aux_connection_exchange(iut, phase, action):
     responses = [
         packet for packet in iut.lt_rx_all() if packet.kind == PduType.AUX_CONNECT_RSP
     ]
-    sent = phase == 'response-tx' or action == 'reenable'
+    sent = (phase == 'response-tx' and action != 'reset') or action == 'reenable'
     assert len(responses) == int(sent)
-    assert bool(iut.link.connections) == (sent and action != 'reset')
+    assert bool(iut.link.connections) == sent
     assert iut.ll.advertising.any_enabled() == (action in ('restart', 'reuse-handle'))
     if sent:
         assert responses[0].ext.target == bytes(PEER)
-    if sent and action != 'reset':
+    if sent:
         handle = iut.ut_rx(
             CONNECTED, status=0, role=hci.Role.PERIPHERAL, peer_address=PEER
         ).connection_handle

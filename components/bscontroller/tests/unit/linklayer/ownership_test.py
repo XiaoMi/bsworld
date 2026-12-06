@@ -40,6 +40,7 @@ from bscontroller.linklayer.pawr import (
     SlotResponse,
     SubeventResponses,
 )
+from bscontroller.linklayer.resource import RadioGrant
 from bscontroller.linklayer.service import LinkLayerService
 from bscontroller.linklayer.state import Role
 from tests.unit.helpers import PARAMETERS, FakeRadio
@@ -154,7 +155,7 @@ def test_acl_admission_counts_handles_reserved_for_bis(
     """
     link = connection.link
     peer = Address('F0:F1:F2:F3:F4:03')
-    service = controller.le_procedures.ll
+    service = controller.le_procedures.ll.discovery
     monkeypatch.setattr(roles, 'LL_CONNECTION_HANDLE_MAX', 2)
     with monkeypatch.context() as reserved:
         reserved.setattr(link.roles.broadcast, 'connection_handles', lambda: {2})
@@ -185,14 +186,14 @@ def test_hci_scan_configuration_is_a_detached_view(controller):
           ``backoff.count == 1``.
     """
     commands = controller.le_procedures
-    commands.ll.enable_scanning(True)
+    commands.ll.discovery.enable_scanning(True)
     view = commands.scan_parameters
     with pytest.raises(FrozenInstanceError):
         view.start_us = 123456
     with pytest.raises(FrozenInstanceError):
         view.backoff.count = 42
-    assert commands.ll.scan_parameters.start_us == 0
-    assert commands.ll.scan_parameters.backoff.count == 1
+    assert commands.ll.discovery.scan_parameters.start_us == 0
+    assert commands.ll.discovery.scan_parameters.backoff.count == 1
 
 
 def test_ll_filter_admission_does_not_depend_on_hci_validation(controller):
@@ -210,7 +211,7 @@ def test_ll_filter_admission_does_not_depend_on_hci_validation(controller):
         - ``edit_filter`` returns ``COMMAND_DISALLOWED_ERROR``.
         - The link's accept list stays empty.
     """
-    service = controller.le_procedures.ll
+    service = controller.le_procedures.ll.discovery
     service.configure_scanning(Address.ANY, 30_000, 20_000, False, 1)
     service.enable_scanning(True)
     assert (
@@ -259,7 +260,7 @@ def test_sync_cancellation_releases_ll_state_before_notification(controller):
           object; ``link.sync`` becomes ``None``.
         - The second start installs a sync with the new SID.
     """
-    service = controller.le_procedures.ll
+    service = controller.le_procedures.ll.discovery
     configuration = PeriodicSyncConfig(Address.ANY, 1, 100_000)
     service.start_synchronizing(configuration)
     sync = service.link.sync
@@ -272,32 +273,32 @@ def test_sync_cancellation_releases_ll_state_before_notification(controller):
     assert service.link.sync.sid == replacement.sid
 
 
-def test_radio_claim_restores_previous_deadline_after_failure(connection, monkeypatch):
-    """A failed radio claim restores the resource's prior deadline.
+def test_radio_claim_restores_previous_grant_after_failure(connection, monkeypatch):
+    """A failed radio claim restores the resource's prior grant.
 
-    Purpose: Verify ``resource.claim`` sets the owner's radio limit as the
-    deadline for the duration of the claim and restores the previous deadline
-    if the claimed block raises, so a failed radio event leaves no stale limit.
+    Purpose: Verify ``resource.claim`` grants the owner's radio limit for the
+    duration of the claim and restores the previous grant if the claimed block
+    raises, so a failed radio event leaves no stale limit.
 
     Steps:
-        1. Set the resource's deadline to 123 and stub ``radio_limit`` to 77.
-        2. Enter ``claim(connection)``, assert the deadline is 77, then raise
+        1. Set the resource's grant to 123 and stub ``radio_limit`` to 77.
+        2. Enter ``claim(connection)``, assert the grant is 77, then raise
            RuntimeError('event failed') inside the block.
 
     Expected:
         - The RuntimeError propagates.
-        - After the claim the deadline is restored to 123.
+        - After the claim the previous grant is current again.
     """
     resource = connection.link.resource
-    resource.deadline_us = 123
+    previous = resource.grant = RadioGrant(123)
     monkeypatch.setattr(
         resource, 'radio_limit', lambda owner=None, *, protected=None: 77
     )
     with pytest.raises(RuntimeError, match='event failed'):
-        with resource.claim(connection):
-            assert resource.deadline_us == 77
+        with resource.claim(connection) as grant:
+            assert resource.grant is grant and grant.deadline_us == 77
             raise RuntimeError('event failed')
-    assert resource.deadline_us == 123
+    assert resource.grant is previous
 
 
 def test_ll_does_not_replace_an_existing_sync_acquisition(controller):
@@ -315,7 +316,7 @@ def test_ll_does_not_replace_an_existing_sync_acquisition(controller):
         - The second returns ``COMMAND_DISALLOWED_ERROR`` and ``link.sync`` is
           still the first acquisition.
     """
-    service = controller.le_procedures.ll
+    service = controller.le_procedures.ll.discovery
     first = PeriodicSyncConfig(Address.ANY, 1, 100_000)
     replacement = PeriodicSyncConfig(Address.ANY, 2, 100_000)
     assert service.start_synchronizing(first) == ErrorCode.SUCCESS
@@ -392,7 +393,7 @@ def test_connection_queries_are_frozen_detached_values(connection):
         - The first snapshot's rssi stays ``None``; a new snapshot reports -42.
     """
     connection.report_created()
-    service = connection.link.listener.sink.ll
+    service = connection.link.listener.sink.ll.connections
     before = service.connection_snapshot(connection.handle)
     assert isinstance(before, ConnectionSnapshot)
     assert not any(
@@ -430,7 +431,7 @@ def test_ll_configuration_copies_mutable_input_addresses(controller, operation):
     supplied = Address('C0:12:34:56:78:9A')
     expected = bytes(supplied), supplied.address_type
     if operation == 'scan':
-        service.configure_scanning(supplied, 30_000, 20_000, False, 0)
+        service.discovery.configure_scanning(supplied, 30_000, 20_000, False, 0)
     elif operation == 'public_address':
         service.set_public_address(supplied)
         service.reset()
@@ -440,8 +441,8 @@ def test_ll_configuration_copies_mutable_input_addresses(controller, operation):
     supplied.address_bytes = bytes(6)
     supplied.address_type = hci.AddressType.PUBLIC_DEVICE
     if operation in ('scan', 'public_address'):
-        actual = service.scan_parameters.address
-        service.enable_scanning(True)
+        actual = service.discovery.scan_parameters.address
+        service.discovery.enable_scanning(True)
         assert controller.backend.link.scan.address == actual
     else:
         snapshot = service.advertising.snapshot(0)
@@ -470,7 +471,7 @@ def test_filter_lists_copy_address_keys_before_the_caller_changes_them(
         - The stored key matches the original address; removal with the fresh
           address empties the list for both the filter and periodic cases.
     """
-    service = controller.le_procedures.ll
+    service = controller.le_procedures.ll.discovery
     supplied = Address('C0:12:34:56:78:9A')
     expected = Address(bytes(supplied), supplied.address_type)
     if periodic:
@@ -604,9 +605,9 @@ def test_masked_remote_parameter_request_uses_the_ll_service(connection, monkeyp
     """A masked remote-parameter request is rejected through the LL service.
 
     Purpose: Verify that when the LE event mask hides the Remote Connection
-    Parameter Request event, HCI handles the request by calling the LL service's
-    ``reject_parameters`` with the unsupported-remote-feature reason rather than
-    forwarding an event to the Host.
+    Parameter Request event, HCI handles the request by calling the LL connection
+    service's ``reject_parameters`` with the unsupported-remote-feature reason
+    rather than forwarding an event to the Host.
 
     Steps:
         1. Report the connection and clear the controller's LE event mask.
@@ -622,12 +623,12 @@ def test_masked_remote_parameter_request_uses_the_ll_service(connection, monkeyp
     commands.controller.le_event_mask = 0
     rejected = []
     monkeypatch.setattr(
-        commands.ll,
+        commands.ll.connections,
         'reject_parameters',
         lambda handle, reason: rejected.append((handle, reason)),
     )
     commands.on_remote_parameters(
-        commands.ll.connection_snapshot(connection.handle), 24, 24, 0, 100
+        commands.ll.connections.connection_snapshot(connection.handle), 24, 24, 0, 100
     )
     assert rejected == [
         (connection.handle, hci.HCI_ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR)

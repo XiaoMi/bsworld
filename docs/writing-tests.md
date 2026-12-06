@@ -2,16 +2,29 @@
 
 English | [简体中文](zh-CN/writing-tests.md)
 
-A BSWorld test is an async pytest test. It builds a topology with one Controller per Bluetooth Host on a shared simulated radio, optionally adds interference and path attenuation, then drives the Hosts and checks what they report. A Host is either Bumble in the test process or a Host stack in a UML Guest. This guide covers each of these parts and how simulation time affects waits and timeouts.
+A BSWorld test is an async pytest test. It builds a topology with one Controller per Bluetooth Host on a shared simulated radio, optionally adds interference and path attenuation, then drives the Hosts in simulation time and checks what they report. A Host is either Bumble or a Host stack in a UML Guest, and runs in its Controller's thread.
 
 ## Test lifecycle
 
-The `topo` fixture gives each test its own `BluetoothTopology`.
+The `topo` fixture gives each test its own `BluetoothTopology`. The test function configures and starts the topology, then hands a coroutine function to the simulation thread.
 
 1. Add Controllers, interference sources and channel attenuation.
-2. `await topo.start()` starts the PHY, the Controllers and the interference sources, and moves the event loop to simulation time. The topology cannot be changed after this.
-3. Connect the Hosts: [Bumble](#bumble-hosts) through `controller.hci_sock`, a UML Guest through [`UmlGuest`](#uml-guests).
-4. At teardown, the fixture stops the Guests, the Controllers and the PHY.
+2. `await topo.start()` starts the PHY, the Controllers and the interference sources. The topology cannot be changed after this.
+3. `await topo.run(main)` runs `main()` in the simulation thread, on [simulation time](#simulation-time). Inside `main()`, open the Hosts, [Bumble](#bumble-hosts) with `open_bumble_host()` and a UML Guest with [`UmlGuest`](#uml-guests), and drive them. `run()` returns what `main()` returns and raises what it raises. A topology runs once.
+4. At teardown, the fixture waits for the simulation thread, then stops the Controllers and the PHY.
+
+```python
+async def test_scan(topo):
+    controller = topo.add_controller()
+    await topo.start()
+
+    async def main():
+        ...  # Open and drive the Hosts here.
+
+    await topo.run(main)
+```
+
+Open the Hosts inside `main()`, and pass results out as plain values. `main()` reaches a Host only through messages to its Controller's thread; see [Simulation time](#simulation-time) for when they arrive.
 
 Each test has its own simulation ID, socket directory and [log directory](artifacts.md), so tests can run in parallel with `pytest -n auto`.
 
@@ -33,48 +46,87 @@ controller = topo.add_controller(
 | `public_address` | `AA:BB:CC:DD:EE:FF`. Defaults to `F0:F1:F2` followed by the 24-bit PHY device ID. Controllers get device IDs 0, 1, 2 and so on in the order they are added. |
 | `config` | Controller parameters such as buffer sizes and list sizes. See [BSController configuration](../components/bscontroller/README.md#configuration). |
 | `log_subdir` | Capture directory relative to the test log directory. Defaults to `controllers/hci<N>`. |
-| `max_step_us` | Longest idle step of this Controller's clock, in microseconds. |
+| `inbox_poll_us` | How often this Controller reads messages from `main()`, in microseconds of simulation time. Messages wait at most this long, and no wait of the Controller for the PHY lasts longer. Defaults to 100,000 µs. |
 
 ## Bumble Hosts
 
-A Bumble Host runs in the test's event loop and opens its Controller's H4 socket. Close the transport before the test returns.
+`open_bumble_host(stack, controller, name)` powers on a Bumble `Device` in the Controller's thread, as its Host, and returns a `BumbleHost` for `main()`. The Device uses the Controller's address bytes as its Bumble address unless you pass `address`, and powers off when `stack` closes. Pass the Device a Bumble `DeviceConfiguration` with `config`.
+
+`main()` never touches the Device. It sends the Host functions that run in the Controller's thread:
+
+- `await host.call(function, *args)` runs `function(device, *args)` and returns its result.
+- `host.submit(function, *args)` runs `function(channel, device, *args)` and returns a `RemoteTask` at once. The coroutine and `main()` exchange messages with `channel.send()` and `task.receive()`, and with `task.send()` and `channel.receive()`. `await task` returns the coroutine's result or raises its exception; cancelling the task cancels the coroutine.
+
+Return plain values. A Bumble object that comes back may only be passed to later calls.
 
 ```python
-from bumble.device import Device
-from bumble.transport import open_transport
+import asyncio
+from contextlib import AsyncExitStack
 
-controller = topo.add_controller()
+from bsworld.bumble import open_bumble_host
+
+advertiser_controller = topo.add_controller()
+scanner_controller = topo.add_controller()
 await topo.start()
 
-async with await open_transport(f"unix:{controller.hci_sock}") as transport:
-    device = Device.with_hci(
-        "scanner", "F0:F1:F2:00:00:01", transport.source, transport.sink
-    )
-    await device.power_on()
+
+async def first_advertiser(channel, device):
+    """Runs in the Controller's thread: scan until a device advertises."""
+    found = asyncio.get_running_loop().create_future()
+
+    def on_advertisement(advertisement):
+        if not found.done():
+            found.set_result(advertisement)
+
+    device.on("advertisement", on_advertisement)
     await device.start_scanning()
+    try:
+        channel.send("scanning")
+        advertisement = await found
+        return advertisement.address.to_string(with_type_qualifier=False)
+    finally:
+        device.remove_listener("advertisement", on_advertisement)
+        await device.stop_scanning()
+
+
+async def main():
+    async with AsyncExitStack() as stack:
+        advertiser = await open_bumble_host(stack, advertiser_controller, "advertiser")
+        await advertiser.call(lambda device: device.start_advertising())
+        stack.push_async_callback(advertiser.call, lambda device: device.stop_advertising())
+        scanner = await open_bumble_host(stack, scanner_controller, "scanner")
+        task = scanner.submit(first_advertiser)
+        assert await task.receive() == "scanning"
+        return await asyncio.wait_for(task, timeout=10)
+
+address = await topo.run(main)
 ```
 
-[bumble_peer.py](../tests/integration/uml/bumble_peer.py) has helpers for advertising, scanning and connecting that the UML suites use.
+[bumble_peer.py](../tests/integration/uml/bumble_peer.py) has helpers for advertising and scanning that the UML suites use.
 
 ## Simulation time
 
-Until `topo.start()` returns, the event loop runs on wall-clock time. After that, `loop.time()`, `asyncio.sleep()`, `asyncio.wait_for()` and `asyncio.timeout()` count simulation time.
+Inside `main()` and in the Hosts, `loop.time()`, `asyncio.sleep()`, `asyncio.wait_for()` and `asyncio.timeout()` count simulation time. The test function's own loop stays on wall-clock time.
 
 ```python
-await topo.start()
-await asyncio.sleep(0.2)  # 200 ms of simulation time
+async def main():
+    await asyncio.sleep(0.2)  # 200 ms of simulation time
+
+await topo.run(main)
 ```
 
-The diagram shows one step of the clock shared by the test and the radio participants. [BSClock](../components/bsclock/README.md#simulationeventloop) describes how the loop chooses its steps.
+The diagram shows one step of the clock shared by `main()` and the radio participants. [BSClock](../components/bsclock/README.md#simulationeventloop) describes how the loop chooses its steps.
+
+`main()` and each Controller run in their own threads, each on its own participant of the PHY. A message between threads takes effect when the receiver next reads its messages: after at most 100 ms of simulation time by default, and at the same simulation time in every run. So do not expect a Host to act at once on a message from `main()`. Wait for its reply, or let the Host wait, for example in a coroutine passed to `submit()`. A Host's own timers run on time, also during a long radio transaction: the PHY pauses the transaction at the Host's next timer.
 
 <div align="center"><img src="images/bluetooth-diagram.svg" alt="One BSWorld discrete-time step" width="80%"></div>
 
 > [!WARNING]
-> Keep blocking and threaded work out of the test after `topo.start()`. A blocking call such as `time.sleep()` stops the event loop and every participant with it. Work in `asyncio.to_thread()` lets the loop run on, so the simulation time it takes depends on host speed and the run no longer repeats.
+> Keep blocking and threaded work out of `main()` and out of the functions you send to a Host. A blocking call such as `time.sleep()` stops its loop and every participant with it. Work in `asyncio.to_thread()` lets the loop run on, so the simulation time it takes depends on host speed and the run no longer repeats.
 
 ## UML Guests
 
-`UmlGuest` boots a UML kernel whose Virtio Bluetooth device is connected to one Controller. The Guest sees it as `hci0`. Open the Guest after `topo.start()` with `with`, not `async with`. Starting and stopping block the event loop, and simulation time does not advance meanwhile.
+`UmlGuest` boots a UML kernel whose Virtio Bluetooth device is connected to one Controller, as that Controller's Host. The Guest sees it as `hci0`. BSWorld runs the Guest's devices and clock in the Controller's thread. Open the Guest inside `main()` with `async with`, so it stops before `main()` returns. Starting and stopping block the Controller's loop on purpose, and simulation time does not advance meanwhile.
 
 ```python
 import os
@@ -86,15 +138,18 @@ from bsworld.uml import UmlGuest
 controller = topo.add_controller(log_subdir="uml/host")
 await topo.start()
 
-with UmlGuest(
-    topo,
-    controller,
-    kernel=Path(os.environ["BSWORLD_UML_KERNEL"]),
-    rootfs=Path(os.environ["BSWORLD_UML_ROOTFS"]),
-    init="/init",
-    label="host",
-) as guest:
-    await guest.wait_log(r"^BSWORLD_UML_READY$")
+async def main():
+    async with UmlGuest(
+        topo,
+        controller,
+        kernel=Path(os.environ["BSWORLD_UML_KERNEL"]),
+        rootfs=Path(os.environ["BSWORLD_UML_ROOTFS"]),
+        init="/init",
+        label="host",
+    ) as guest:
+        await guest.wait_log(r"^BSWORLD_UML_READY$")
+
+await topo.run(main)
 ```
 
 | Argument | Meaning |
@@ -114,11 +169,11 @@ For several Guests, give each one its own label and Controller.
 - It applies `re.search()` to each complete line in arrival order.
 - Every line it reads is consumed, including the match. The next call sees only later lines, so write successive waits in the order the lines are expected.
 - It returns the matching line without trailing whitespace.
-- The timeout counts simulation seconds and raises `TimeoutError`. If the Guest exits first, `wait_log()` raises that failure instead.
+- The timeout counts simulation seconds on the Guest's clock and raises `TimeoutError`. If the Guest exits first, `wait_log()` raises that failure instead.
 
 ### Shell commands
 
-`guest.shell.run(line)` writes one line to the Guest console, and `guest.shell.run_many(lines)` writes several in order. Confirm the effect with `wait_log()`.
+`guest.shell.run(line)` writes one line to the Guest console, and `guest.shell.run_many(lines)` writes several in order. Both return at once: the Guest receives the lines when its Controller's thread next runs. A failure to write them is raised by the next `wait_log()`, or when the `async with` block ends. Confirm the effect with `wait_log()`.
 
 ```python
 await guest.shell.run('echo "BSWORLD_$((6 * 7))"')
@@ -158,4 +213,3 @@ Value ranges and file formats are in [BS2G4PHY](../components/bs2g4phy/README.md
 
 - [BlueZ](../tests/integration/uml/bluez/test_uml_bluez.py): two Guests advertise to one Bumble observer.
 - [NuttX BTSak](../tests/integration/uml/nuttx/test_btsak.py): directional interference blocks one of two scanners until the interference ends.
-- [BabbleSim captures](../tests/integration/babblesim/test_hci_snoop.py): raw H4 traffic without a Host stack.

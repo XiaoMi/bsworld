@@ -70,7 +70,7 @@ from bscontroller.linklayer.timing import (
     counter_distance,
     window_widening,
 )
-from bscontroller.radio.base import PHY_OCTET_BITS, RADIO_SWITCH_TIME_US
+from bscontroller.radio.base import PHY_OCTET_BITS, RADIO_SWITCH_TIME_US, wait_until_us
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Container
@@ -175,7 +175,7 @@ class AdvertisingManager:
         public_address: Callable[[], Address | None],
         accept_list: Container[Address],
         new_access_address: Callable[..., int],
-        transmit: Callable[..., Awaitable[int]],
+        transmit: Callable[..., Awaitable[int | None]],
         receive_response: Callable[..., Awaitable[Received | None]],
         with_radiative_power: Callable[[ExtendedPdu], ExtendedPdu],
         trace: Callable[[str], None],
@@ -183,8 +183,8 @@ class AdvertisingManager:
         connect: Callable[[Advertising, Initiating, int, int], Awaitable[None]],
         can_accept_connection: Callable[[Address], bool],
         accept_connection: Callable[[ConnectionAccepted], Connection | None],
-        sending_connect_response: Callable[
-            [ConnectionAccepted], AbstractContextManager[None]
+        committing_connect_response: Callable[
+            [ConnectionAccepted], AbstractContextManager[Callable[[], bool]]
         ],
         channel_map: Callable[[], int],
         big_info: Callable[[int, int], bytes],
@@ -205,7 +205,7 @@ class AdvertisingManager:
         self._connect = connect
         self.can_accept_connection = can_accept_connection
         self.accept_connection = accept_connection
-        self.sending_connect_response = sending_connect_response
+        self.committing_connect_response = committing_connect_response
         self._channel_map = channel_map
         self._big_info = big_info
         self._contexts: dict[int, Advertising] = {}
@@ -303,8 +303,37 @@ class AdvertisingManager:
         self._contexts.clear()
         self._current_event = None
 
-    def owns(self, item: Advertising) -> bool:
+    def current(self, item: Advertising) -> bool:
+        """Whether ``item`` is still the set the Host knows by its handle.
+
+        Work queued for a removed or replaced set never touches the new one.
+        """
         return self._contexts.get(item.handle) is item
+
+    def event_current(self, item: Advertising) -> bool:
+        """Whether the event under way is still ``item``'s: a Host stop, a new
+        enable or a removal ends it, though the set itself may stay current.
+        """
+        return self._current_event is item and self.current(item)
+
+    def pawr_current(self, item: Advertising, state: PawrAdvertiser | None) -> bool:
+        """Whether ``state`` is still the PAwR train of the current ``item``;
+        a disable, removal or restart replaces it.
+        """
+        return state is not None and item.pawr_state is state and self.current(item)
+
+    def responses_current(
+        self, item: Advertising, responses: SubeventResponses
+    ) -> bool:
+        """Whether the PAwR train of the current ``item`` still listens to
+        ``responses``.
+        """
+        state = item.pawr_state
+        return (
+            self.current(item)
+            and state is not None
+            and any(entry is responses for entry in state.listening)
+        )
 
     @contextmanager
     def transmitting(
@@ -324,8 +353,9 @@ class AdvertisingManager:
 
     def stop(self, item: Advertising, *, event_completed: bool = False) -> None:
         item.enabled = False
-        # A Host stop cancels the remaining event after the current radio PDU.
-        # A connection ends the advertising event through its normal completion.
+        # A Host stop ends the event: a PDU not yet sent is not sent, and one
+        # on air ends at once. A connection ends the event through its normal
+        # completion.
         if not event_completed:
             self._end_event(item)
 
@@ -361,20 +391,14 @@ class AdvertisingManager:
         item.max_events = max_events
         item.deadline_us = self.radio.now_us + duration_us if duration_us else None
 
-    def event_is_current(self, item: Advertising) -> bool:
-        return self._current_event is item and self.owns(item)
-
     def expire(self, item: Advertising, reason: int) -> None:
-        if item.enabled and self.owns(item):
+        if item.enabled and self.current(item):
             self.stop(item)
             self.listener.on_advertising_ended(item, reason)
 
     def report_scan_request(self, item: Advertising, peer: Address) -> None:
-        if self.owns(item):
+        if self.current(item):
             self.listener.on_scan_request(item, peer)
-
-    async def expire_deadline(self, item: Advertising) -> None:
-        self.expire(item, ErrorCode.ADVERTISING_TIMEOUT_ERROR)
 
     def reservations(self, exclude: object) -> Iterator[RadioReservation]:
         for item in self._contexts.values():
@@ -392,10 +416,13 @@ class AdvertisingManager:
                 if responses is not exclude:
                     yield response_receive_window(item, responses)
 
-    def prepare(self) -> list[PendingOperation]:
-        operations = []
+    def update(self) -> None:
+        """End the sets whose duration or event count ran out, and send each
+        new PAwR train's first Subevent Data Request once the enabling command
+        has completed (Vol 4, Part E, 7.7.65.36).
+        """
         for item in tuple(self._contexts.values()):
-            if not self.owns(item):
+            if not self.current(item):
                 continue
             expired = (
                 item.deadline_us is not None and self.radio.now_us >= item.deadline_us
@@ -410,8 +437,23 @@ class AdvertisingManager:
                     else ErrorCode.LIMIT_REACHED_ERROR,
                 )
             # A completion callback may reset or replace any advertising set.
-            # Never prepare RF work for a context released by that callback.
-            if not self.owns(item):
+            state = item.pawr_state
+            if (
+                self.current(item)
+                and item.periodic_enabled
+                and item.pawr is not None
+                and state is not None
+                and not state.requested
+            ):
+                state.requested = True
+                self.request_subevent_data(
+                    item, state.instance(item.pawr.num_subevents)
+                )
+
+    def prepare(self) -> list[PendingOperation]:
+        operations = []
+        for item in self._contexts.values():
+            if not self.current(item):
                 continue
             if item.enabled:
                 operations.append(
@@ -423,12 +465,13 @@ class AdvertisingManager:
                     )
                 )
                 if item.deadline_us is not None:
+                    # update() ends the set once this wait reaches its deadline.
                     operations.append(
                         PendingOperation(
                             item.deadline_us,
                             RadioPriority.EXPIRY,
                             item,
-                            partial(self.expire_deadline, item),
+                            partial(wait_until_us, self.radio, item.deadline_us),
                         )
                     )
             # Periodic trains retain a lifetime independent of ADV_EXT_IND.
@@ -446,21 +489,9 @@ class AdvertisingManager:
         return operations
 
     def _pawr_operations(self, item: Advertising) -> list[PendingOperation]:
-        """The next subevent and each pending response listen of a PAwR train.
-
-        The first Subevent Data Request goes out here, once the enabling command
-        has completed (Vol 4, Part E, 7.7.65.36).
-        """
+        """The next subevent and each pending response listen of a PAwR train."""
         state = item.pawr_state
         assert state is not None and item.pawr is not None
-        if not state.requested:
-            state.requested = True
-            self.request_subevent_data(item, state.instance(item.pawr.num_subevents))
-            # The Host callback may disable, remove or restart the train.
-            # Prepare only the live generation; its first request stays pending.
-            state = item.pawr_state
-            if not self.owns(item) or state is None:
-                return []
         return [
             PendingOperation(
                 subevent_start_us(item) - RADIO_SWITCH_TIME_US,
@@ -480,7 +511,7 @@ class AdvertisingManager:
         ]
 
     async def run_periodic(self, item: Advertising) -> None:
-        if not self.owns(item) or not item.periodic_enabled:
+        if not self.current(item) or not item.periodic_enabled:
             return
         self.apply_periodic_channel_map(item)
         item.big_info = self._big_info(item.handle, item.periodic_next_us)
@@ -488,6 +519,14 @@ class AdvertisingManager:
 
     async def _run_subevent(self, item: Advertising) -> None:
         self.skip_missed_subevents(item)
+        if (
+            item.pawr_state is not None
+            and subevent_start_us(item) - RADIO_SWITCH_TIME_US > self.radio.now_us + 1
+        ):
+            # The radio missed the due subevent. The next is not due yet: the
+            # link plans it among the other roles' events, rather than hold
+            # the radio until it starts.
+            return
         current = self.begin_subevent(item)
         if current is None:
             return
@@ -498,21 +537,33 @@ class AdvertisingManager:
             return
         pdu = self.subevent_indication(item, current).encode()
         sent = await subevent_transmit(
-            self.radio, self.resource, item, current, pdu, self.transmit
+            self.radio,
+            self.resource,
+            item,
+            current,
+            pdu,
+            self.transmit,
+            partial(self.pawr_current, item, current.state),
         )
         self.end_subevent(item, current, transmitted=sent)
 
     async def _listen_slot(
         self, item: Advertising, responses: SubeventResponses
     ) -> None:
-        result = await response_receive(self.radio, self.resource, item, responses)
+        result = await response_receive(
+            self.radio,
+            self.resource,
+            item,
+            responses,
+            partial(self.responses_current, item, responses),
+        )
         self.slot_completed(item, responses, result)
 
     def request_subevent_data(self, item: Advertising, current: int) -> None:
         """Ask for the next window of instances; it overrides the outstanding one
         (Vol 4, Part E, 7.7.65.36).
         """
-        if not self.owns(item):
+        if not self.current(item):
             return
         timing, state = item.pawr, item.pawr_state
         assert timing is not None and state is not None
@@ -543,7 +594,7 @@ class AdvertisingManager:
         applies a channel map update due at its Instant.
         """
         timing, state = item.pawr, item.pawr_state
-        if timing is None or state is None or not self.owns(item):
+        if timing is None or state is None or not self.current(item):
             return None
         if state.subevent == 0:
             self.apply_periodic_channel_map(item)
@@ -554,7 +605,7 @@ class AdvertisingManager:
         if request and state.window and instance >= state.window.start:
             self.request_subevent_data(item, instance + 1)
             # A Host callback may disable, remove or restart this train.
-            if not (self.owns(item) and item.pawr_state is state):
+            if not self.pawr_current(item, state):
                 return None
         return Subevent(
             state,
@@ -612,8 +663,7 @@ class AdvertisingManager:
         if (
             timing is None
             or state is None
-            or state is not current.state
-            or not self.owns(item)
+            or not self.pawr_current(item, current.state)
             or state.instance(timing.num_subevents) != current.instance
         ):
             return
@@ -637,7 +687,7 @@ class AdvertisingManager:
                     False,
                     [SlotResponse(slot, None) for slot in slots],
                 )
-                if not (self.owns(item) and item.pawr_state is state):
+                if not self.pawr_current(item, state):
                     return
         state.transmitted |= transmitted or sent
         state.subevent += 1
@@ -651,13 +701,10 @@ class AdvertisingManager:
         self, item: Advertising, responses: SubeventResponses, result: SlotResponse
     ) -> None:
         """Record one slot; report the subevent once its last slot has passed."""
-        state = item.pawr_state
-        if (
-            not self.owns(item)
-            or state is None
-            or not any(entry is responses for entry in state.listening)
-        ):
+        if not self.responses_current(item, responses):
             return
+        state = item.pawr_state
+        assert state is not None
         responses.slots.popleft()
         responses.responses.append(result)
         if not responses.slots:
@@ -699,7 +746,7 @@ class AdvertisingManager:
 
     async def run(self, item: Advertising) -> None:
         """Prepare a complete event and commit its next advertising anchor."""
-        if not self.owns(item) or not item.enabled:
+        if not self.current(item) or not item.enabled:
             return
         item.address, generated = self.privacy.select_local_address(
             item.own_address_type,
@@ -740,7 +787,7 @@ class AdvertisingManager:
                 await advertise_extended(self, item)
             else:
                 await advertise_legacy(self, item)
-            if not self.event_is_current(item) or item.enable_count != enable_count:
+            if not self.event_current(item) or item.enable_count != enable_count:
                 return
         item.next_us = max(
             start

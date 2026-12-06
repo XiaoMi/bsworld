@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Controller and Application process models."""
+"""BSController, the Controller of one Host on the simulated radio."""
 
 from __future__ import annotations
 

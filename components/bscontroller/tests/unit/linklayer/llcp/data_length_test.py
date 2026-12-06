@@ -327,7 +327,7 @@ def test_host_admission_busy_and_unsupported(central):
         central.host('set_data_length', MAX, MAX_TIME)
         == ErrorCode.COMMAND_DISALLOWED_ERROR
     )
-    other = central.controller.le_procedures.ll
+    other = central.controller.le_procedures.ll.connections
     assert (
         other.set_data_length(0x0EFF, MAX, MAX_TIME)
         == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR

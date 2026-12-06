@@ -15,6 +15,7 @@ from bscontroller.linklayer import (
     PDU_DATA_LLID_MASK,
     PDU_DATA_NESN_MASK,
     PDU_HEADER_SIZE,
+    ControlOpcode,
     LlId,
 )
 from bscontroller.radio.base import Phy
@@ -29,11 +30,15 @@ from tests.qualification.connection import (
     LENGTH_FIELDS,
     MAXIMUM,
     MINIMUM,
-    ErrorCode,
-    Opcode,
-    _check_feature_pdu,
-    _check_parameters,
-    _initiate_auxiliary,
+    check_feature_pdu,
+    check_parameters,
+    initiate_auxiliary,
+)
+from tests.qualification.packets import (
+    IUT_ADDRESS,
+    LOWER_CENTRAL_PUBLIC_ADDRESS,
+    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+    PEER_ADDRESS,
 )
 from tests.qualification.peer import (
     LONG_CONTROL_FEATURES,
@@ -42,12 +47,6 @@ from tests.qualification.peer import (
     exchange_features,
 )
 from tests.qualification.periodic import PeriodicTrain
-from tests.qualification.tester import (
-    DUT_ADDRESS,
-    LOWER_CENTRAL_PUBLIC_ADDRESS,
-    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
-)
 from tests.qualification.transfer import (
     SERVICE_DATA,
     SyncIndication,
@@ -55,6 +54,9 @@ from tests.qualification.transfer import (
     lower_train,
     transferred_anchor,
 )
+
+Opcode = ControlOpcode
+ErrorCode = hci.HCI_ErrorCode
 
 PROCEDURES = ProcedureMap()
 
@@ -64,7 +66,7 @@ async def _feature_or_version(tester, *, central, version=False):
     the connection."""
     declared = None
     if not version:
-        result = await tester.command(
+        result = await tester.ut.command(
             hci.HCI_LE_Read_Local_Supported_Features_Command()
         )
         declared = int.from_bytes(result.le_features, 'little')
@@ -87,7 +89,7 @@ async def _feature_or_version(tester, *, central, version=False):
             Opcode.LL_FEATURE_RSP, bytes([opcode]) + bytes(PDU_CONTROL_FEATURE_SET_SIZE)
         )
         assert declared is not None
-        _check_feature_pdu(declared, response)
+        check_feature_pdu(declared, response)
     await link.disconnect(local=True)
 
 
@@ -103,14 +105,17 @@ async def _remote_features(tester, *, central, unsupported=False, all_features=F
     )
     declared = int.from_bytes(
         (
-            await tester.command(hci.HCI_LE_Read_Local_Supported_Features_Command())
+            await tester.ut.command(
+                hci.HCI_LE_Read_Local_Supported_Features_Command(), serving=(link,)
+            )
         ).le_features,
         'little',
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Read_All_Remote_Features_Command(link.handle, 1)
         if all_features
-        else hci.HCI_LE_Read_Remote_Features_Command(link.handle)
+        else hci.HCI_LE_Read_Remote_Features_Command(link.handle),
+        serving=(link,),
     )
     opcode = Opcode.LL_FEATURE_REQ if central else Opcode.LL_PERIPHERAL_FEATURE_REQ
     initial = link.last_received.pdu[PDU_HEADER_SIZE:]
@@ -120,7 +125,7 @@ async def _remote_features(tester, *, central, unsupported=False, all_features=F
         and initial[:1] == bytes([opcode])
         else await link.control(opcode)
     )
-    _check_feature_pdu(declared, request, opcode=opcode)
+    check_feature_pdu(declared, request, opcode=opcode)
     features = int(
         hci.LeFeatureMask.CONNECTION_PARAMETERS_REQUEST_PROCEDURE
         | hci.LeFeatureMask.LE_2M_PHY
@@ -137,10 +142,11 @@ async def _remote_features(tester, *, central, unsupported=False, all_features=F
         sent_sn = link.sn
         packet = await link.exchange()
     assert bool(packet.pdu[0] & PDU_DATA_NESN_MASK) != bool(sent_sn)
-    event = await tester.event(
+    event = await tester.ut.event(
         hci.HCI_LE_Read_All_Remote_Features_Complete_Event
         if all_features
-        else hci.HCI_LE_Read_Remote_Features_Complete_Event
+        else hci.HCI_LE_Read_Remote_Features_Complete_Event,
+        serving=(link,),
     )
     assert event.connection_handle == link.handle
     assert event.status == (
@@ -433,7 +439,7 @@ async def _long_control_link(
         feature_delay_us=feature_delay_us,
     )
     if central and phy != Phy.LE_1M:
-        link = await _initiate_auxiliary(
+        link = await initiate_auxiliary(
             tester, phy=phy, retry=False, timeout=200, peer_factory=peer_factory
         )
     else:
@@ -463,13 +469,15 @@ async def _long_control_data_length(tester, link):
         Opcode.LL_LENGTH_RSP,
         bytes([Opcode.LL_LENGTH_REQ]) + LENGTH_FIELDS.pack(*MAXIMUM),
     )
-    dut = _check_parameters(payload, Opcode.LL_LENGTH_RSP, MAXIMUM)
-    assert dut[0] >= LONG_CONTROL_PAYLOAD_SIZE
+    iut = check_parameters(payload, Opcode.LL_LENGTH_RSP, MAXIMUM)
+    assert iut[0] >= LONG_CONTROL_PAYLOAD_SIZE
     await link.exchange()
-    changed = await tester.event(hci.HCI_LE_Data_Length_Change_Event)
+    changed = await tester.ut.event(
+        hci.HCI_LE_Data_Length_Change_Event, serving=(link,)
+    )
     assert changed.connection_handle == link.handle
-    assert changed.max_rx_octets == min(dut[0], MAXIMUM[2])
-    assert changed.max_tx_octets == min(dut[2], MAXIMUM[0])
+    assert changed.max_rx_octets == min(iut[0], MAXIMUM[2])
+    assert changed.max_tx_octets == min(iut[2], MAXIMUM[0])
     assert changed.max_rx_octets >= LONG_CONTROL_PAYLOAD_SIZE
     assert changed.max_tx_octets >= LONG_CONTROL_PAYLOAD_SIZE
     tester.output.write(f'LONG CONTROL DLE peer={MAXIMUM} effective={changed}\n')
@@ -553,7 +561,7 @@ PROCEDURES |= procedure_cases(
 
 async def _reject_long_control(tester, *, central, phy, features, data_length):
     if data_length or features:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Write_Suggested_Default_Data_Length_Command(251, 17040)
         )
     unsupported = LONG_CONTROL_FEATURES & ~(
@@ -573,7 +581,9 @@ async def _reject_long_control(tester, *, central, phy, features, data_length):
         await exchange_features(link, unsupported)
     if data_length:
         await _long_control_data_length(tester, link)
-    await pawr_peer.configure(tester, interval=96, timing=(2, 6, 1, 10), slots=1)
+    await pawr_peer.configure(
+        tester, interval=96, timing=(2, 6, 1, 10), slots=1, serving=(link,)
+    )
     session = TransferSession(tester, link, mode='off')
     # Transmit real subevents first, so rejection cannot be caused by a source
     # which has never advertised. Observe every intervening ACL control PDU.
@@ -588,7 +598,7 @@ async def _reject_long_control(tester, *, central, phy, features, data_length):
             ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR,
         )
         await session.run(LONG_CONTROL_EVENTS)
-    await pawr_peer.stop_advertising(tester)
+    await pawr_peer.stop_advertising(tester, serving=(link,))
     await link.disconnect(local=True)
 
 
@@ -844,7 +854,9 @@ async def sending_long_control_after_feature_exchange(tester, *, central, phy):
     """
     link = await _long_control_link(tester, central=central, phy=phy)
     await exchange_features(link, LONG_CONTROL_FEATURES)
-    await pawr_peer.configure(tester, interval=96, timing=(2, 6, 1, 10), slots=1)
+    await pawr_peer.configure(
+        tester, interval=96, timing=(2, 6, 1, 10), slots=1, serving=(link,)
+    )
     session = TransferSession(tester, link, mode='off')
     await session.run_for(3 * 96 * 1250)
     await session.command(
@@ -858,7 +870,7 @@ async def sending_long_control_after_feature_exchange(tester, *, central, phy):
     assert len(payload) == LONG_CONTROL_PAYLOAD_SIZE
     indication = SyncIndication.decode(payload)
     assert indication.identifier == SERVICE_DATA
-    assert indication.address == bytes(DUT_ADDRESS) and not indication.random
+    assert indication.address == bytes(IUT_ADDRESS) and not indication.random
     assert indication.phy == 1 and indication.pawr == (2, 6, 1, 10)
     target, info = transferred_anchor(indication, counter, anchor, session.interval_us)
     assert info.interval == 96 and info.access_address != indication.rsp_aa
@@ -879,10 +891,10 @@ async def sending_long_control_after_feature_exchange(tester, *, central, phy):
     assert not any(
         isinstance(event, hci.HCI_LE_Data_Length_Change_Event)
         and (event.max_tx_octets > 27 or event.max_rx_octets > 27)
-        for event in tester.events
+        for event in tester.ut.events
     ), 'long control transmission depended on expanded data limits'
     session.mode = 'off'
-    await pawr_peer.stop_advertising(tester)
+    await pawr_peer.stop_advertising(tester, serving=(link,))
     await link.disconnect(local=True)
 
 
@@ -1033,7 +1045,7 @@ async def extended_feature_request(tester, *, central):
         peer = hci.Address(f'12:34:56:78:90:{index:02X}', hci.AddressType.PUBLIC_DEVICE)
         link = await establish(tester, central=central, peer_address=peer)
         command = hci.HCI_LE_Read_All_Remote_Features_Command(link.handle, requested)
-        await tester.command(command)
+        await tester.ut.command(command, serving=(link,))
         opcode = Opcode.LL_FEATURE_REQ if central else Opcode.LL_PERIPHERAL_FEATURE_REQ
         initial = link.last_received.pdu[PDU_HEADER_SIZE:]
         request = (
@@ -1044,7 +1056,9 @@ async def extended_feature_request(tester, *, central):
         )
         assert request[0] == opcode and len(request) == 9
         assert int.from_bytes(request[1:], 'little') & (1 << 63)
-        await tester.command(command, ErrorCode.COMMAND_DISALLOWED_ERROR)
+        await tester.ut.command(
+            command, ErrorCode.COMMAND_DISALLOWED_ERROR, serving=(link,)
+        )
         page0 = (1 << 63).to_bytes(8, 'little')
         packet = await link.exchange(
             bytes([Opcode.LL_FEATURE_RSP]) + page0, llid=LlId.CONTROL
@@ -1077,7 +1091,9 @@ async def extended_feature_request(tester, *, central):
         assert received == set(range(1, needed + 1))
         # Grant the last Peripheral transmission so the completion can reach HCI.
         await link.exchange()
-        event = await tester.event(hci.HCI_LE_Read_All_Remote_Features_Complete_Event)
+        event = await tester.ut.event(
+            hci.HCI_LE_Read_All_Remote_Features_Complete_Event, serving=(link,)
+        )
         assert event.status == 0 and event.connection_handle == link.handle
         assert (event.max_remote_page, event.max_valid_page) == (maximum, needed)
         assert event.le_features == bytes(expected)
@@ -1142,13 +1158,17 @@ async def extended_feature_peer_unsupported(tester, *, central, peer_initiates=F
         )
         assert len(response) == 9
         assert int.from_bytes(response[1:], 'little') & (1 << 63)
-    await tester.command(hci.HCI_LE_Read_All_Remote_Features_Command(link.handle, 1))
+    await tester.ut.command(
+        hci.HCI_LE_Read_All_Remote_Features_Command(link.handle, 1), serving=(link,)
+    )
     if not peer_initiates:
         opcode = Opcode.LL_FEATURE_REQ if central else Opcode.LL_PERIPHERAL_FEATURE_REQ
         await link.control(opcode)
         await link.exchange(bytes([Opcode.LL_FEATURE_RSP]) + page0, llid=LlId.CONTROL)
         await link.exchange()
-    event = await tester.event(hci.HCI_LE_Read_All_Remote_Features_Complete_Event)
+    event = await tester.ut.event(
+        hci.HCI_LE_Read_All_Remote_Features_Complete_Event, serving=(link,)
+    )
     assert event.status == 0 and event.connection_handle == link.handle
     assert event.max_remote_page == event.max_valid_page == 0
     assert event.le_features == page0 + bytes(240)
@@ -1178,12 +1198,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_feature_exchange(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

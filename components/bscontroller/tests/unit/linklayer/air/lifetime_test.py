@@ -68,7 +68,7 @@ from bscontroller.linklayer.discovery import (
 )
 from bscontroller.linklayer.initiating_radio import initiate_extended
 from bscontroller.linklayer.link import RadioLink
-from bscontroller.linklayer.resource import RadioResourceManager
+from bscontroller.linklayer.resource import RadioGrant, RadioResourceManager
 from bscontroller.linklayer.results import (
     ConnectionAccepted,
     PeriodicPacketReceived,
@@ -93,6 +93,7 @@ from tests.unit.linklayer.air.harness import (
     AirHarness,
     adv_ind,
     connect_ind,
+    scan_window,
 )
 
 SELF = Address('F0:F1:F2:F3:F4:01')
@@ -262,7 +263,7 @@ def test_old_window_packet_cannot_start_new_initiation(link):
         return packet
 
     link.radio.receive = receive
-    run(link, scanning.run(original, 1000))
+    run(link, scan_window(link, original, 1000))
     assert scanning.initiating is current
     assert not link.connections and not link.radio.sent
 
@@ -316,12 +317,13 @@ def test_reset_discards_in_flight_acl_receive(iut, role, llid, payload, reuse):
 
     Steps:
         Exchange an empty PDU to establish the ACL. Reset during its next
-        receive window, optionally reuse the handle, then finish receiving
-        the old peer's data or termination.
+        receive window, optionally reuse the handle, then let the old receive
+        go on while the old peer sends data or termination.
 
     Expected:
-        After Command Complete, the old PDU produces no HCI event, ACL data or
-        radio transmission. Any new connection keeps its handle.
+        The closed ACL no longer wants the receive: the old PDU is lost on air.
+        After Command Complete, it produces no HCI event, ACL data or radio
+        transmission. Any new connection keeps its handle.
     """
     connections = iut.link.roles.connections
     old = iut.link.roles.accepted(accepted(role=role))
@@ -343,7 +345,7 @@ def test_reset_discards_in_flight_acl_receive(iut, role, llid, payload, reuse):
             assert current.handle == old.handle
         iut.events.clear()
         iut.lt_rx_all()
-    assert iut.radio.delivered[-1].pdu == pdu
+    assert not iut.radio.script and iut.radio.delivered[-1].pdu != pdu
     iut.ut_rx_q_is_empty()
     iut.lt_rx_q_is_empty()
     assert connections.contexts == ({current.handle: current} if reuse else {})
@@ -408,7 +410,7 @@ def test_aux_connect_without_radio_room_is_not_attempted(link):
         - Nothing was transmitted.
     """
     link.roles.scanning.start_initiating(Initiating(SELF, PEER, 20, 10, PARAMETERS, 0))
-    link.resource.deadline_us = link.radio.now_us + 10
+    link.resource.grant = RadioGrant(link.radio.now_us + 10)
     aux = ExtendedPdu(
         mode=AdvertisingMode.CONNECTABLE, address=bytes(PEER), random_address=True
     )
@@ -431,13 +433,13 @@ def test_event_limit_ends_advertising_but_not_periodic_train(link):
     Steps:
         1. Publish an advertiser at its event limit with a periodic train
            enabled.
-        2. Prepare the advertiser's radio operations.
-        3. Prepare once more.
+        2. Update the advertiser and prepare its radio operations.
+        3. Update once more.
 
     Expected:
         - The only prepared operation is the periodic TX.
         - on_advertising_ended was raised once with LIMIT_REACHED_ERROR.
-        - The second prepare raises nothing more and the periodic train stays
+        - The second update raises nothing more and the periodic train stays
           enabled.
     """
     item = Advertising(
@@ -451,6 +453,7 @@ def test_event_limit_ends_advertising_but_not_periodic_train(link):
         periodic_next_us=10_000,
     )
     link.roles.advertising.publish(item)
+    link.roles.advertising.update()
     operations = link.roles.advertising.prepare()
     assert [operation.priority for operation in operations] == [
         RadioPriority.PERIODIC_TX
@@ -461,7 +464,7 @@ def test_event_limit_ends_advertising_but_not_periodic_train(link):
             (item, ErrorCode.LIMIT_REACHED_ERROR),
         )
     ]
-    link.roles.advertising.prepare()
+    link.roles.advertising.update()
     assert len(link.listener.events) == 1 and item.periodic_enabled
 
 
@@ -477,7 +480,7 @@ def test_completion_callback_cannot_prepare_released_context(link, action):
         1. Publish two advertisers past their deadlines.
         2. In on_advertising_ended, reset the link or remove the second
            advertiser per the action.
-        3. Prepare the advertisers.
+        3. Update and prepare the advertisers.
         4. Expire the second advertiser.
 
     Expected:
@@ -502,6 +505,7 @@ def test_completion_callback_cannot_prepare_released_context(link, action):
             manager.remove(2)
 
     link.listener.on_advertising_ended = ended
+    manager.update()
     assert not manager.prepare()
     assert seen == [first.handle]
     manager.expire(second, ErrorCode.ADVERTISING_TIMEOUT_ERROR)
@@ -530,7 +534,7 @@ def test_queued_radio_work_cannot_transmit_after_advertising_handle_reuse(link):
         run(link, operation.run())
 
     assert not link.radio.sent
-    assert manager.owns(replacement)
+    assert manager.current(replacement)
     assert original.events == original.periodic_counter == 0
 
 
@@ -598,7 +602,7 @@ def test_reservations_do_not_extend_advertising_search(link, monkeypatch, recurr
         assert item.next_us == start + item.interval_us
     else:
         assert item.next_us == one_shot.start_us + one_shot.duration_us
-        run(link, link.radio.advance_to_us(item.next_us - 1))
+        run(link, link.radio.advance_toward_us(item.next_us - 1))
         run(link, manager.run(item))
         assert item.events == 1
         assert link.radio.sent[0].start_us == one_shot.start_us + one_shot.duration_us
@@ -631,7 +635,7 @@ def test_scan_duration_timeout_vs_period(link, period_us):
     manager.start(Scanning(SELF, 20, 10), SELF, 10, period_us)
     scan = manager.active
     link.radio.now_us = 10
-    run(link, manager.run(scan, 20))
+    run(link, scan_window(link, scan, 20))
     if period_us:
         assert manager.active is scan
         assert (scan.start_us, scan.deadline_us) == (100, 110)
@@ -1171,10 +1175,10 @@ def test_radio_admission_needs_only_clock_and_windows():
     assert resource.admit(owner, 30, 40, RadioPriority.PERIODIC_RX)
     assert not resource.admit(object(), 30, 40, RadioPriority.PERIODIC_RX)
     assert not resource.admit(owner, 30, 40, RadioPriority.PERIODIC_RX, earliest_us=31)
-    with pytest.raises(RuntimeError), resource.claim():
-        assert resource.deadline_us == 30
+    with pytest.raises(RuntimeError), resource.claim() as grant:
+        assert grant.deadline_us == 30
         raise RuntimeError('event aborted')
-    assert resource.deadline_us is None
+    assert resource.grant.deadline_us is None
 
 
 def test_one_shot_inside_protected_exchange_has_no_following_deadline():

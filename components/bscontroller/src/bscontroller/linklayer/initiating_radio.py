@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from bscontroller.address import Address, AddressType, OwnAddressType
@@ -125,7 +126,14 @@ async def initiate_legacy(
         + bytes(peer)
         + parameters.encode()
     )
-    end_us = await link.transmit(channel, pdu, start_us=start_us)
+    end_us = await link.transmit(
+        channel,
+        pdu,
+        start_us=start_us,
+        wanted=partial(link.roles.scanning.current, item),
+    )
+    if end_us is None:
+        return
     link.roles.accepted(
         ConnectionAccepted(
             parameters,
@@ -171,7 +179,8 @@ async def initiate_extended(
     link: RadioLink, item: Initiating, channel: int, packet: Received, address: Address
 ) -> None:
     """Start an AUX_CONNECT exchange and back off on an unanswered request."""
-    if link.initiating is not item or not link.roles.connections.can_accept(address):
+    scanning = link.roles.scanning
+    if not scanning.current(item) or not link.roles.connections.can_accept(address):
         return
     phy = packet.phy
     start_us = link.interframe_slot(
@@ -206,13 +215,18 @@ async def initiate_extended(
         crc_init=PDU_ADV_CRC_INIT,
         phy=phy,
         coding=PHY_CODED_S8_FACTOR,
+        wanted=partial(scanning.current, item),
     )
-    if link.initiating is not item:
+    if end_us is None:
         return
-    response = await link.receive_response(
-        channel, end_us, phy, deadline_us=link.resource.deadline_us
-    )
-    if link.initiating is not item:
+    # The advertiser that answers becomes the Peripheral, so the Host can no
+    # longer cancel this request (Vol 4, Part E, 7.8.13); only a Reset ends it.
+    # No wanted: a committed request must not lose its response.
+    with item.committing():
+        response = await link.receive_response(
+            channel, end_us, phy, deadline_us=link.resource.grant.deadline_us
+        )
+    if not scanning.current(item):
         return
     result = _accept_auxiliary_response(
         link, response, address, own, generated, item, parameters, end_us, phy
@@ -235,17 +249,13 @@ async def pawr_connect(
     Without that response the request is discarded, once, and the Host
     learns that the connection failed (Vol 4, Part E, 7.7.65.10).
     """
+    scanning, advertising = link.roles.scanning, link.roles.advertising
     state = item.pawr_state
 
-    def current() -> bool:
-        return (
-            link.initiating is initiating
-            and state is not None
-            and item.pawr_state is state
-            and link.roles.advertising.owns(item)
-        )
+    def wanted() -> bool:
+        return scanning.current(initiating) and advertising.pawr_current(item, state)
 
-    if not current():
+    if not wanted():
         return
     peer = initiating.peer
 
@@ -294,13 +304,18 @@ async def pawr_connect(
         phy=phy,
         coding=coding,
         power_dbm=item.tx_power_dbm,
+        wanted=wanted,
     )
-    if not current():
+    if end_us is None:
         return
-    response = await link.receive_response(
-        channel, end_us, phy, access_address=access_address, crc_init=crc_init
-    )
-    if not current():
+    # No wanted: a committed request must not lose its response.
+    with initiating.committing():
+        response = await link.receive_response(
+            channel, end_us, phy, access_address=access_address, crc_init=crc_init
+        )
+    # The request has been sent. Disabling the train does not withdraw it:
+    # its peer may already have become the Peripheral (Core 6.B.4.4.2.12.2).
+    if not scanning.current(initiating):
         return
     result = _accept_auxiliary_response(
         link,

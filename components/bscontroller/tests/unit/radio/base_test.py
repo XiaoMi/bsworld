@@ -3,6 +3,8 @@
 
 """CRC/CSA vectors, reproducible Access Addresses and RF switching arithmetic."""
 
+import asyncio
+
 import pytest
 
 from bscontroller.linklayer import (
@@ -14,6 +16,7 @@ from bscontroller.radio.base import (
     PHY_CODED_S8_FACTOR,
     Phy,
     RadioSwitch,
+    wait_until_us,
 )
 
 
@@ -141,3 +144,48 @@ def test_zero_switch_time_allows_raw_tester_to_retune_immediately():
     switch.complete(37, Phy.LE_1M, transmit=True, end_us=100)
     assert switch.earliest_start_us(99, 38, Phy.LE_CODED, transmit=False) == 100
     assert switch.earliest_start_us(200, 38, Phy.LE_CODED, transmit=False) == 201
+
+
+def test_wait_until_reaches_the_target_across_early_grants():
+    """A wait for a due action goes on when the radio grants less.
+
+    Purpose: Verify ``wait_until_us`` keeps advancing a radio whose
+    ``advance_toward_us`` stops at the Controller's timers, as
+    ``BabbleSimRadio`` does for the Host's input, until the target.
+
+    Steps:
+        1. Wait until 1000 on a radio that grants at most to its next timer,
+           at 300 and 700.
+
+    Expected:
+        - The radio was advanced three times, to 300, 700 and 1000, and the
+          wait returns 1000.
+    """
+
+    class Radio:
+        now_us = 0
+        timers = [300, 700]
+        grants = []
+
+        async def advance_toward_us(self, target_us):
+            self.now_us = min([target_us, *self.timers])
+            self.timers = [timer for timer in self.timers if timer > self.now_us]
+            self.grants.append(self.now_us)
+            return self.now_us
+
+    radio = Radio()
+    assert asyncio.run(wait_until_us(radio, 1000)) == 1000
+    assert radio.grants == [300, 700, 1000]
+
+
+@pytest.mark.parametrize('granted', [0, 1001])
+def test_wait_until_rejects_a_grant_outside_its_requested_range(granted):
+    class Radio:
+        now_us = 0
+
+        async def advance_toward_us(self, target_us):
+            self.now_us = granted
+            return granted
+
+    with pytest.raises(RuntimeError, match='invalid radio grant'):
+        asyncio.run(wait_until_us(Radio(), 1000))

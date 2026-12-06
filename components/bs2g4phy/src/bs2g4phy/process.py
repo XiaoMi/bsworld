@@ -141,8 +141,6 @@ class PhyProcess:
         modem: str = 'BLE_simple',
         channel: ChannelAttenuation[int] | None = None,
     ):
-        if device_count < 1:
-            raise ValueError('device_count must be positive')
         self.sim_id = sim_id
         self.device_count = device_count
         self.binary = find_phy(directory)

@@ -47,7 +47,7 @@ async def invalid_big_parameters(tester):
     Reference:
         HCI.TS.p39, HCI/BIS/BI-06-C, Tables 4.111/112, Steps 1–5.
     """
-    await tester.masks()
+    await tester.ut.masks()
     await configure_periodic(tester)
     rows = [
         ('big_handle', 0xF0),
@@ -63,12 +63,12 @@ async def invalid_big_parameters(tester):
         ('encryption', 0xF0),
     ]
     for name, value in rows:
-        await tester.command(
+        await tester.ut.command(
             create_command(**{name: value}), 0x11 if name == 'phy' else 0x12
         )
     values = dict(rows)
     values['sdu_interval'] = 0x10000
-    await tester.command(create_command(**values), (0x11, 0x12))
+    await tester.ut.command(create_command(**values), (0x11, 0x12))
 
 
 async def incompatible_latency(tester, *, large_sdu):
@@ -99,9 +99,9 @@ async def incompatible_latency(tester, *, large_sdu):
     Reference:
         HCI.TS.p39, HCI/BIS/BI-07-C and BI-11-C; Table 4.113.
     """
-    await tester.masks()
+    await tester.ut.masks()
     await configure_periodic(tester)
-    result = await tester.command(
+    result = await tester.ut.command(
         create_command(
             framing=1,
             sdu_interval=100000 if large_sdu else 20000,
@@ -111,7 +111,7 @@ async def incompatible_latency(tester, *, large_sdu):
         (0, 0x11, 0x12),
     )
     if result.status == 0:
-        assert (await tester.event(hci.HCI_LE_Create_BIG_Complete_Event)).status in (
+        assert (await tester.ut.event(hci.HCI_LE_Create_BIG_Complete_Event)).status in (
             0x11,
             0x12,
         )
@@ -138,9 +138,9 @@ async def unsegmented_unsupported(tester):
     Reference:
         HCI.TS.p39, HCI/BIS/BI-10-C, Steps 1–2.
     """
-    await tester.masks()
+    await tester.ut.masks()
     await configure_periodic(tester)
-    await tester.command(create_command(framing=2), 0x11)
+    await tester.ut.command(create_command(framing=2), 0x11)
 
 
 async def pawr_big_rejected(tester, *, test):
@@ -164,11 +164,13 @@ async def pawr_big_rejected(tester, *, test):
     Reference:
         HCI.TS.p39, 4.15.2.3, Table 4.115, Steps 1–2.
     """
-    await tester.masks()
+    await tester.ut.masks()
     await configure_periodic(tester, interval=80, pawr=True)
-    result = await tester.command(create_command(test=test), (0, 0x42))
+    result = await tester.ut.command(create_command(test=test), (0, 0x42))
     if result.status == 0:
-        assert (await tester.event(hci.HCI_LE_Create_BIG_Complete_Event)).status == 0x42
+        assert (
+            await tester.ut.event(hci.HCI_LE_Create_BIG_Complete_Event)
+        ).status == 0x42
 
 
 async def coded_periodic_overflow(tester):
@@ -189,7 +191,7 @@ async def coded_periodic_overflow(tester):
     Reference:
         HCI.TS.p39, HCI/BIS/BV-11-C, Steps 1–4.
     """
-    await tester.masks()
+    await tester.ut.masks()
     await configure_periodic(
         tester,
         interval=6,
@@ -199,13 +201,13 @@ async def coded_periodic_overflow(tester):
     )
     for enabled in (True, False):
         if not enabled:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0)
             )
-        result = await tester.command(create_command(phy=4), (0, 0x45))
+        result = await tester.ut.command(create_command(phy=4), (0, 0x45))
         if result.status == 0:
             assert (
-                await tester.event(hci.HCI_LE_Create_BIG_Complete_Event)
+                await tester.ut.event(hci.HCI_LE_Create_BIG_Complete_Event)
             ).status == 0x45
 
 
@@ -236,19 +238,22 @@ async def receiver_invalid_commands(tester, *, read_sync=False):
     Reference:
         HCI.TS.p39, HCI/BIS/BI-02-C, Steps 1–5; BV-04-C, Steps 1–2.
     """
-    _, event = await acquire_receiver(tester)
+    peer, event = await acquire_receiver(tester)
     assert event.status == 0
     handle = event.connection_handle[0]
     if read_sync:
-        await tester.command(hci.HCI_LE_Read_ISO_TX_Sync_Command(handle), 0x0C)
+        await tester.ut.command(
+            hci.HCI_LE_Read_ISO_TX_Sync_Command(handle), 0x0C, serving=(peer,)
+        )
     else:
-        await data_path(tester, handle, 1)
+        await data_path(tester, handle, 1, serving=(peer,))
         for stream, status in ((handle, 0x0C), (0x0EFF, 0x02)):
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Setup_ISO_Data_Path_Command(
                     stream, 1, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b''
                 ),
                 status,
+                serving=(peer,),
             )
 
 
@@ -275,8 +280,9 @@ async def authenticated_timeout_rejected(tester, *, broadcaster):
     Reference:
         HCI.TS.p39, HCI/BIS/BI-12-C, Table 4.114; BI-14-C, Steps 1–4.
     """
+    # The Lower Tester observes the IUT's BIG, or broadcasts its own.
     if broadcaster:
-        _, event = await acquire_broadcaster(
+        role, event = await acquire_broadcaster(
             tester,
             encrypted=True,
             interval=80,
@@ -285,13 +291,17 @@ async def authenticated_timeout_rejected(tester, *, broadcaster):
             max_pdu=8,
         )
     else:
-        _, event = await acquire_receiver(tester)
+        role, event = await acquire_receiver(tester)
     handle = event.connection_handle[0]
-    await tester.command(
-        hci.HCI_Read_Authenticated_Payload_Timeout_Command(handle), 0x0C
+    await tester.ut.command(
+        hci.HCI_Read_Authenticated_Payload_Timeout_Command(handle),
+        0x0C,
+        serving=(role,),
     )
-    await tester.command(
-        hci.HCI_Write_Authenticated_Payload_Timeout_Command(handle, 3000), 0x0C
+    await tester.ut.command(
+        hci.HCI_Write_Authenticated_Payload_Timeout_Command(handle, 3000),
+        0x0C,
+        serving=(role,),
     )
 
 
@@ -318,10 +328,14 @@ async def encryption_mode_mismatch(tester):
             tester, encrypted=encrypted, encryption=not encrypted
         )
         assert event.status == 0x25
-        await tester.command(
-            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(peer.sync_handle)
+        # The train goes on until the IUT ends the sync; then the Lower
+        # Tester stops this BIG: the next round's is the only one.
+        await tester.ut.command(
+            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(peer.sync_handle),
+            serving=(peer,),
         )
-        await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        peer.stop()
+        await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 async def transmit_iso_data(tester, *, variant):
@@ -368,10 +382,12 @@ async def transmit_iso_data(tester, *, variant):
         empty, _ = await big.receive(tester)
         assert all(not data for _, data in empty.values())
     assert (
-        await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(big,)
+        )
     ).iso_data_packet_length == 251
     handle = complete.connection_handle[0]
-    await data_path(tester, handle, 0)
+    await data_path(tester, handle, 0, serving=(big,))
     big.align(tester.radio.now_us)
     size = 8 if small else 19 if framed else 32
     # BV-05 continues the octet counter across SDUs and through FF to 00.
@@ -383,10 +399,10 @@ async def transmit_iso_data(tester, *, variant):
             raw[2] |= 0x80
             raw[4] |= 0xC0
             raw[8] |= 0xF0
-        tester.send(bytes(raw))
-        anchor, counter = big.anchor, big.counter
-        payloads, _ = await big.receive(tester)
-        llid, payload = payloads[(1, counter)]
+        tester.ut.send(bytes(raw))
+        event = await big.sdu_event(tester)
+        anchor, counter = event.anchor, event.counter
+        llid, payload = event.payloads[(1, counter)]
         assert llid == (2 if framed else 0)
         if framed:
             assert payload[0] & 3 == 2 and payload[1] == size + 3
@@ -395,7 +411,9 @@ async def transmit_iso_data(tester, *, variant):
             payload = payload[5:]
         assert payload == data
     if variant == 'sync':
-        response = await tester.command(hci.HCI_LE_Read_ISO_TX_Sync_Command(handle))
+        response = await tester.ut.command(
+            hci.HCI_LE_Read_ISO_TX_Sync_Command(handle), serving=(big,)
+        )
         assert response.packet_sequence_number == 2 and response.time_offset == 0
 
 
@@ -426,40 +444,45 @@ async def non_test_commands(tester):
     Reference:
         HCI.TS.p39, HCI/BIS/BV-01-C, Table 4.108, Steps 1–21.
     """
-    await tester.masks()
-    await tester.command(create_command(advertising_handle=15), 0x42)
+    await tester.ut.masks()
+    await tester.ut.command(create_command(advertising_handle=15), 0x42)
     await configure_periodic(tester)
-    await tester.command(create_command(num_bis=17), 0x0D)
-    await tester.command(create_command())
-    complete = await tester.event(hci.HCI_LE_Create_BIG_Complete_Event)
+    await tester.ut.command(create_command(num_bis=17), 0x0D)
+    await tester.ut.command(create_command())
+    complete = await tester.ut.event(hci.HCI_LE_Create_BIG_Complete_Event)
     assert complete.status == 0
     big = await observe_broadcaster(tester)
     await big.receive(tester)
     assert (
-        await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(big,)
+        )
     ).iso_data_packet_length == 251
     handle = complete.connection_handle[0]
-    await data_path(tester, handle, 0)
+    await data_path(tester, handle, 0, serving=(big,))
     big.align(tester.radio.now_us)
-    tester.send(bytes(iso_packet(handle, 0, b'non-test ISO')))
-    payloads, _ = await big.receive(tester)
-    assert (0, b'non-test ISO') in payloads.values()
-    await tester.command(create_command(big_handle=1), 0x42)
+    tester.ut.send(bytes(iso_packet(handle, 0, b'non-test ISO')))
+    event = await big.sdu_event(tester)
+    assert (0, b'non-test ISO') in event.payloads.values()
+    await tester.ut.command(create_command(big_handle=1), 0x42, serving=(big,))
     for stream, status in ((handle, 0x0C), (0x0EFF, 0x02)):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Setup_ISO_Data_Path_Command(
                 stream, 0, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b''
             ),
             status,
+            serving=(big,),
         )
-    await tester.command(hci.HCI_LE_BIG_Terminate_Sync_Command(0), 0x0C)
-    await configure_periodic(tester, 1)
-    await tester.command(create_command(advertising_handle=1), 0x0C)
+    await tester.ut.command(
+        hci.HCI_LE_BIG_Terminate_Sync_Command(0), 0x0C, serving=(big,)
+    )
+    await configure_periodic(tester, 1, serving=(big,))
+    await tester.ut.command(create_command(advertising_handle=1), 0x0C, serving=(big,))
     big.align(tester.radio.now_us)
     await terminate_broadcaster(tester, big)
-    await tester.command(create_command(advertising_handle=1, phy=0xF8), 0x11)
+    await tester.ut.command(create_command(advertising_handle=1, phy=0xF8), 0x11)
     for latency in (4, 0xFA1):
-        await tester.command(
+        await tester.ut.command(
             create_command(advertising_handle=1, max_transport_latency=latency), 0x12
         )
 
@@ -486,17 +509,21 @@ async def failure_to_sync(tester):
         HCI.TS.p39, HCI/BIS/BI-16-C, Steps 1–9.
     """
     peer, sync_handle = await acquire_periodic_receiver(tester, omit_bis=True)
-    await tester.command(
-        hci.HCI_LE_BIG_Create_Sync_Command(0, sync_handle, 0, bytes(16), 0, 10, [1])
+    # The IUT takes the command at some event between its sending and the
+    # Command Status, and fails six BIS opportunities later.
+    sent_counter = peer.big.counter
+    await tester.ut.command(
+        hci.HCI_LE_BIG_Create_Sync_Command(0, sync_handle, 0, bytes(16), 0, 10, [1]),
+        serving=(peer,),
     )
-    first_counter = peer.big.counter
+    status_counter = peer.big.counter
     for _ in range(100):
-        event = tester.take(
+        event = tester.ut.take(
             lambda value: isinstance(value, hci.HCI_LE_BIG_Sync_Established_Event)
         )
         if event is not None:
             assert event.status in (0x3E, 0x08) and not event.connection_handle
-            assert peer.big.counter - first_counter == 6
+            assert sent_counter + 6 <= peer.big.counter <= status_counter + 6
             return
         await peer.step(tester, omit_bis=True)
     raise AssertionError('BIG acquisition did not fail')
@@ -630,12 +657,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
-    collect_cases(PROCEDURES, radio_cases=PROCEDURES, radio=True),
+    collect_cases(PROCEDURES),
 )
 async def test_procedure(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

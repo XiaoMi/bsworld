@@ -33,6 +33,44 @@ class PendingOperation:
     protected: Callable[[], RadioReservation] | None = None
 
 
+class RadioGrant:
+    """The radio time one claimed event may use; no deadline means no limit.
+
+    A scan event's grant also has ``wake_times``, the times the planner must
+    run again: work planned during the event then ends its searches.
+    ``interrupt_at_us`` returns the earliest new wake time and lowers
+    ``deadline_us`` to it. The searches for a primary PDU and for the
+    auxiliary PDUs it points to poll it. A response expected T_IFS after a
+    request does not, so new work cannot cut it short; the response is still
+    bounded by ``deadline_us``, which an earlier poll may have lowered.
+    """
+
+    def __init__(
+        self,
+        deadline_us: int | None = None,
+        wake_times: Callable[[], set[int]] | None = None,
+    ):
+        self.deadline_us = deadline_us
+        self.interrupt_at_us: Callable[[], int | None] | None = None
+        if wake_times is not None:
+            self._wake_times = wake_times
+            self._scheduled = wake_times()
+            self.interrupt_at_us = self._interrupt_at_us
+
+    def fits(self, end_us: int) -> bool:
+        return self.deadline_us is None or end_us <= self.deadline_us
+
+    def _interrupt_at_us(self) -> int | None:
+        # This deadline also covers a frame acquired just before the end of
+        # address search. A frame that completes sooner is unaffected.
+        deadline = min(self._wake_times() - self._scheduled, default=None)
+        if deadline is not None and (
+            self.deadline_us is None or deadline < self.deadline_us
+        ):
+            self.deadline_us = deadline
+        return self.deadline_us
+
+
 class RadioResourceManager:
     def __init__(
         self,
@@ -41,7 +79,8 @@ class RadioResourceManager:
     ):
         self._now_us = now_us
         self._reservations = reservations
-        self.deadline_us: int | None = None
+        # The current event's grant; outside events the radio is unlimited.
+        self.grant = RadioGrant()
 
     @staticmethod
     def select(operations: list[PendingOperation]) -> PendingOperation:
@@ -51,16 +90,25 @@ class RadioResourceManager:
         )
 
     @contextmanager
-    def claim(self, owner: object = None, *, protected: RadioReservation | None = None):
-        """Bound an event's work by the next competing reservation; release on all
-        exits.
+    def claim(
+        self,
+        owner: object = None,
+        *,
+        protected: RadioReservation | None = None,
+        wake_times: Callable[[], set[int]] | None = None,
+    ):
+        """Grant an event the radio until the next competing reservation, and
+        restore the previous grant on all exits.
+
+        With ``wake_times``, work planned during the event interrupts it; see
+        ``RadioGrant``.
         """
-        previous = self.deadline_us
-        self.deadline_us = self.radio_limit(owner, protected=protected)
+        grant = RadioGrant(self.radio_limit(owner, protected=protected), wake_times)
+        previous, self.grant = self.grant, grant
         try:
-            yield self.deadline_us
+            yield grant
         finally:
-            self.deadline_us = previous
+            self.grant = previous
 
     async def execute(self, operation: PendingOperation) -> None:
         protected = operation.protected() if operation.protected is not None else None
@@ -119,6 +167,3 @@ class RadioResourceManager:
             if window is not None and window[0] > now:
                 starts.append(window[0])
         return min(starts) if starts else None
-
-    def fits_radio(self, end_us: int) -> bool:
-        return self.deadline_us is None or end_us <= self.deadline_us

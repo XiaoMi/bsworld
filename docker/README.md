@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-The BSWorld test image contains BSWorld, BabbleSim, the UML kernel and a Guest root filesystem with every Host program the [UML suites](../tests/integration/uml/README.md) use, all built from the revisions pinned in the [Dockerfile](linux.Dockerfile). It is published as `ghcr.io/xiaomi/bsworld-linux`. CI runs `tests/integration` in this image and publishes every passing commit on `main` as `sha-<commit>`. Because the simulation is deterministic, the same image and test code give the same results locally as in CI, so you can run the integration suites without a local setup, reproduce a CI failure with the image of that commit, or validate a change against every Host before opening a pull request.
+The BSWorld test image contains BSWorld, BabbleSim, the UML kernel and a Guest root filesystem with every Host program the [UML suites](../tests/integration/uml/README.md) use, all built from the revisions pinned in the [Dockerfile](linux.Dockerfile). It is published as `ghcr.io/xiaomi/bsworld-linux`. CI runs `tests/integration` in this image and publishes every passing commit on `main` as `sha-<commit>`.
 
 ## Run the tests
 

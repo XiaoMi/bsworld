@@ -9,6 +9,7 @@ from __future__ import annotations
 import random
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
+from typing import NoReturn
 
 from bscontroller.address import Address
 from bscontroller.capabilities import CONTROLLER_SUPPORTED_PHY_MASK
@@ -42,7 +43,7 @@ from bscontroller.linklayer.monitoring import AdvertiserMonitoring
 from bscontroller.linklayer.parameters import Parameters
 from bscontroller.linklayer.power_control import compensated_power
 from bscontroller.linklayer.privacy import Privacy
-from bscontroller.linklayer.resource import RadioResourceManager
+from bscontroller.linklayer.resource import PendingOperation, RadioResourceManager
 from bscontroller.linklayer.roles import LinkRoles
 from bscontroller.linklayer.scheduler import first_radio_gap
 from bscontroller.linklayer.subrating import SubrateRequest
@@ -56,6 +57,9 @@ from bscontroller.radio.base import (
     Radio,
     Received,
 )
+
+# How far run() plans per pass; any length gives the same radio work.
+RUN_HORIZON_US = 3_600_000_000
 
 
 class RadioLink:
@@ -134,7 +138,6 @@ class RadioLink:
 
     def reset(self) -> None:
         self.roles.reset()
-        self.resource.deadline_us = None
         self.random.seed(self.seed)
         self.privacy.reset()
         self.decision.tests = ()
@@ -227,7 +230,7 @@ class RadioLink:
             sca=self.sleep_clock_accuracy,
         )
 
-    async def transmit(self, channel: int, pdu: bytes, **kwargs) -> int:
+    async def transmit(self, channel: int, pdu: bytes, **kwargs) -> int | None:
         """Transmit a Link Layer PDU with the configured RF path compensation."""
         self.trace(lambda: f'RADIO TX ch={channel} pdu={pdu.hex()}')
         if self.rf_tx_path_compensation:
@@ -257,7 +260,7 @@ class RadioLink:
     ) -> int | None:
         """Return the T_IFS transmit slot if the exchange fits the radio grant."""
         start_us = received_end_us + LL_IFS_US
-        if not self.resource.fits_radio(start_us + duration_us) or start_us < (
+        if not self.resource.grant.fits(start_us + duration_us) or start_us < (
             self.radio.earliest_start_us(channel, phy, transmit=True)
         ):
             return None
@@ -287,22 +290,35 @@ class RadioLink:
             **parameters,
         )
 
-    def _pending_operations(self, target_us: int):
-        operations = self.roles.connections.prepare(target_us)
-        operations.extend(self.roles.advertising.prepare())
-        operations.extend(self.roles.synchronization.prepare())
-        operations.extend(self.roles.broadcast.prepare())
-        operations.extend(self.roles.cig.prepare())
-        return operations, self.roles.synchronization.contexts()
+    def wake_times(self) -> set[int]:
+        """When the planner must run again: one tick before each operation is
+        due, so that tick is free to prepare it, and at each software deadline.
+        """
+        return self._wake_times(self.roles.prepare())
 
-    async def advance_idle_to_us(self, target_us: int) -> None:
-        """Pause an idle wait at the first software ACL flush deadline."""
+    def _wake_times(self, operations: list[PendingOperation]) -> set[int]:
+        times = {operation.due_us - 1 for operation in operations}
+        if self.monitoring.deadline_us is not None:
+            times.add(self.monitoring.deadline_us)
+        if (delivery := self.roles.iso.next_delivery_us) is not None:
+            times.add(delivery)
+        times.update(
+            context.deadline_us
+            for context in self.roles.synchronization.contexts()
+            if context.info is not None and context.deadline_us is not None
+        )
+        return times
+
+    async def idle_toward_us(self, target_us: int) -> None:
+        """Take one idle step toward ``target_us``; it ends at the first
+        software ACL flush deadline or the radio's next timer.
+        """
         connections = self.roles.connections
         deadline = connections.next_acl_flush_us
         if deadline is None or target_us < deadline:
-            await self.radio.advance_to_us(target_us)
+            await self.radio.advance_toward_us(target_us)
         else:
-            await self.radio.advance_to_us(max(self.now_us, deadline))
+            await self.radio.advance_toward_us(max(self.now_us, deadline))
             connections.expire_acl()
 
     async def advance_to_us(self, target_us: int) -> int:
@@ -310,35 +326,33 @@ class RadioLink:
         iso = self.roles.iso
         connections = self.roles.connections
         while self.now_us < target_us:
+            # Plan with the Host input due now, such as a command a timer
+            # delivers or PAwR response data the last event's report prompted.
+            await self.radio.settle()
             iso.flush(self.now_us)
             self.monitoring.expire()
             self.roles.synchronization.expire()
             connections.expire_acl()
-            operations, contexts = self._pending_operations(target_us)
+            self.roles.update()
+            operations = self.roles.prepare()
             if operations:
                 operation = self.resource.select(operations)
                 if operation.due_us <= self.now_us + 1:
                     await self.resource.execute(operation)
                     continue
-                # Leave the due tick available for the next event's preparation.
-                end = min(target_us, operation.due_us - 1)
-            else:
-                end = target_us
-            if self.monitoring.deadline_us is not None:
-                end = min(end, self.monitoring.deadline_us)
-            if (delivery := iso.next_delivery_us) is not None:
-                end = min(end, delivery)
-            for context in contexts:
-                if context.info is not None and context.deadline_us is not None:
-                    end = min(end, context.deadline_us)
-            scan = self.roles.scanning.next_context()
-            if scan:
+            end = min([target_us, *self._wake_times(operations)])
+            if (scan := self.roles.scanning.take_slice(end)) is not None:
                 # Address acquisition can span a software ACL flush deadline.
-                await self.roles.scanning.run(scan, end)
+                await self.roles.scanning.run_event(scan)
             else:
-                await self.advance_idle_to_us(end)
+                await self.idle_toward_us(end)
         self.monitoring.expire()
         self.roles.broadcast.expire()
         iso.flush(self.now_us)
         connections.expire_acl()
         return self.now_us
+
+    async def run(self) -> NoReturn:
+        """Serve every role until cancelled."""
+        while True:
+            await self.advance_to_us(self.now_us + RUN_HORIZON_US)

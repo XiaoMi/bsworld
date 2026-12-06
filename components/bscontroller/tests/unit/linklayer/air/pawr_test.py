@@ -23,6 +23,8 @@ from bscontroller.linklayer.channel_selection import channel_selection_2
 from bscontroller.linklayer.discovery import Initiating, PeriodicSync
 from bscontroller.linklayer.initiating_radio import pawr_connect
 from bscontroller.linklayer.pawr import PawrSync, PawrTiming
+from bscontroller.linklayer.resource import RadioGrant
+from bscontroller.linklayer.results import ConnectionAccepted
 from bscontroller.radio.base import Phy
 from tests.unit.linklayer.air.advertising import configure_extended, enable_extended
 from tests.unit.linklayer.air.harness import (
@@ -402,7 +404,7 @@ def test_failed_response_report_callback_can_restart_train(iut):
     )
     iut.ut(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
     manager = iut.link.roles.advertising
-    manager.prepare()
+    manager.update()
     iut.ut(
         hci.HCI_LE_Set_Periodic_Advertising_Subevent_Data_Command(
             0, [2], [0], [1], [b'data']
@@ -474,7 +476,7 @@ def test_subevent_train_uses_each_payload_once(iut):
         )
     )
     iut.ut(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(3, 0))
-    iut.link.roles.advertising.prepare()
+    iut.link.roles.advertising.update()
     iut.ut(
         hci.HCI_LE_Set_Periodic_Advertising_Subevent_Data_Command(
             0, [0], [0], [0], [b'once']
@@ -584,8 +586,11 @@ def test_radio_conflict_reports_failed_subevent(iut, monkeypatch):
 
 
 @pytest.mark.parametrize('wrong_target_type', [False, True])
-def test_pawr_aux_connect_response_checks_target_address_type(iut, wrong_target_type):
-    """Require the InitA address and type when the synchronized device answers."""
+@pytest.mark.parametrize('disable_during_reply', [False, True])
+def test_pawr_aux_connect_response_checks_target_address_type(
+    iut, wrong_target_type, disable_during_reply
+):
+    """Validate the response to an on-air request even if its train stops."""
     configure_extended(iut)
     iut.ut(
         hci.HCI_LE_Set_Periodic_Advertising_Parameters_V2_Command(
@@ -616,11 +621,17 @@ def test_pawr_aux_connect_response_checks_target_address_type(iut, wrong_target_
         channel=channel,
         access_address=item.periodic_aa,
     )
-    iut.call(pawr_connect(iut.link, item, initiating, channel, item.periodic_next_us))
+    exchange = pawr_connect(iut.link, item, initiating, channel, item.periodic_next_us)
+    if disable_during_reply:
+        with iut.pause_radio(exchange, 'receive'):
+            iut.ut(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
+    else:
+        iut.call(exchange)
 
     request = iut.lt_rx(PduType.AUX_CONNECT_REQ)
     assert request.access_address == item.periodic_aa
-    assert iut.link.initiating is None and item.periodic_enabled
+    assert iut.link.initiating is None
+    assert item.periodic_enabled is not disable_during_reply
     status = hci.HCI_ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR
     iut.ut_rx(
         hci.HCI_LE_Enhanced_Connection_Complete_Event,
@@ -637,7 +648,7 @@ def test_pawr_connect_reply_requires_reserved_airtime(iut, spare_us):
     response = connect_response(IUT_ADDRESS, PEER)
     request_end = sync.next_us + Phy.LE_1M.airtime_us(len(request))
     response_start = request_end + LL_IFS_US
-    iut.link.resource.deadline_us = (
+    iut.link.resource.grant = RadioGrant(
         response_start + Phy.LE_1M.airtime_us(len(response)) + spare_us
     )
     channel = channel_selection_2(sync.counter, INFO.access_address, INFO.channel_map)
@@ -658,55 +669,39 @@ def test_pawr_connect_reply_requires_reserved_airtime(iut, spare_us):
         assert len(iut.link.connections) == 1
 
 
-@pytest.mark.parametrize('source', ['sync', 'advertiser'])
 @pytest.mark.parametrize('replacement', [False, True])
-def test_released_train_cannot_commit_delayed_connection(iut, source, replacement):
-    """A released PAwR owner cannot create a connection after its RF reply.
+def test_released_train_cannot_commit_delayed_connection(iut, replacement):
+    """A released PAwR sync cannot create a connection after its RF reply.
 
     Purpose:
         Apply the existing advertising/initiation lifetime invariant to PAwR
-        connection exchanges that complete after a train was removed or replaced.
+        connection exchanges that complete after a sync was removed or replaced.
 
     Steps:
-        1. Retain a connection-acceptance result naming a PAwR train.
-        2. Remove that owner, optionally replacing it at the same handle.
+        1. Retain a connection-acceptance result naming a PAwR sync.
+        2. Remove that sync, optionally replacing it at the same handle.
         3. Commit the delayed acceptance result.
 
     Expected:
         - The result is rejected, without creating a connection or disturbing
-          a replacement owner that reused the handle.
+          a replacement sync that reused the handle.
     """
-    from bscontroller.linklayer.results import ConnectionAccepted
-    from tests.unit.linklayer.air.harness import CONNECT_PARAMETERS, IUT_ADDRESS
-
-    if source == 'sync':
-        train = sync_setup(iut)
-        contexts = iut.link.syncs
-        handle = 1
-        result = dict(pawr_sync=train)
-        if replacement:
-            contexts[handle] = replace(train)
-        else:
-            del contexts[handle]
+    train = sync_setup(iut)
+    syncs = iut.link.syncs
+    handle = train.handle
+    if replacement:
+        syncs[handle] = replace(train)
     else:
-        configure_extended(iut)
-        iut.ut(
-            hci.HCI_LE_Set_Periodic_Advertising_Parameters_V2_Command(
-                0, 80, 80, 0, 3, 16, 8, 10, 2
-            )
-        )
-        iut.ut(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-        contexts = iut.link.advertisers
-        handle = 0
-        train = contexts[handle]
-        result = dict(pawr_advertiser=train)
-        advertising = iut.link.roles.advertising
-        advertising.remove(handle)
-        if replacement:
-            advertising.publish(replace(train))
+        del syncs[handle]
     result = ConnectionAccepted(
-        CONNECT_PARAMETERS, PEER, hci.Role.PERIPHERAL, 0, IUT_ADDRESS, True, **result
+        CONNECT_PARAMETERS,
+        PEER,
+        hci.Role.PERIPHERAL,
+        0,
+        IUT_ADDRESS,
+        True,
+        pawr_sync=train,
     )
     assert iut.link.roles.accepted(result) is None
     assert not iut.link.connections
-    assert (handle in contexts) == replacement
+    assert (handle in syncs) == replacement

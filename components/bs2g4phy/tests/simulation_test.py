@@ -1,10 +1,9 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-import asyncio
-from contextlib import nullcontext
+import threading
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
@@ -37,13 +36,11 @@ def simulation(tmp_path, native_build, monkeypatch):
     )
 
 
-@pytest.mark.parametrize('clock_close_fails', [False, True])
-async def test_native_startup_and_cleanup_follow_participant_order(
-    simulation, native_build, monkeypatch, clock_close_fails
+def test_native_startup_and_cleanup_follow_participant_order(
+    simulation, native_build, monkeypatch
 ):
     assert simulation.add_interference(BurstInterference(2402)) == 0
-    clock = simulation.add_clock()
-    assert simulation.clock_dev_id == 1
+    assert simulation.add_device().dev_id == 1
     assert simulation.add_device().dev_id == 2
     jammer = native_build / 'bin' / 'bs_device_2G4_burst_interf'
     jammer.touch(mode=0o755)
@@ -53,9 +50,8 @@ async def test_native_startup_and_cleanup_follow_participant_order(
         )
     )
     events = []
-    connected = asyncio.Event()
     phy = Mock(returncode=0)
-    phy.poll.side_effect = lambda: 0 if 'clock closed' in events else None
+    phy.poll.side_effect = lambda: 0 if 'participants left' in events else None
     interferer = Mock()
     interferer.poll.return_value = None
 
@@ -72,46 +68,22 @@ async def test_native_startup_and_cleanup_follow_participant_order(
         (simulation.state_dir / '2G4.phy.lock').touch()
         return phy
 
-    async def connect():
-        assert events == ['interferer started']
-        for device in (0, 1):
-            (simulation.state_dir / f'2G4.d{device}.lock').touch()
-        events.append('connected')
-        connected.set()
-
-    async def synchronize_clock():
-        assert events == ['interferer started', 'connected']
-        assert (simulation.state_dir / '2G4.d2.lock').is_file()
-        events.append('first grant')
-
-    def close_clock():
-        interferer.wait.assert_called_once()
-        assert simulation.state_dir.is_dir()
-        events.append('clock closed')
-        if clock_close_fails:
-            raise OSError('clock close failed')
-
     monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
-    monkeypatch.setattr(clock, 'connect', connect)
-    monkeypatch.setattr(clock, 'synchronize', synchronize_clock)
-    monkeypatch.setattr(clock, 'close', close_clock)
 
-    outcome = (
-        pytest.raises(OSError, match='clock close failed')
-        if clock_close_fails
-        else nullcontext()
-    )
-    with outcome:
-        async with simulation:
-            with pytest.raises(RuntimeError, match='layout is frozen'):
-                simulation.add_device()
-            await asyncio.wait_for(connected.wait(), timeout=1)
-            (simulation.state_dir / '2G4.d2.lock').touch()
-            assert await simulation.synchronize() is clock
-            with pytest.raises(RuntimeError, match='already requested'):
-                await simulation.synchronize()
+    with simulation:
+        # Native participants join before the caller connects its own.
+        assert events == ['interferer started']
+        with pytest.raises(RuntimeError, match='layout is frozen'):
+            simulation.add_device()
+        for dev_id in (0, 1):
+            (simulation.state_dir / f'2G4.d{dev_id}.lock').touch()
+        late = threading.Timer(0.05, (simulation.state_dir / '2G4.d2.lock').touch)
+        late.start()
+        simulation.synchronize()
+        assert (simulation.state_dir / '2G4.d2.lock').is_file()
+        late.join()
+        events.append('participants left')
 
-    assert events == ['interferer started', 'connected', 'first grant', 'clock closed']
     interferer.kill.assert_called_once()
     interferer.wait.assert_called_once()
     assert not simulation.state_dir.exists()
@@ -125,7 +97,7 @@ async def test_native_startup_and_cleanup_follow_participant_order(
         (PlaybackInterference('capture'), 'bs_device_2G4_playbackv2'),
     ],
 )
-async def test_only_declared_interference_binaries_are_required(
+def test_only_declared_interference_binaries_are_required(
     simulation, native_build, source, binary, monkeypatch
 ):
     simulation.add_interference(source)
@@ -133,27 +105,27 @@ async def test_only_declared_interference_binaries_are_required(
     monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
 
     with pytest.raises(ValueError, match=binary):
-        async with simulation:
+        with simulation:
             pytest.fail('native prerequisites are missing')
 
     spawn.assert_not_called()
     assert not simulation.state_dir.exists()
 
 
-async def test_existing_simulation_state_is_preserved(simulation):
+def test_existing_simulation_state_is_preserved(simulation):
     simulation.add_device()
     simulation.state_dir.mkdir(parents=True)
     owner = simulation.state_dir / 'owner'
     owner.touch()
 
     with pytest.raises(FileExistsError):
-        async with simulation:
+        with simulation:
             pytest.fail('native state belongs to another simulation')
 
     assert owner.is_file()
 
 
-async def test_relative_rf_inputs_are_resolved_before_spawning(
+def test_relative_rf_inputs_are_resolved_before_spawning(
     simulation, native_build, monkeypatch, tmp_path
 ):
     caller = tmp_path / 'caller'
@@ -175,7 +147,7 @@ async def test_relative_rf_inputs_are_resolved_before_spawning(
         return Mock(returncode=0, **{'poll.return_value': 0})
 
     monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
-    async with simulation:
+    with simulation:
         pass
 
     phy, interferer = commands
@@ -183,35 +155,20 @@ async def test_relative_rf_inputs_are_resolved_before_spawning(
     assert f'-inputf={caller / "recording/capture"}' in interferer
 
 
-async def test_phy_exit_during_clock_registration_cancels_connection(
-    simulation, monkeypatch
-):
-    clock = simulation.add_clock()
-    connecting = asyncio.Event()
-    cancelled = asyncio.Event()
+def test_phy_exit_during_device_registration_is_reported(simulation, monkeypatch):
+    simulation.add_device()
     process = Mock()
-    process.poll.side_effect = lambda: 1 if connecting.is_set() else None
+    process.poll.return_value = None
 
     def spawn(*args, **kwargs):
         (simulation.state_dir / '2G4.phy.lock').touch()
         return process
 
-    async def connect():
-        connecting.set()
-        try:
-            await asyncio.Future()
-        finally:
-            cancelled.set()
-
     monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
-    monkeypatch.setattr(clock, 'connect', connect)
-    synchronize_clock = AsyncMock()
-    monkeypatch.setattr(clock, 'synchronize', synchronize_clock)
 
-    with pytest.raises(RuntimeError, match='PHY exited before clock connection'):
-        async with simulation:
-            await simulation.synchronize()
+    with pytest.raises(RuntimeError, match='PHY exited before device registration'):
+        with simulation:
+            process.poll.return_value = 1
+            simulation.synchronize()
 
-    assert cancelled.is_set()
-    synchronize_clock.assert_not_awaited()
     assert not simulation.state_dir.exists()

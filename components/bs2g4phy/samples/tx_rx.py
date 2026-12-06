@@ -18,7 +18,7 @@ END_US = START_US + 40 + len(FRAME) * 8
 
 async def transmit(device: PhyConnection) -> int:
     try:
-        async with device.request(START_US):
+        async with device.request():
             return await device.transmit_frame(
                 FRAME,
                 start_us=START_US,
@@ -34,7 +34,7 @@ async def transmit(device: PhyConnection) -> int:
 
 async def receive(device: PhyConnection) -> bytes:
     try:
-        async with device.request(1):
+        async with device.request():
             result = await device.receive_frame(
                 start_us=1,
                 until_us=250,
@@ -55,20 +55,26 @@ async def receive(device: PhyConnection) -> bytes:
         device.close()
 
 
-async def exchange(log_dir: Path) -> None:
+async def exchange(tx: PhyConnection, rx: PhyConnection) -> None:
+    async with asyncio.TaskGroup() as tasks:
+        transmit_task = tasks.create_task(transmit(tx))
+        receive_task = tasks.create_task(receive(rx))
+    print(f'TX ended at {transmit_task.result() + 1} us')
+    print(f'RX frame: {receive_task.result().hex()}')
+
+
+def main(log_dir: Path) -> None:
     simulation = PhySimulation(f'tx_rx_{uuid4().hex}', log_dir=log_dir)
     tx = simulation.add_device().connection()
     rx = simulation.add_device().connection()
-    async with simulation:
+    # Starting and stopping the simulation blocks on wall time; the exchange
+    # runs on an event loop in between.
+    with simulation:
         try:
-            await tx.connect()
-            await rx.connect()
-            await simulation.synchronize()
-            async with asyncio.TaskGroup() as tasks:
-                transmit_task = tasks.create_task(transmit(tx))
-                receive_task = tasks.create_task(receive(rx))
-            print(f'TX ended at {transmit_task.result() + 1} us')
-            print(f'RX frame: {receive_task.result().hex()}')
+            tx.connect()
+            rx.connect()
+            simulation.synchronize()
+            asyncio.run(exchange(tx, rx))
         finally:
             tx.close()
             rx.close()
@@ -76,5 +82,5 @@ async def exchange(log_dir: Path) -> None:
 
 if __name__ == '__main__':
     log_dir = Path('tx-rx-logs')
-    asyncio.run(exchange(log_dir))
+    main(log_dir)
     print(f'PHY log: {log_dir / "phy.log"}')

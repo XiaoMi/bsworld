@@ -106,12 +106,15 @@ class RatePeer(PeerLink):
         self.anchor += self.interval_us
         self.counter = (self.counter + 1) & LL_EVENT_COUNTER_MASK
 
-    async def exchange(self, *args, **kwargs):
-        packet = await super().exchange(*args, **kwargs)
-        self.anchor += (
-            self.interval_us - self.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-        )
-        return packet
+    async def exchange(self, *args, subrated=True, **kwargs):
+        """Serve the next subrated event, or with ``subrated=False`` the next one.
+
+        Outside the pre-Instant event, the IUT is active on subrated
+        connection events only.
+        """
+        while subrated and not self.regular():
+            self.skip()
+        return await super().exchange(*args, **kwargs)
 
     def regular(self):
         return ((self.counter - self.base) & LL_EVENT_COUNTER_MASK) % self.factor == 0
@@ -139,17 +142,17 @@ class RatePeer(PeerLink):
         if monitor:
             assert not any(
                 isinstance(event, RateChange) and event.status == ErrorCode.SUCCESS
-                for event in self.tester.events
+                for event in self.tester.ut.events
             )
         # The pre-Instant event must be used regardless of the previous subrate.
-        await self.exchange()
+        await self.exchange(subrated=False)
         assert self.counter == instant
         self.interval_us = interval * RATE_UNIT_US
         self.anchor += offset * RATE_UNIT_US
         self.factor, self.base = factor, instant
         if monitor:
             await self.data()
-            event = await self.tester.event(RateChange)
+            event = await self.tester.ut.event(RateChange, serving=(self,))
             assert (
                 event.status,
                 event.connection_handle,
@@ -177,7 +180,7 @@ class RatePeer(PeerLink):
 async def connect(
     tester, *, central, interval=INITIAL_INTERVAL, local_host=True, peer_host=True
 ):
-    await tester.command(
+    await tester.ut.command(
         SetHostFeature(
             hci.LeFeature.SHORTER_CONNECTION_INTERVALS_HOST_SUPPORT, int(local_host)
         )
@@ -199,7 +202,7 @@ async def connect(
 
 
 async def minimum_interval(tester):
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Read_Minimum_Supported_Connection_Interval_Command()
     )
     return result.minimum_supported_connection_interval
@@ -265,7 +268,7 @@ async def change_rate(tester, *, central, local):
     for interval, factor, latency, continuation in rounds(minimum):
         if central and not local:
             # Defaults take effect only on subsequent links (Core 7.8.155).
-            await tester.command(
+            await tester.ut.command(
                 RateDefaults(
                     *host_parameters(minimum, 60, factor, latency, continuation)
                 )
@@ -287,9 +290,9 @@ async def change_rate(tester, *, central, local):
                 link.handle,
                 *host_parameters(low, high, factor, latency, continuation),
             )
-            # The radio exchange drives HCI admission at short anchors without
-            # HciProbe's 1 ms polling advancing through a connection event.
-            tester.send(bytes(command))
+            # The Lower Tester serves the procedure; the Command Status may
+            # come at any time.
+            request_run = tester.ut.issue(command)
         if central:
             if local:
                 payload = await link.control(RATE_IND)
@@ -335,11 +338,7 @@ async def change_rate(tester, *, central, local):
             )
             await link.exchange(payload, llid=LlId.CONTROL, check_ack=True)
         if local:
-            status = await tester.expect(
-                lambda event: isinstance(event, hci.HCI_Command_Status_Event)
-                and event.command_opcode == command.op_code
-            )
-            assert status.status == ErrorCode.SUCCESS
+            await tester.ut.finish(request_run, serving=(link,))
         await link.apply_rate(payload)
         for _ in range(4):
             await link.data()
@@ -441,7 +440,9 @@ async def collision(tester, *, opcode):
         LL.TS.p28 4.3.5, pages 4.3-272–274; Core Vol 6, Part B, 5.3.
     """
     link = await connect(tester, central=False)
-    await tester.command(RateRequest(link.handle, *host_parameters(40, 40, 1, 0, 0)))
+    await tester.ut.command(
+        RateRequest(link.handle, *host_parameters(40, 40, 1, 0, 0)), serving=(link,)
+    )
     await link.control(RATE_REQ)
     legacy_interval = link.parameters.interval
     if opcode == Opcode.LL_CONNECTION_UPDATE_IND:
@@ -476,7 +477,7 @@ async def collision(tester, *, opcode):
     await link.exchange(
         bytes((Opcode.LL_REJECT_EXT_IND, RATE_REQ, code)), llid=LlId.CONTROL
     )
-    report = await tester.event(RateChange)
+    report = await tester.ut.event(RateChange, serving=(link,))
     assert (report.connection_handle, report.status) == (link.handle, code)
     if opcode == Opcode.LL_CONNECTION_PARAM_REQ:
         payload = struct.pack(
@@ -493,7 +494,7 @@ async def collision(tester, *, opcode):
     if payload[0] == Opcode.LL_CONNECTION_UPDATE_IND:
         await link.apply_update(payload)
     else:
-        status = await tester.event(hci.HCI_LE_Subrate_Change_Event)
+        status = await tester.ut.event(hci.HCI_LE_Subrate_Change_Event, serving=(link,))
         assert status.status == ErrorCode.SUCCESS
         link.parameters = replace(link.parameters, timeout=TIMEOUT + 1)
     await link.data()
@@ -570,29 +571,29 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_connection_rate(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
-async def test_short_connection_keeps_a_usable_phy(air_dut):
+async def test_short_connection_keeps_a_usable_phy(air_iut):
     """Verify a Coded PHY request cannot stall an ACL at a 1.25 ms rate."""
-    link = await connect(air_dut, central=True)
-    await air_dut.command(RateRequest(link.handle, *host_parameters(10, 10, 1, 0, 0)))
+    link = await connect(air_iut, central=True)
+    await air_iut.ut.command(
+        RateRequest(link.handle, *host_parameters(10, 10, 1, 0, 0)), serving=(link,)
+    )
     await link.apply_rate(await link.control(RATE_IND))
 
     coded = phy_bit(Phy.LE_CODED)
     command = hci.HCI_LE_Set_PHY_Command(
         link.handle, 0, coded, coded, hci.HCI_LE_PHY_OPTIONS_S8_PREFERRED
     )
-    air_dut.send(bytes(command))
+    air_iut.ut.send(bytes(command))
     assert await link.control(Opcode.LL_PHY_REQ) == bytes(
         [Opcode.LL_PHY_REQ, coded, coded]
     )
@@ -600,7 +601,9 @@ async def test_short_connection_keeps_a_usable_phy(air_dut):
         Opcode.LL_PHY_UPDATE_IND, bytes([Opcode.LL_PHY_RSP, coded, coded])
     )
     assert update == bytes([Opcode.LL_PHY_UPDATE_IND, 0, 0, 0, 0])
-    event = await air_dut.event(hci.HCI_LE_PHY_Update_Complete_Event)
+    event = await air_iut.ut.event(
+        hci.HCI_LE_PHY_Update_Complete_Event, serving=(link,)
+    )
     assert (event.status, event.connection_handle, event.tx_phy, event.rx_phy) == (
         ErrorCode.SUCCESS,
         link.handle,

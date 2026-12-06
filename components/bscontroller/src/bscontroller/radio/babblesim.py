@@ -9,8 +9,10 @@ Maps Bluetooth radio operations to PHY transactions.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from functools import partial
+from threading import Event
 
 from bs2g4phy import (
     BSIM_IO_TIMEOUT_SECONDS,
@@ -33,10 +35,12 @@ from bscontroller.radio.base import (
     RADIO_TX_POWER_MAX_DBM,
     RADIO_TX_POWER_MIN_DBM,
     AirPacket,
+    DueWorkLoop,
     Phy,
     RadioSwitch,
     Received,
     channel_frequency_mhz,
+    wait_until_us,
 )
 from bscontroller.radio.packet import (
     PDU_ADV_ACCESS_ADDRESS,
@@ -47,32 +51,41 @@ from bscontroller.radio.packet import (
     crc24,
 )
 
-if TYPE_CHECKING:
-    from bscontroller.runtime.event_loop import ControllerEventLoop
-
 # LL frame bounds include the PDU header and CRC.
 LE_PACKET_SIZE_MIN = PDU_HEADER_SIZE + PDU_CRC_SIZE
 LE_PACKET_SIZE_MAX = LE_PACKET_SIZE_MIN + PDU_ADV_EXT_PAYLOAD_SIZE_MAX
 
 
 class BabbleSimRadio:
-    """Independent LE endpoint with optional Controller idle/ACK boundaries."""
+    """An LE radio on a BabbleSim PHY device.
 
-    def __init__(self, *, switch_time_us: int = RADIO_SWITCH_TIME_US):
+    Attached to a Controller's loop (``attach_loop``), each TX, RX and wait
+    first runs the loop's work due before it, and pauses at the loop's next
+    timer for the work due then, such as the Host's input.
+    """
+
+    def __init__(
+        self, *, switch_time_us: int = RADIO_SWITCH_TIME_US, blocking: bool = False
+    ):
         self.connection: PhyConnection | None = None
         self.now_us = 0
         self.switch = RadioSwitch(switch_time_us=switch_time_us)
         self.on_air_packet: Callable[[AirPacket], None] | None = None
-        self.tx_filter: Callable[[bytes], bytes] | None = None
+        self._blocking = blocking
+        # Software timers run on the radio's own PHY time.
+        self.clock = _ControllerClock(self)
+        self._loop: DueWorkLoop | None = None
 
-    async def connect(self, endpoint: PhyEndpoint) -> None:
+    def connect(self, endpoint: PhyEndpoint, *, stop: Event | None = None) -> None:
+        """Connect to the PHY, blocking on wall time.
+
+        Setting ``stop`` abandons the connection with ``InterruptedError``.
+        """
         if self.connection is not None:
             raise RuntimeError('radio is already connected')
-        connection = endpoint.connection()
-        await connection.connect()
+        connection = endpoint.connection(blocking=self._blocking)
+        connection.connect(stop=stop)
         self.connection = connection
-        self.now_us = 0
-        self.switch = RadioSwitch(switch_time_us=self.switch.switch_time_us)
 
     def close(self) -> None:
         if self.connection is not None:
@@ -84,13 +97,77 @@ class BabbleSimRadio:
             raise RuntimeError('radio is not connected')
         return self.connection
 
-    def bind_loop(self, loop: ControllerEventLoop) -> None:
-        self._connection().request_gate = loop
-        loop.bind_clock(_ControllerClock(self))
+    def attach_loop(self, loop: DueWorkLoop) -> None:
+        """Run on ``loop``, a loop on ``clock``.
 
-    async def synchronize(self) -> None:
-        """Acquire the PHY grant at the current time without advancing it."""
-        self.now_us = await self._connection().wait(self.now_us)
+        The radio's PHY I/O then blocks the thread, so that no simulation time
+        passes while the PHY works. Each TX, RX and wait first lets the work
+        due before it run, and a TX or RX pauses at the loop's next deadline
+        to run the work due then.
+        """
+        if not self._connection().blocking or loop.clock is not self.clock:
+            raise ValueError(
+                "the Controller loop requires the radio's own blocking clock"
+            )
+        self._loop = loop
+
+    def synchronize(self, *, stop: Event | None = None) -> None:
+        """Block for the PHY grant at the current time, without advancing it.
+
+        Setting ``stop`` abandons the wait with ``InterruptedError``.
+        """
+        self._connection().wait_sync(self.now_us, BSIM_IO_TIMEOUT_SECONDS, stop=stop)
+
+    async def settle(self) -> None:
+        """Run the work due at the current time, such as Host input a timer
+        delivers, and what it starts in turn."""
+        if self._loop is None:
+            await asyncio.sleep(0)
+        else:
+            await self._loop.run_due_before_us(self.now_us + 1)
+
+    async def _recheck_us(self, start_us: int) -> int:
+        """Run the work due before ``start_us``; return when to pause after it."""
+        if self._loop is None:
+            return NEVER
+        deadline = await self._loop.run_due_before_us(start_us)
+        return NEVER if deadline is None else deadline
+
+    def _request(
+        self,
+        connection: PhyConnection,
+        recheck_us: int,
+        wanted: Callable[[], bool] | None = None,
+        interrupt_at_us: Callable[[], int | None] | None = None,
+    ):
+        """A TX or RX that pauses at ``recheck_us`` for the loop's work.
+
+        It ends at a pause once ``wanted()`` is false.
+        """
+        return connection.request(
+            recheck_us=recheck_us,
+            reevaluate=None
+            if self._loop is None
+            else partial(self._reevaluate, wanted, interrupt_at_us),
+        )
+
+    async def _reevaluate(
+        self,
+        wanted: Callable[[], bool] | None,
+        interrupt_at_us: Callable[[], int | None] | None,
+        now_us: int,
+        abort_us: int,
+    ) -> tuple[int, int]:
+        assert self._loop is not None
+        # The node's time is the pause's, for the work that runs at it.
+        self.now_us = max(self.now_us, now_us)
+        deadline = await self._loop.run_due_before_us(now_us)
+        if wanted is not None and not wanted():
+            # The work at the pause ended every use of the result; stop here.
+            return now_us, NEVER
+        if interrupt_at_us is not None and (limit := interrupt_at_us()) is not None:
+            abort_us = min(abort_us, max(now_us, limit))
+        return abort_us, NEVER if deadline is None else deadline
 
     @staticmethod
     def _modulation(phy: Phy) -> Modulation:
@@ -100,11 +177,14 @@ class BabbleSimRadio:
             Phy.LE_CODED: Modulation.LE_CODED,
         }[Phy(phy)]
 
-    async def advance_to_us(self, target_us: int) -> int:
+    async def advance_toward_us(self, target_us: int) -> int:
         if not 0 <= target_us < NEVER:
             raise ValueError('target must be a finite uint64 time')
         if target_us > self.now_us:
-            self.now_us = await self._connection().wait(target_us)
+            # The wait ends at the loop's next deadline, to run its work.
+            target_us = min(target_us, await self._recheck_us(self.now_us))
+            await self._connection().wait(target_us)
+            self.now_us = target_us
         return self.now_us
 
     def earliest_start_us(self, channel: int, phy: Phy, *, transmit: bool) -> int:
@@ -123,10 +203,8 @@ class BabbleSimRadio:
         phy: Phy = Phy.LE_1M,
         coding: int = PHY_CODED_S8_FACTOR,
         power_dbm: int = 0,
-    ) -> int:
-        # Apply the device's test condition once, before CRC, coding and capture.
-        if self.tx_filter is not None:
-            pdu = self.tx_filter(pdu)
+        wanted: Callable[[], bool] | None = None,
+    ) -> int | None:
         return await self.transmit_frame(
             channel,
             pdu + crc24(pdu, crc_init),
@@ -136,6 +214,7 @@ class BabbleSimRadio:
             coding=coding,
             power_dbm=power_dbm,
             crc_valid=True,
+            wanted=wanted,
         )
 
     async def transmit_frame(
@@ -149,8 +228,13 @@ class BabbleSimRadio:
         coding: int,
         power_dbm: int,
         crc_valid: bool,
-    ) -> int:
-        """Transmit an LL PDU with its supplied CRC using the selected LE PHY."""
+        wanted: Callable[[], bool] | None = None,
+    ) -> int | None:
+        """Transmit an LL PDU with its supplied CRC using the selected LE PHY.
+
+        Returns the exclusive end time, or None once ``wanted()`` is false:
+        then the frame is not sent, or ends at the pause that found it so.
+        """
         phy = Phy(phy)
         duration_us = phy.airtime_us(len(packet) - PDU_CRC_SIZE, coding)
         if not RADIO_TX_POWER_MIN_DBM <= power_dbm <= RADIO_TX_POWER_MAX_DBM:
@@ -160,7 +244,11 @@ class BabbleSimRadio:
         if start_us < ready_us:
             raise ValueError('transmission starts before the radio is ready')
         connection = self._connection()
-        async with connection.request(start_us):
+        recheck_us = await self._recheck_us(start_us)
+        if wanted is not None and not wanted():
+            # The work due before the start ended every use of the frame.
+            return None
+        async with self._request(connection, recheck_us, wanted):
             try:
                 if phy == Phy.LE_CODED:
                     await transmit_coded(
@@ -185,6 +273,10 @@ class BabbleSimRadio:
                         frequency_mhz=channel_frequency_mhz(channel),
                         power_dbm=power_dbm,
                     )
+                if connection.abort_us < start_us + duration_us:
+                    # Work at a pause ended every use of the frame: it stops
+                    # there, and a partial frame is no air packet to capture.
+                    return None
                 if self.on_air_packet is not None:
                     self.on_air_packet(
                         AirPacket(
@@ -217,6 +309,8 @@ class BabbleSimRadio:
         crc_init: int = PDU_ADV_CRC_INIT,
         accept_bad_crc: bool = False,
         phy: Phy = Phy.LE_1M,
+        wanted: Callable[[], bool] | None = None,
+        interrupt_at_us: Callable[[], int | None] | None = None,
     ) -> Received | None:
         phy = Phy(phy)
         abort = NEVER if deadline_us is None else deadline_us
@@ -226,12 +320,23 @@ class BabbleSimRadio:
             raise ValueError('reception must start after the current PHY time')
         start_us = max(start_us, self.earliest_start_us(channel, phy, transmit=False))
         if start_us >= until_us:
-            # Switching consumed this search window. Advance to its end so the
-            # scheduler does not retry an already elapsed activity.
-            await self.advance_to_us(until_us)
+            # A preemptible search can return to the dispatcher at a timer
+            # even when switching consumes all of its listening time.
+            if interrupt_at_us is None:
+                await wait_until_us(self, until_us)
+            else:
+                await self.advance_toward_us(until_us)
             return None
         connection = self._connection()
-        async with connection.request(start_us):
+        recheck_us = await self._recheck_us(start_us)
+        if wanted is not None and not wanted():
+            return None
+        if interrupt_at_us is not None and (limit := interrupt_at_us()) is not None:
+            abort = min(abort, limit)
+            if start_us >= abort:
+                return None
+            until_us = min(until_us, abort)
+        async with self._request(connection, recheck_us, wanted, interrupt_at_us):
             try:
                 coding = 0
                 if phy == Phy.LE_CODED:
@@ -272,7 +377,10 @@ class BabbleSimRadio:
                         on_address=self._set_time,
                     )
                 self.now_us = result.last_us
-                if result.last_us >= abort or not result.has_frame:
+                if (
+                    result.last_us >= min(abort, connection.abort_us)
+                    or not result.has_frame
+                ):
                     return None
                 packet = result.packet
                 if len(packet) != result.size:
@@ -296,7 +404,10 @@ class BabbleSimRadio:
                 return received if valid_crc or accept_bad_crc else None
             finally:
                 self.switch.complete(
-                    channel, phy, transmit=False, end_us=min(self.now_us + 1, abort)
+                    channel,
+                    phy,
+                    transmit=False,
+                    end_us=min(self.now_us + 1, abort, connection.abort_us),
                 )
 
     def _capture_receive(

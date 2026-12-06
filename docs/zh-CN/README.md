@@ -10,7 +10,7 @@
 
 BSWorld 在 Linux 上测试蓝牙 LE Host，无需射频硬件。pytest 用例定义设备和无线条件。每个 Host 通过 H4 HCI 连接各自的 BSController，所有 Controller 共用一个仿真无线环境和一个仿真时钟。
 
-- 直接测试上游 Host 协议栈，无需蓝牙硬件。
+- 测试开源 Host 协议栈，无需硬件，也无需修改其源码。
 - 多次运行结果完全一致。协议计时器、无线事件和测试超时都按仿真时间计算，与宿主机速度无关。
 - 设置路径衰减，注入干扰或 WLAN 流量，或回放录制的无线活动。
 - 借助每个用例的控制台日志、HCI 抓包、空口抓包和共享的 Ellisys 跟踪文件排查问题。
@@ -41,13 +41,11 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 ```
 
-检查环境。该套件启动 BabbleSim PHY 和 BSController，并检查它们的抓包。
+检查环境。该套件在 BabbleSim PHY 上运行两个 Bumble Host，各自连接自己的 BSController，并检查它们的抓包。
 
 ```sh
-pytest tests/integration/babblesim -q
+pytest tests/integration/babblesim --require-integration -q
 ```
-
-打开新 shell 后，先运行 `source .venv/bin/activate`，并重新设置 `BSWORLD_ROOT` 和 `BSIM_OUT_PATH`。
 
 ## 支持的 Host
 
@@ -63,18 +61,16 @@ pytest tests/integration/babblesim -q
 
 ## 工作原理
 
-每个 Host 有自己的 BSController。Bumble 运行在 pytest 事件循环中，连接 Controller 的 H4 socket。UML Guest 作为独立进程运行。BSWorld 把 Guest 的 Virtio Bluetooth 设备桥接到 Controller，并通过 UML time-travel 推进 Guest 的时钟。
+每个 Host 运行在自己的 BSController 的线程中，`topo.run(main)` 在仿真线程中运行 `main()`，`main()` 通过消息驱动各 Host。各 Controller 和仿真线程共用一个 BabbleSim PHY，PHY 每次只把仿真时间分配给一个参与者；详见[仿真架构](architecture.md)。
 
-各 Controller、pytest 事件循环和所有干扰源都是同一个 BabbleSim PHY 的参与者。PHY 每次只把仿真时间分配给一个参与者。`topo.start()` 之后，测试中的 `asyncio.sleep()` 和超时都按仿真时间计算。
-
-<div align="center"><img src="../images/babblesim_arch.svg" alt="Bumble 运行在 pytest 事件循环中，每个 BSController 运行在各自的 worker 循环中。BS2G4PHY 把各 Controller 和 pytest 时钟接入共享的 BabbleSim PHY。" width="80%"></div>
+## 组件
 
 BSWorld 由四个组件构成，每个组件都发布在 PyPI 上：
 
 | 组件 | 作用 |
 |---|---|
 | [BS2G4PHY](../../components/bs2g4phy/README.md) | BabbleSim 2.4 GHz PHY 上的 Python 参与者：进程启动、设备编号、帧、衰减和干扰 |
-| [BSClock](../../components/bsclock/README.md) | 按仿真时间运行的 asyncio 事件循环 |
+| [BSClock](../../components/bsclock/README.md) | 让 asyncio 运行在仿真时间上：经 BS2G4PHY 使用 BabbleSim PHY 的时间，或使用自定义离散事件调度器的时间 |
 | [BSController](../../components/bscontroller/README.md) | 提供 H4 HCI 接口的软件蓝牙 LE Controller |
 | [BSUML](../../components/bsuml/README.md) | 按仿真时间运行的 User Mode Linux Guest：time-travel 日历和 Virtio 设备的 vhost-user 后端 |
 
@@ -82,6 +78,7 @@ BSWorld 由四个组件构成，每个组件都发布在 PyPI 上：
 
 - [编写测试](writing-tests.md)：拓扑、仿真时间、UML Guest 和无线条件
 - [日志与抓包](artifacts.md)：每个用例的产物位置和查看方法
+- [仿真架构](architecture.md)：线程、时钟和无线时序
 - [UML Host 测试](../../tests/integration/uml/README.zh-CN.md)：构建 Guest 内核、根文件系统和 Host 程序
 - [Docker 镜像](../../docker/README.zh-CN.md)：在容器中运行集成套件
 - [开发](development.md)：测试套件、代码风格、CI 和发布

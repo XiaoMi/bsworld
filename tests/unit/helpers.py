@@ -16,15 +16,15 @@
 from __future__ import annotations
 
 import asyncio
-import io
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Coroutine
 from pathlib import Path
-from types import SimpleNamespace
+from typing import Any, TypeVar
 
 from bsclock import SimulationEventLoop
 
 from bsworld.env import Env
+
+T = TypeVar("T")
 
 
 def make_env(tmp_path: Path) -> Env:
@@ -38,39 +38,28 @@ def make_env(tmp_path: Path) -> Env:
     )
 
 
-class SpawnRecorder:
-    """Minimal ProcessManager test double that records the spawn boundary."""
+class FakeClock:
+    """A simulation clock that grants every advance at once.
 
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, list[str], dict]] = []
-        self.stdin = io.BytesIO()
+    It calls ``on_advance`` before each grant and records the targets.
+    """
 
-    def spawn(self, name, command, **kwargs):
-        self.calls.append((name, [str(part) for part in command], kwargs))
-        popen = SimpleNamespace(
-            stdin=self.stdin if kwargs.get("stdin") is not None else None
-        )
-        return SimpleNamespace(pid=1234, popen=popen, alive=lambda: True)
+    def __init__(self, on_advance: Callable[[], None] = lambda: None) -> None:
+        self.now_us = 0
+        self.targets: list[int] = []
+        self.on_advance = on_advance
+
+    def advance_to_us(self, target_us: int) -> int:
+        self.targets.append(target_us)
+        self.on_advance()
+        self.now_us = target_us
+        return target_us
 
 
-@contextmanager
-def bind_test_clock(on_advance: Callable[[], None]) -> Iterator[list[int]]:
-    """Run a test's I/O callback when the pytest loop advances time."""
-    targets: list[int] = []
-
-    class Clock:
-        now_us = 0
-
-        def advance_to_us(self, target_us: int) -> int:
-            targets.append(target_us)
-            on_advance()
-            self.now_us = target_us
-            return target_us
-
-    loop = asyncio.get_running_loop()
-    assert isinstance(loop, SimulationEventLoop)
-    loop.bind_clock(Clock())
-    try:
-        yield targets
-    finally:
-        loop.unbind_clock()
+def run_on_test_clock(
+    main: Callable[[], Coroutine[Any, Any, T]], clock: FakeClock | None = None
+) -> T:
+    """Run ``main()`` on a ``SimulationEventLoop`` driven by ``clock``."""
+    clock = clock or FakeClock()
+    with asyncio.Runner(loop_factory=lambda: SimulationEventLoop(clock)) as runner:
+        return runner.run(main())

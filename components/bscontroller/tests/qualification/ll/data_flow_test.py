@@ -20,11 +20,11 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.peer import establish, peer_send
-from tests.qualification.tester import (
+from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
 )
+from tests.qualification.peer import establish, peer_send
 from tests.support import L2CAP_LE_U_DYNAMIC_CID_RANGE_START
 
 
@@ -57,7 +57,9 @@ class _HostReceiver(_FrameReceiver):
 
     def poll(self):
         while (
-            packet := self.tester.take(lambda p: isinstance(p, hci.HCI_AclDataPacket))
+            packet := self.tester.ut.take(
+                lambda p: isinstance(p, hci.HCI_AclDataPacket)
+            )
         ) is not None:
             assert packet.connection_handle == self.link.handle
             assert packet.bc_flag == 0 and packet.data_total_length == len(packet.data)
@@ -73,7 +75,7 @@ class _HostReceiver(_FrameReceiver):
 def _completed_packets(tester, handle):
     completed = 0
     while (
-        event := tester.take(
+        event := tester.ut.take(
             lambda p: isinstance(p, hci.HCI_Number_Of_Completed_Packets_Event)
         )
     ) is not None:
@@ -107,7 +109,7 @@ async def _transmit_frame(tester, link, frame, first_length, maximum, slots):
                 if not submitted
                 else hci.HCI_ACL_PB_CONTINUATION
             )
-            tester.send(
+            tester.ut.send(
                 bytes(hci.HCI_AclDataPacket(link.handle, boundary, 0, len(data), data))
             )
             submitted += 1
@@ -146,7 +148,9 @@ async def _fragmented_header(tester, *, central=False, receive=False):
         struct.pack('<HH', len(payload), L2CAP_LE_U_DYNAMIC_CID_RANGE_START) + payload
     )
     if not receive:
-        buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_Command())
+        buffers = await tester.ut.command(
+            hci.HCI_LE_Read_Buffer_Size_Command(), serving=(link,)
+        )
         maximum, slots = (
             buffers.le_acl_data_packet_length,
             buffers.total_num_le_acl_data_packets,
@@ -304,12 +308,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_data_flow(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

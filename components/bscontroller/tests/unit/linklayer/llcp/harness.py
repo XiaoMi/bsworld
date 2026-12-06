@@ -242,8 +242,8 @@ class LlcpHarness:
 
     # -- Upper Tester (Host) ----------------------------------------------
     def host(self, method: str, *args, **kwargs):
-        """Invoke an LL service entry point with this connection's handle."""
-        service = self.controller.le_procedures.ll
+        """Invoke a connection service entry point with this connection's handle."""
+        service = self.controller.le_procedures.ll.connections
         return getattr(service, method)(self.handle, *args, **kwargs)
 
     def host_start(

@@ -85,19 +85,18 @@ PhySimulation(sim_id, *, log_dir, directory=None, channel=None,
 
 | Method | Use |
 | --- | --- |
-| `add_device() -> PhyEndpoint` | Reserve a participant you start and stop. Call `endpoint.connection()` once in the owning event loop or thread to get a `PhyConnection`, or pass `sim_id` and `endpoint.dev_id` to an external radio model. |
-| `add_clock() -> BabbleSimClock` | Reserve the single optional time-only participant. The simulation connects it and obtains its first grant in `synchronize()`. Bind it to an event loop with [BSClock](https://github.com/XiaoMi/bsworld/tree/main/components/bsclock). |
+| `add_device() -> PhyEndpoint` | Reserve a participant you start and stop. Call `endpoint.connection()` once to get a `PhyConnection`, or pass `sim_id` and `endpoint.dev_id` to an external radio model. To run an asyncio loop on the PHY's time, pass the endpoint to a [BSClock `BabbleSimClock`](https://github.com/XiaoMi/bsworld/tree/main/components/bsclock#run-on-a-babblesim-phy). |
 | `add_interference(source) -> int` | Reserve a managed interference process and return its device ID. |
 | `configure_channel(channel)` | Set the channel after allocating device IDs and before entering the context. |
-| `await synchronize()` | Call once inside the context after connecting your participants. Waits for every device to register and returns the clock with its first grant, or `None`. |
+| `synchronize()` | Call inside the context after starting your participants. Blocks until every device has registered, and raises `RuntimeError` if the PHY exits first. |
 
-Device IDs start at 0 and follow the order of the `add_*` calls. Reserve every participant before entering the context. Entering starts the PHY and the managed interference processes. Then connect your participants with `await connection.connect()` and call `await simulation.synchronize()`. Unbind any scheduler and close your participants before exiting the context. The PHY keeps waiting for a participant that is still open, so the simulation stops it after 5 s and raises `RuntimeError`.
+Starting and stopping a simulation happens on wall time, so these calls block instead of running on an event loop. Device IDs start at 0 and follow the order of the `add_*` calls. Reserve every participant before entering the context with `with simulation:`. Entering starts the PHY and the managed interference processes. Then connect your participants with `connection.connect()`, from other threads if they connect concurrently, and call `simulation.synchronize()`. Close your participants before exiting the context.
 
 BabbleSim grants one device at a time and waits for its next request. At the same simulation microsecond it orders events by PHY operation priority, then by ascending device ID. Keep the allocation order, random seeds, and timed inputs fixed to replay a simulation.
 
 ## Transmit and receive frames
 
-Wrap each transaction in `async with connection.request(start_us):`. A connection allows one pending request. `request()` and `wait(target_us)` are described in the `PhyConnection` docstrings.
+Wrap each transaction in `async with connection.request():`. A connection allows one pending request. `request()` and `wait(target_us)` are described in the `PhyConnection` docstrings. By default a connection awaits its FIFO on a wall-clock event loop; `endpoint.connection(blocking=True)` blocks the calling thread instead. A nonblocking connection refuses requests on a loop whose `uses_simulation_time` is true, because that loop would advance its own clock while the request awaits the FIFO.
 
 ```text
 await connection.transmit_frame(packet, *, start_us, end_us, address, modulation,
@@ -119,7 +118,7 @@ await connection.receive_frame(*, start_us, until_us, deadline_us, address, modu
 
 ### Reception
 
-Both methods return a `Reception` with `packet` (bytes), `size` (reported length), `status` (an `RxStatus` value: `OK`, `CRC_ERROR`, `HEADER_ERROR`, `NO_SYNC`, or `IN_PROGRESS`), `address_us`, `last_us` (last PHY tick), and `rssi_dbm`. `has_frame` is true when `size` is nonzero and the status is `OK` or `CRC_ERROR`. `crc_ok` is true for `OK`. Use `packet` only when `has_frame` is true. The bytes are read as soon as the address is acquired, so `packet` can be nonempty after a failed reception. A CRC-error frame reports a nonzero `size` only with `crc_error_data=True`; otherwise the PHY reports size 0. A frame outside `packet_size` returns `IN_PROGRESS` with an empty `packet` and leaves the connection ready.
+`receive_frame()` and `receive_frame_v2()` return a `Reception` with `packet` (bytes), `size` (reported length), `status` (an `RxStatus` value: `OK`, `CRC_ERROR`, `HEADER_ERROR`, `NO_SYNC`, or `IN_PROGRESS`), `address_us`, `last_us` (last PHY tick), and `rssi_dbm`. `has_frame` is true when `size` is nonzero and the status is `OK` or `CRC_ERROR`. `crc_ok` is true for `OK`. Use `packet` only when `has_frame` is true. The bytes are read as soon as the address is acquired, so `packet` can be nonempty after a failed reception. A CRC-error frame reports a nonzero `size` only with `crc_error_data=True`; otherwise the PHY reports size 0. A frame outside `packet_size` returns `IN_PROGRESS` with an empty `packet` and leaves the connection ready.
 
 ### LE Coded helpers
 
@@ -165,7 +164,7 @@ PlaybackInterference(input_file, tx=True, rx=True, rssi=True, cca=True)
 
 ## Advanced use
 
-To launch the PHY yourself or drive requests from your own scheduler, read the docstrings of `PhyConnection` (raw requests, time grants, v2 receive, and byte-level commands), `PhyRequestGate` (request admission and I/O waits), `PhyProcess` (synchronous process ownership), and `phy_command()` (the PHY command line).
+To launch the PHY yourself or drive requests from your own scheduler, see the docstrings of `PhyConnection`, `PhyProcess`, and `phy_command()`.
 
 ## Develop from source
 
@@ -181,6 +180,8 @@ Run the tests and build the distributions.
 python -m pytest
 python -m build
 ```
+
+The tests in `tests/integration` exchange frames, time grants and abort reevaluations with a real PHY. They skip unless `BSIM_OUT_PATH` points to a build with the `ext_2G4_phy_v1`, `ext_2G4_modem_BLE_simple`, `ext_2G4_channel_NtNcable` and `ext_2G4_channel_multiatt` outputs; the interference case also needs `ext_2G4_device_burst_interferer`.
 
 ## License
 

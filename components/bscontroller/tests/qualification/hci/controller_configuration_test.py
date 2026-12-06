@@ -33,16 +33,8 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.peer import (
-    PEER_FEATURES,
-    change_phy,
-    establish,
-    exchange_feature_page,
-    exchange_features,
-    expect_remote_power_read_error,
-)
-from tests.qualification.tester import (
-    PEER_ADDRESS,
+from tests.qualification.hci_tester import (
+    IUT_HANDOFF_US,
     create_connection,
     create_sync,
     extended_enable,
@@ -51,12 +43,23 @@ from tests.qualification.tester import (
     legacy_parameters,
     scan_parameters,
 )
+from tests.qualification.packets import PEER_ADDRESS
+from tests.qualification.peer import (
+    PEER_FEATURES,
+    change_phy,
+    establish,
+    exchange_feature_page,
+    exchange_features,
+    expect_remote_power_read_error,
+)
+from tests.qualification.periodic import terminate_sync
+from tests.qualification.privacy import LOCAL_IRK, PEER_IRK
 
 ErrorCode = hci.HCI_ErrorCode
 Opcode = ControlOpcode
 Operation = hci.HCI_LE_Set_Extended_Advertising_Data_Command.Operation
 
-# Capacity declared for this DUT configuration, not read from its implementation.
+# Capacity declared for this IUT configuration, not read from its implementation.
 EXPECTED_PERIODIC_ADVERTISER_LIST_SIZE = 8
 # HCI/CCO/BI-33-C: one hundred random periodic data octets.
 PERIODIC_DATA_LENGTH = 100
@@ -99,8 +102,8 @@ async def bredr_not_supported(tester):
         bytes.fromhex('008b9e') + bytes([1, 1]),
         op_code=hci.hci_command_op_code(0x01, 0x0001),
     )
-    tester.send(bytes(command))
-    event = await tester.expect(
+    tester.ut.send(bytes(command))
+    event = await tester.ut.expect(
         lambda event: (
             isinstance(
                 event, (hci.HCI_Command_Complete_Event, hci.HCI_Command_Status_Event)
@@ -157,8 +160,9 @@ async def set_data_length(tester):
         + int(hci.LeFeatureMask.LE_DATA_PACKET_LENGTH_EXTENSION).to_bytes(8, 'little'),
     )
     octets, time_us = 60, 592
-    result = await tester.command(
-        hci.HCI_LE_Set_Data_Length_Command(link.handle, octets, time_us)
+    result = await tester.ut.command(
+        hci.HCI_LE_Set_Data_Length_Command(link.handle, octets, time_us),
+        serving=(link,),
     )
     assert result.connection_handle == link.handle
     request = await link.control(Opcode.LL_LENGTH_REQ)
@@ -173,7 +177,7 @@ async def set_data_length(tester):
         + struct.pack('<HHHH', octets, time_us, octets, time_us),
         llid=LlId.CONTROL,
     )
-    event = await tester.event(hci.HCI_LE_Data_Length_Change_Event)
+    event = await tester.ut.event(hci.HCI_LE_Data_Length_Change_Event, serving=(link,))
     assert event.connection_handle == link.handle
     assert (
         event.max_tx_octets,
@@ -211,8 +215,8 @@ async def read_suggested_data_length(tester):
         PDF/printed page 157, Figure 4.85.
         Source reference [8], Section 7.8.34.
     """
-    await tester.command(hci.HCI_Reset_Command())
-    result = await tester.command(
+    await tester.ut.command(hci.HCI_Reset_Command())
+    result = await tester.ut.command(
         hci.HCI_LE_Read_Suggested_Default_Data_Length_Command()
     )
     assert result.suggested_max_tx_octets == PDU_DATA_PAYLOAD_SIZE_MIN
@@ -267,10 +271,10 @@ async def write_suggested_data_length(tester):
         for _ in range(11)
     ]
     for octets, time_us in pairs:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Write_Suggested_Default_Data_Length_Command(octets, time_us)
         )
-        result = await tester.command(
+        result = await tester.ut.command(
             hci.HCI_LE_Read_Suggested_Default_Data_Length_Command()
         )
         assert (result.suggested_max_tx_octets, result.suggested_max_tx_time) == (
@@ -299,7 +303,7 @@ async def set_default_phy(tester):
         PDF/printed pages 161-162, Figure 4.90.
         Source reference [8], Section 7.8.48.
     """
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Default_PHY_Command(
             hci.HCI_LE_ALL_PHYS_TX_MASK | hci.HCI_LE_ALL_PHYS_RX_MASK, 0, 0
         )
@@ -310,7 +314,7 @@ async def read_periodic_list_size(tester):
     """LE Read Periodic Advertiser List Size Command.
 
     Initial Condition:
-        The IUT is in standby. This DUT declares an eight-entry list.
+        The IUT is in standby. This IUT declares an eight-entry list.
 
     Test Steps:
         The source describes an unnumbered procedure: the Upper Tester sends
@@ -327,7 +331,7 @@ async def read_periodic_list_size(tester):
         PDF/printed pages 162-163, Figure 4.91.
         Source reference [9], Section 7.8.73.
     """
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Read_Periodic_Advertiser_List_Size_Command()
     )
     assert (
@@ -373,23 +377,23 @@ async def periodic_list_commands(tester):
     add = hci.HCI_LE_Add_Device_To_Periodic_Advertiser_List_Command
     remove = hci.HCI_LE_Remove_Device_From_Periodic_Advertiser_List_Command
     clear = hci.HCI_LE_Clear_Periodic_Advertiser_List_Command
-    await tester.command(clear())
-    await tester.command(add(address.address_type, address, 3))
-    await tester.command(remove(address.address_type, address, 3))
-    await tester.command(
+    await tester.ut.command(clear())
+    await tester.ut.command(add(address.address_type, address, 3))
+    await tester.ut.command(remove(address.address_type, address, 3))
+    await tester.ut.command(
         remove(address.address_type, address, 3),
         ErrorCode.UNKNOWN_ADVERTISING_IDENTIFIER_ERROR,
     )
-    await tester.command(add(address.address_type, address, 3))
-    await tester.command(clear())
-    await tester.command(add(address.address_type, address, 3))
-    await tester.command(
+    await tester.ut.command(add(address.address_type, address, 3))
+    await tester.ut.command(clear())
+    await tester.ut.command(add(address.address_type, address, 3))
+    await tester.ut.command(
         add(address.address_type, address, 3),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
     )
-    await tester.command(add(address.address_type, address, 4))
+    await tester.ut.command(add(address.address_type, address, 4))
     random_address = hci.Address(bytes(address), hci.AddressType.RANDOM_DEVICE)
-    await tester.command(add(random_address.address_type, random_address, 3))
+    await tester.ut.command(add(random_address.address_type, random_address, 3))
 
 
 async def invalid_periodic_data_parameters(tester):
@@ -447,27 +451,27 @@ async def invalid_periodic_data_parameters(tester):
     generator = random.Random(0)
     data = bytes(generator.randint(1, 254) for _ in range(PERIODIC_DATA_LENGTH))
     command = hci.HCI_LE_Set_Periodic_Advertising_Data_Command
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
             primary_advertising_interval_min=SELECTED_ADVERTISING_INTERVAL,
             primary_advertising_interval_max=SELECTED_ADVERTISING_INTERVAL,
         )
     )
-    await tester.command(
+    await tester.ut.command(
         _periodic_parameters(
             periodic_advertising_interval_min=LL_PERIODIC_INTERVAL_MIN,
             periodic_advertising_interval_max=LL_PERIODIC_INTERVAL_MIN,
         )
     )
-    await tester.command(command(0, Operation.COMPLETE_DATA, data))
-    await tester.command(
+    await tester.ut.command(command(0, Operation.COMPLETE_DATA, data))
+    await tester.ut.command(
         command(0, Operation.UNCHANGED_DATA, b''),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
     )
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-    await tester.command(extended_enable())
-    await tester.command(
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(extended_enable())
+    await tester.ut.command(
         command(
             0,
             Operation.UNCHANGED_DATA,
@@ -475,14 +479,14 @@ async def invalid_periodic_data_parameters(tester):
         ),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
     )
-    await tester.command(command(0, Operation.UNCHANGED_DATA, b''))
-    await tester.command(command(0, Operation.COMPLETE_DATA, b''))
-    await tester.command(
+    await tester.ut.command(command(0, Operation.UNCHANGED_DATA, b''))
+    await tester.ut.command(command(0, Operation.COMPLETE_DATA, b''))
+    await tester.ut.command(
         command(0, Operation.UNCHANGED_DATA, b''),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
     )
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
-    await tester.command(extended_enable(0))
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
+    await tester.ut.command(extended_enable(0))
 
 
 async def invalid_data_length(tester):
@@ -516,12 +520,13 @@ async def invalid_data_length(tester):
         link.handle, PDU_DATA_PAYLOAD_SIZE_MIN, PDU_DATA_PAYLOAD_TIME_CODED_MAX_US + 1
     )
     await tester.wait(0)
-    tester.send(bytes(command))
-    event = await tester.expect(
+    tester.ut.send(bytes(command))
+    event = await tester.ut.expect(
         lambda event: (
             isinstance(event, hci.HCI_Command_Complete_Event)
             and event.command_opcode == command.op_code
-        )
+        ),
+        serving=(link,),
     )
     assert event.num_hci_command_packets == 1
     # The generic HCI decoder exposes only status for errors; inspect the wire handle.
@@ -556,9 +561,10 @@ async def invalid_channel_map_handle(tester):
         Source reference [13], Section 7.8.20.
     """
     link = await establish(tester, central=True)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Read_Channel_Map_Command(link.handle + 1),
         ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+        serving=(link,),
     )
     await link.disconnect(local=True)
 
@@ -596,12 +602,12 @@ async def invalid_periodic_parameters(tester):
         PDF/printed pages 207-208, Tables 4.56 and 4.57.
         Source reference [17], Section 7.8.61.
     """
-    await tester.command(extended_parameters())
-    await tester.command(
+    await tester.ut.command(extended_parameters())
+    await tester.ut.command(
         _periodic_parameters(advertising_handle=1),
         ErrorCode.UNKNOWN_ADVERTISING_IDENTIFIER_ERROR,
     )
-    await tester.command(
+    await tester.ut.command(
         _periodic_parameters(periodic_advertising_interval_min=41),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
     )
@@ -633,18 +639,16 @@ async def invalid_connection_event_lengths(tester):
         PDF/printed pages 247-248, steps 1-2.
         Source reference [17], Section 7.8.12.
     """
-    await tester.command(create_connection())
-    await tester.command(
+    await tester.ut.command(create_connection())
+    await tester.ut.command(
         create_connection(min_ce_length=1), ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR
     )
-    await tester.command(hci.HCI_LE_Create_Connection_Cancel_Command())
+    await tester.ut.command(hci.HCI_LE_Create_Connection_Cancel_Command())
 
 
 # Public IXIT values for this Controller configuration.
 EXPECTED_RESOLVING_LIST_SIZE = 16
 EXPECTED_DECISION_TESTS = 8
-PEER_IRK = bytes.fromhex('00112233445566778899aabbccddeeff')
-LOCAL_IRK = bytes.fromhex('ffeeddccbbaa99887766554433221100')
 
 
 def _resolving_add(address=PEER_ADDRESS, *, address_type=None):
@@ -678,14 +682,14 @@ async def resolving_list_remove(tester, *, clear=False):
         HCI.TS.p39, Section 4.10, BV-12-C/BV-13-C, pages 159-160,
         Figures 4.87-4.88; Core Vol 4, Part E, 7.8.38-40.
     """
-    await tester.command(_resolving_add())
-    await tester.command(
+    await tester.ut.command(_resolving_add())
+    await tester.ut.command(
         hci.HCI_LE_Clear_Resolving_List_Command()
         if clear
         else hci.HCI_LE_Remove_Device_From_Resolving_List_Command(1, PEER_ADDRESS)
     )
     # Observe removal through the public API, never by reading LL internals.
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Remove_Device_From_Resolving_List_Command(1, PEER_ADDRESS),
         ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
     )
@@ -707,7 +711,7 @@ async def resolving_list_size(tester):
         HCI.TS.p39, Section 4.10, BV-14-C, page 161, Figure 4.89;
         Core Vol 4, Part E, 7.8.41.
     """
-    result = await tester.command(hci.HCI_LE_Read_Resolving_List_Size_Command())
+    result = await tester.ut.command(hci.HCI_LE_Read_Resolving_List_Size_Command())
     assert result.resolving_list_size == EXPECTED_RESOLVING_LIST_SIZE
 
 
@@ -734,18 +738,18 @@ async def resolving_list_busy(tester, *, role):
         HCI.TS.p39, Section 4.10.2, pages 173-175, Table 4.38, Figure 4.98;
         Core Vol 4, Part E, 7.8.38-40, 7.8.44 and 7.8.77.
     """
-    await tester.command(_resolving_add())
-    await tester.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(1))
+    await tester.ut.command(_resolving_add())
+    await tester.ut.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(1))
     if role == 'advertising':
-        await tester.command(legacy_parameters(advertising_type=3))
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        await tester.ut.command(legacy_parameters(advertising_type=3))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     elif role == 'scanning':
-        await tester.command(scan_parameters(le_scan_type=1))
-        await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+        await tester.ut.command(scan_parameters(le_scan_type=1))
+        await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
     elif role == 'sync':
-        await tester.command(create_sync())
+        await tester.ut.command(create_sync())
     else:
-        await tester.command(create_connection(extended=role == 'extended'))
+        await tester.ut.command(create_connection(extended=role == 'extended'))
     commands = [
         _resolving_add(),
         hci.HCI_LE_Remove_Device_From_Resolving_List_Command(1, PEER_ADDRESS),
@@ -756,7 +760,7 @@ async def resolving_list_busy(tester, *, role):
         hci.HCI_LE_Set_Privacy_Mode_Command(1, PEER_ADDRESS, 1),
     ]
     for command in commands:
-        await tester.command(command, tuple(range(1, 256)))
+        await tester.ut.command(command, tuple(range(1, 256)))
 
 
 async def resolving_list_duplicate(tester, *, change):
@@ -785,7 +789,7 @@ async def resolving_list_duplicate(tester, *, change):
     Source Correction:
         The Expected Outcome on page 194 says the second record is never added,
         whereas step 6B explicitly permits successful removal after accepted
-        addition. Preserve both numbered alternatives; this DUT rejects and
+        addition. Preserve both numbered alternatives; this IUT rejects and
         takes 6A. Core Vol 4, Part E, 7.8.38 lets an identical four-parameter
         repeat succeed or fail (O), and makes rejection of a duplicate identity
         or non-zero Peer_IRK recommended with 0x12 if rejected (RC).
@@ -795,7 +799,7 @@ async def resolving_list_duplicate(tester, *, change):
         HCI.TS.p39, Section 4.10.9, pages 193-194, Table 4.48, Figure 4.108;
         Core Vol 4, Part E, 7.8.38-39.
     """
-    await tester.command(_resolving_add())
+    await tester.ut.command(_resolving_add())
     address = (
         hci.Address(bytes(PEER_ADDRESS), 0)
         if change == 'type'
@@ -803,9 +807,9 @@ async def resolving_list_duplicate(tester, *, change):
             hci.Address('C0:11:22:33:44:66', 1) if change == 'address' else PEER_ADDRESS
         )
     )
-    result = await tester.command(_resolving_add(address), tuple(range(256)))
+    result = await tester.ut.command(_resolving_add(address), tuple(range(256)))
     if change != 'none':
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Remove_Device_From_Resolving_List_Command(
                 address.address_type, address
             ),
@@ -859,16 +863,16 @@ async def create_without_random_address(tester, *, extended, own_type, policy):
         HCI.TS.p39, Sections 4.10.11-12, pages 200-202, Tables 4.50-51;
         Core Vol 4, Part E, 7.8.12 and 7.8.66.
     """
-    await tester.command(hci.HCI_Reset_Command())
-    await tester.masks()
-    result = await tester.command(
+    await tester.ut.command(hci.HCI_Reset_Command())
+    await tester.ut.masks()
+    result = await tester.ut.command(
         create_connection(
             extended=extended, own_address_type=own_type, initiator_filter_policy=policy
         ),
         (ErrorCode.SUCCESS, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR),
     )
     if result.status == ErrorCode.SUCCESS:
-        event = await tester.event(
+        event = await tester.ut.event(
             hci.HCI_LE_Enhanced_Connection_Complete_Event
             if extended
             else hci.HCI_LE_Connection_Complete_Event
@@ -902,8 +906,8 @@ async def invalid_decision_data(tester):
         (0, 0, 9, 0x12),
         (0, 0, 0, 0),
     ]:
-        await tester.command(extended_parameters(advertising_event_properties=0x80))
-        await tester.command(
+        await tester.ut.command(extended_parameters(advertising_event_properties=0x80))
+        await tester.ut.command(
             hci.HCI_LE_Set_Decision_Data_Command(handle, flags, bytes(size)), status
         )
 
@@ -930,7 +934,7 @@ async def invalid_decision_instructions(tester):
         (EXPECTED_DECISION_TESTS + 1, 1, 0x43),
         (1, 0, 0x12),
     ]:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Decision_Instructions_Command(
                 [flags] * count, [6] * count, [bytes([7]) + bytes(15)] * count
             ),
@@ -961,7 +965,7 @@ async def eight_decision_tests(tester):
         HCI.TS.p39, Section 4.10, BV-25-C, page 216;
         Core Vol 4, Part E, 7.8.145.
     """
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Decision_Instructions_Command(
             [3] + [2] * 7, [6] * 8, [bytes([7]) + bytes(15)] * 8
         )
@@ -991,7 +995,7 @@ async def pawr_invalid_parameters(tester):
         HCI.TS.p39, 4.10.15, HCI/CCO/BI-65-C, Tables 4.56/4.57.
         Core Vol 4, Part E, 7.8.61.
     """
-    await tester.command(extended_parameters())
+    await tester.ut.command(extended_parameters())
     baseline = dict(interval=800, timing=(10, 80, 8, 25), slots=25)
     rounds = [
         (dict(handle=1), 0x42),
@@ -1014,8 +1018,8 @@ async def pawr_invalid_parameters(tester):
         if index == 2:
             # Construct the deliberately reversed interval pair on the wire.
             command = type(command)(0, 801, 800, 0, 10, 80, 8, 25, 25)
-        await tester.command(command, status)
-        assert tester.last_command_event.parameters[3:] == bytes(
+        await tester.ut.command(command, status)
+        assert tester.ut.last_command_event.parameters[3:] == bytes(
             [status, command.advertising_handle]
         )
 
@@ -1045,7 +1049,7 @@ async def pawr_invalid_connection(tester):
         (255, 1, 0, 0, 0x12),
         (0, 1, 1, 0, 0x12),
     ):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Extended_Create_Connection_V2_Command(
                 handle,
                 subevent,
@@ -1092,14 +1096,14 @@ async def pawr_invalid_subevent_data(tester):
         HCI.TS.p39, 4.10.15.1, HCI/CCO/BI-124-C, Tables 4.59/4.60.
         Core Vol 4, Part E, 7.8.125.
     """
-    await tester.command(extended_parameters())
-    await tester.command(
+    await tester.ut.command(extended_parameters())
+    await tester.ut.command(
         pawr_peer.parameters(interval=2550, timing=(10, 255, 1, 10), slots=5)
     )
-    await tester.command(pawr_peer.SET_DATA(0, [0], [0], [1], [b'x']), 0x0C)
-    await tester.masks(le=(1 << 64) - 1)
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-    await tester.command(
+    await tester.ut.command(pawr_peer.SET_DATA(0, [0], [0], [1], [b'x']), 0x0C)
+    await tester.ut.masks(le=(1 << 64) - 1)
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0], [0], [0])
     )
     for index in range(10):
@@ -1141,11 +1145,11 @@ async def pawr_invalid_subevent_data(tester):
             command = pawr_peer.SET_DATA(
                 0, [sub, sub], [0, 0], [1, 1], [b'\x01', b'\x01']
             )
-        await tester.command(command, status)
+        await tester.ut.command(command, status)
     event = await pawr_peer.next_request(tester)
     command = pawr_peer.SET_DATA(0, [event.subevent_start], [0], [1], [b'x'])
-    await tester.command(command)
-    await tester.command(command, 0x0C)
+    await tester.ut.command(command)
+    await tester.ut.command(command, 0x0C)
     await pawr_peer.stop_advertising(tester)
 
 
@@ -1172,43 +1176,48 @@ async def pawr_invalid_response_data(tester):
         HCI.TS.p39, HCI/CCO/BI-66-C, Table 4.58; Core 7.8.126.
     """
     train, handle = await pawr_peer.scanner(tester)
-    await tester.command(pawr_peer.SET_SUBEVENTS(handle, 0, [0]))
-    for row in range(6):
-        # Table 4.58 repeats Steps 2-4, including a fresh subevent-0 report.
-        train.next_event()
-        await pawr_peer.transmit_indication(tester, train, data=b'round')
-        report = await tester.expect(
-            lambda event: isinstance(event, pawr_peer.REPORT)
-            and event.sync_handle == handle
-            and event.periodic_event_counter == train.counter
-            and event.subevent == 0
-            and event.data == b'round'
+    with pawr_peer.Indicating(tester, train) as indicating:
+        await tester.ut.command(
+            pawr_peer.SET_SUBEVENTS(handle, 0, [0]), serving=(indicating,)
         )
-        assert report.data_status == 0
-        counter = report.periodic_event_counter
-        command = pawr_peer.SET_RESPONSE(handle, counter, 0, 0, 0, b'x')
-        if row == 0:
-            command = pawr_peer.SET_RESPONSE(0xF00, counter, 0, 0, 0, b'x')
-        elif row == 1:
-            command = pawr_peer.SET_RESPONSE(handle, counter, 0, 0, 0, bytes(127))
-        elif row == 2:
-            due = train.anchor + train.pawr[2] * 1250
-            await tester.wait(max(0, due + 200 - tester.radio.now_us))
-        elif row == 3:
-            command = pawr_peer.SET_RESPONSE.from_parameters(
+
+    def response(counter):
+        return pawr_peer.SET_RESPONSE(handle, counter, 0, 0, 0, b'x')
+
+    rows = (
+        (lambda counter: pawr_peer.SET_RESPONSE(0xF00, counter, 0, 0, 0, b'x'), 0x12),
+        (
+            lambda counter: pawr_peer.SET_RESPONSE(
+                handle, counter, 0, 0, 0, bytes(127)
+            ),
+            0x45,
+        ),
+        (response, 0x46),
+        (
+            lambda counter: pawr_peer.SET_RESPONSE.from_parameters(
                 handle.to_bytes(2, 'little')
                 + counter.to_bytes(2, 'little')
                 + bytes([0, 0, 0, 255])
                 + bytes(247)
-            )
-        elif row == 4:
-            command = pawr_peer.SET_RESPONSE(handle, counter, 0, 5, 0, b'x')
-        else:
-            command = pawr_peer.SET_RESPONSE(handle, counter, 0, 2, 0, b'x')
-        await tester.command(command, (0x12, 0x45, 0x46, 0x12, 0x0C, 0x0C)[row])
-        # Observe the remainder of this event's response window. An error
-        # status alone does not prove that invalid response data was discarded.
-        end = train.anchor + train.pawr[2] * 1250 + 10 * train.pawr[3] * 125
+            ),
+            0x12,
+        ),
+        (lambda counter: pawr_peer.SET_RESPONSE(handle, counter, 0, 5, 0, b'x'), 0x0C),
+        (lambda counter: pawr_peer.SET_RESPONSE(handle, counter, 0, 2, 0, b'x'), 0x0C),
+    )
+    for row, (command, status) in enumerate(rows):
+        # Table 4.58 repeats Steps 2-4 on a fresh subevent-0 report. The Host's
+        # command answers the report, Upper Tester steps, in this event's response
+        # window; row 2 answers just after that window, to be Too Late.
+        train.next_free_event(tester, lead_us=IUT_HANDOFF_US + 1000)
+        due = train.anchor + train.pawr[2] * 1250
+        run = tester.ut.perform(
+            _answer_round, handle, command, status, due + 200 if row == 2 else None
+        )
+        await pawr_peer.transmit_indication(tester, train, data=b'round')
+        # Observe the rest of this event's response window. An error status
+        # alone does not prove that invalid response data was discarded.
+        end = due + 10 * train.pawr[3] * 125
         packet = await tester.receive(
             train.channel,
             duration_us=max(1, end - tester.radio.now_us),
@@ -1216,7 +1225,27 @@ async def pawr_invalid_response_data(tester):
             crc_init=train.crc_init,
         )
         assert packet is None, 'response emitted after an invalid command'
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
+        report = await tester.ut.finish(run)
+        assert report.data_status == 0
+        assert report.periodic_event_counter == train.counter
+        train.next_event()
+    await terminate_sync(tester, handle)
+
+
+async def _answer_round(ut, handle, command, status, at_us):
+    """IUT run: on the subevent-0 report, send ``command(counter)``, at
+    ``at_us`` if given, and check its ``status``; return the report."""
+    report = await ut.event(
+        lambda event: isinstance(event, pawr_peer.REPORT)
+        and event.sync_handle == handle
+        and event.subevent == 0
+        and event.data == b'round',
+        claim=False,
+    )
+    if at_us is not None:
+        await ut.sleep_until(at_us)
+    await ut.command(command(report.periodic_event_counter), status)
+    return report
 
 
 async def pawr_invalid_sync_subevents(tester):
@@ -1244,16 +1273,17 @@ async def pawr_invalid_sync_subevents(tester):
         (handle, [0] * 6),
         (handle, [128]),
     ):
-        await tester.command(pawr_peer.SET_SUBEVENTS(selected, 0, subevents), 0x12)
-    train.next_event()
+        await tester.ut.command(pawr_peer.SET_SUBEVENTS(selected, 0, subevents), 0x12)
+    # Well within the sync timeout, the train resumes after the replies.
+    train.next_free_event(tester)
     await pawr_peer.transmit_indication(tester, train, data=b'still synchronized')
-    report = await tester.expect(
+    report = await tester.ut.expect(
         lambda event: isinstance(event, pawr_peer.REPORT)
         and event.sync_handle == handle
         and event.data == b'still synchronized'
     )
     assert report.periodic_event_counter == train.counter and report.data_status == 0
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
+    await terminate_sync(tester, handle)
 
 
 async def write_rf_path_compensation(tester):
@@ -1273,7 +1303,7 @@ async def write_rf_path_compensation(tester):
         HCI.TS.p39, Section 4.10, HCI/CCO/BV-19-C, Figure 4.94,
         PDF pages 166-167; Core Vol 4, Part E, Section 7.8.76.
     """
-    await tester.command(hci.HCI_LE_Write_RF_Path_Compensation_Command(1, 1))
+    await tester.ut.command(hci.HCI_LE_Write_RF_Path_Compensation_Command(1, 1))
 
 
 async def read_rf_path_compensation(tester):
@@ -1293,7 +1323,7 @@ async def read_rf_path_compensation(tester):
         HCI.TS.p39, Section 4.10, HCI/CCO/BV-20-C, Figure 4.95,
         PDF page 167; Core Vol 4, Part E, Section 7.8.75.
     """
-    result = await tester.command(hci.HCI_LE_Read_RF_Path_Compensation_Command())
+    result = await tester.ut.command(hci.HCI_LE_Read_RF_Path_Compensation_Command())
     assert -1280 <= result.rf_tx_path_compensation_value <= 1280
     assert -1280 <= result.rf_rx_path_compensation_value <= 1280
 
@@ -1333,7 +1363,9 @@ async def invalid_power_control_parameters(tester, *, operation, invalid_phy=Fal
         else (link.handle + 1, 1, ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR)
     )
     if operation == 'remote_read':
-        await expect_remote_power_read_error(tester, handle, phy, error)
+        await expect_remote_power_read_error(
+            tester, handle, phy, error, serving=(link,)
+        )
     else:
         command, parameters = {
             'local_read': (
@@ -1353,7 +1385,7 @@ async def invalid_power_control_parameters(tester, *, operation, invalid_phy=Fal
                 (handle, 1, 1),
             ),
         }[operation]
-        await tester.command(command(*parameters), error)
+        await tester.ut.command(command(*parameters), error, serving=(link,))
     await link.disconnect()
 
 
@@ -1387,9 +1419,10 @@ async def invalid_path_loss_monitoring_parameters(tester):
     """
     link = await establish(tester, interval=6)
     await link.exchange()
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Path_Loss_Reporting_Enable_Command(link.handle, 1),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
+        serving=(link,),
     )
     for thresholds in (
         (0xF0, 0xF0, 0, 0),
@@ -1398,11 +1431,12 @@ async def invalid_path_loss_monitoring_parameters(tester):
         (0x50, 0x03, 0x4F, 0x05),
     ):
         await link.exchange()
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Path_Loss_Reporting_Parameters_Command(
                 link.handle, *thresholds, 0
             ),
             ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
+            serving=(link,),
         )
     await link.disconnect()
 
@@ -1801,7 +1835,7 @@ async def monitored_advertisers_capacity(tester):
         address = hci.Address(
             index.to_bytes(6, 'little'), hci.AddressType.PUBLIC_DEVICE
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Monitored_Advertisers_List_Command(
                 0, address, -70, -40, 10
             ),
@@ -1809,7 +1843,7 @@ async def monitored_advertisers_capacity(tester):
             if index < 8
             else ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR,
         )
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Read_Monitored_Advertisers_List_Size_Command()
     )
     assert result.number == 8
@@ -1848,7 +1882,7 @@ async def invalid_monitored_advertisers_parameters(tester):
         remove(0, PEER_ADDRESS),
         hci.HCI_LE_Enable_Monitoring_Advertisers_Command(2),
     ):
-        await tester.command(command, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR)
+        await tester.ut.command(command, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR)
 
 
 # Verify monitoring-list capacity and every invalid-parameter round in Table 4.62.
@@ -1903,9 +1937,10 @@ async def invalid_subrate_parameters(tester, *, existing):
                 | hci.LeFeatureMask.CONNECTION_SUBRATING_HOST_SUPPORT
             ),
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Subrate_Request_Command(0x0EFF, 1, 2, 0, 0, 50),
             ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+            serving=(link,),
         )
 
     rounds = (
@@ -1928,7 +1963,9 @@ async def invalid_subrate_parameters(tester, *, existing):
             if existing
             else hci.HCI_LE_Set_Default_Subrate_Command(*values)
         )
-        await tester.command(command, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR)
+        await tester.ut.command(
+            command, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR, serving=(link,)
+        )
 
 
 async def invalid_default_subrate_in_standby(tester):
@@ -1953,7 +1990,7 @@ async def invalid_default_subrate_in_standby(tester):
         Core Vol 4, Part E, 7.8.123.
     """
     for values in ((1, 3, 166, 0), (2, 1, 0, 0), (1, 2, 0, 3)):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Default_Subrate_Command(*values, 50),
             ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
         )
@@ -1969,7 +2006,7 @@ async def invalid_auth_timeout_for_subrate(tester):
     Test Steps:
         1. Write Authenticated Payload Timeout = 0x0008 (80 ms).
         2. Verify the returned error status. The source warns unless the
-           status is Command Disallowed (0x0C), which this DUT returns.
+           status is Command Disallowed (0x0C), which this IUT returns.
         3. Write 0x0009 (90 ms) on the same connection.
         4. Require a successful Command Complete.
 
@@ -1980,7 +2017,7 @@ async def invalid_auth_timeout_for_subrate(tester):
         HCI.TS.p39, 4.10, HCI/CCO/BI-39-C, PDF page 189;
         Core Vol 4, Part E, 7.3.94.
     """
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Host_Feature_Command(
             hci.LeFeature.CONNECTION_SUBRATING_HOST_SUPPORT, 1
         )
@@ -1998,7 +2035,7 @@ async def invalid_auth_timeout_for_subrate(tester):
         llid=LlId.CONTROL,
         check_ack=True,
     )
-    event = await tester.event(hci.HCI_LE_Subrate_Change_Event)
+    event = await tester.ut.event(hci.HCI_LE_Subrate_Change_Event, serving=(link,))
     assert (
         event.status,
         event.connection_handle,
@@ -2008,12 +2045,14 @@ async def invalid_auth_timeout_for_subrate(tester):
         event.supervision_timeout,
     ) == (ErrorCode.SUCCESS, link.handle, 3, 2, 0, 50)
 
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_Write_Authenticated_Payload_Timeout_Command(link.handle, 8),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
+        serving=(link,),
     )
-    result = await tester.command(
-        hci.HCI_Write_Authenticated_Payload_Timeout_Command(link.handle, 9)
+    result = await tester.ut.command(
+        hci.HCI_Write_Authenticated_Payload_Timeout_Command(link.handle, 9),
+        serving=(link,),
     )
     assert result.connection_handle == link.handle
 
@@ -2036,7 +2075,7 @@ async def unsupported_host_feature(tester):
         HCI.TS.p39, 4.10.8, Table 4.47 and Figure 4.107, PDF pages 192-193;
         Core Vol 4, Part E, 7.8.115 and Vol 6, Part B, 4.6.
     """
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Host_Feature_Command(
             hci.LeFeature.CHANNEL_SOUNDING_HOST_SUPPORT, 1
         ),
@@ -2078,10 +2117,14 @@ PROCEDURES |= procedure_cases(
 )
 
 
-async def _expect_frame_space_update_error(tester, command, status):
-    response = await tester.command(command, (ErrorCode.SUCCESS, status))
+async def _expect_frame_space_update_error(tester, command, status, *, serving=()):
+    response = await tester.ut.command(
+        command, (ErrorCode.SUCCESS, status), serving=serving
+    )
     if response.status == ErrorCode.SUCCESS:
-        complete = await tester.event(hci.HCI_LE_Frame_Space_Update_Complete_Event)
+        complete = await tester.ut.event(
+            hci.HCI_LE_Frame_Space_Update_Complete_Event, serving=serving
+        )
         assert complete.connection_handle == command.connection_handle
         assert complete.status == status
 
@@ -2130,7 +2173,7 @@ async def invalid_frame_space_parameters(tester):
         ({'frame_space_min': 1, 'frame_space_max': 0}, invalid),
     ):
         await _expect_frame_space_update_error(
-            tester, command(**(defaults | changes)), status
+            tester, command(**(defaults | changes)), status, serving=(link,)
         )
 
 
@@ -2163,8 +2206,10 @@ def _rate_request(link, **changes):
 
 
 async def _connect_for_rate(tester, *, central=False, peer_host=True, dle=True):
-    await tester.command(hci.HCI_LE_Set_Host_Feature_V2_Command(RATE_HOST_FEATURE, 1))
-    await tester.command(
+    await tester.ut.command(
+        hci.HCI_LE_Set_Host_Feature_V2_Command(RATE_HOST_FEATURE, 1)
+    )
+    await tester.ut.command(
         hci.HCI_LE_Set_Host_Feature_Command(
             hci.LeFeature.CONNECTION_SUBRATING_HOST_SUPPORT, 1
         )
@@ -2188,10 +2233,12 @@ async def _connect_for_rate(tester, *, central=False, peer_host=True, dle=True):
     return link
 
 
-async def _expect_rate_error(tester, command, status):
-    result = await tester.command(command, (ErrorCode.SUCCESS, status))
+async def _expect_rate_error(tester, command, status, *, serving=()):
+    result = await tester.ut.command(
+        command, (ErrorCode.SUCCESS, status), serving=serving
+    )
     if result.status == ErrorCode.SUCCESS:
-        event = await tester.event(RATE_CHANGE)
+        event = await tester.ut.event(RATE_CHANGE, serving=serving)
         assert (event.connection_handle, event.status) == (
             command.connection_handle,
             status,
@@ -2220,7 +2267,10 @@ async def rate_request_requires_peer_host_support(tester, *, central):
     """
     link = await _connect_for_rate(tester, central=central, peer_host=False)
     await _expect_rate_error(
-        tester, _rate_request(link), ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR
+        tester,
+        _rate_request(link),
+        ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR,
+        serving=(link,),
     )
     await link.disconnect()
 
@@ -2256,14 +2306,17 @@ async def invalid_rate_parameters(tester, *, default):
 
     async def reject(status, **changes):
         if default:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Set_Default_Rate_Parameters_Command(
                     **(RATE_PARAMETERS | changes)
                 ),
                 status,
+                serving=(link,),
             )
         else:
-            await _expect_rate_error(tester, _rate_request(link, **changes), status)
+            await _expect_rate_error(
+                tester, _rate_request(link, **changes), status, serving=(link,)
+            )
         await link.exchange()
 
     for changes in (
@@ -2286,8 +2339,8 @@ async def invalid_rate_parameters(tester, *, default):
     ):
         await reject(ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR, **changes)
 
-    rates = await tester.command(
-        hci.HCI_LE_Read_Minimum_Supported_Connection_Interval_Command()
+    rates = await tester.ut.command(
+        hci.HCI_LE_Read_Minimum_Supported_Connection_Interval_Command(), serving=(link,)
     )
     minimum = rates.minimum_supported_connection_interval
     assert 3 <= minimum <= 10
@@ -2325,18 +2378,23 @@ async def rate_request_during_legacy_procedure(tester, *, subrate):
     link = await _connect_for_rate(tester)
     latency = 0x0100
     if subrate:
-        await tester.command(
-            hci.HCI_LE_Subrate_Request_Command(link.handle, 1, 1, latency, 0, 600)
+        await tester.ut.command(
+            hci.HCI_LE_Subrate_Request_Command(link.handle, 1, 1, latency, 0, 600),
+            serving=(link,),
         )
         parameters = await link.control(Opcode.LL_SUBRATE_REQ)
     else:
-        await tester.command(
-            hci.HCI_LE_Connection_Update_Command(link.handle, 8, 8, latency, 600, 0, 0)
+        await tester.ut.command(
+            hci.HCI_LE_Connection_Update_Command(link.handle, 8, 8, latency, 600, 0, 0),
+            serving=(link,),
         )
         parameters = await link.control(Opcode.LL_CONNECTION_PARAM_REQ)
     assert struct.unpack_from('<H', parameters, 5)[0] == latency
     await _expect_rate_error(
-        tester, _rate_request(link, max_latency=1), ErrorCode.COMMAND_DISALLOWED_ERROR
+        tester,
+        _rate_request(link, max_latency=1),
+        ErrorCode.COMMAND_DISALLOWED_ERROR,
+        serving=(link,),
     )
     await link.disconnect()
 
@@ -2385,10 +2443,11 @@ async def rate_request_interval_too_short(tester, *, phy, dle):
         received = await link.control(Opcode.LL_LENGTH_RSP, request)
         rx_octets, rx_time, _, _ = struct.unpack('<HHHH', received[1:])
         octets, time = min(maximum, rx_octets), min(max_time, rx_time)
-        event = await tester.expect(
+        event = await tester.ut.expect(
             lambda event: isinstance(event, hci.HCI_LE_Data_Length_Change_Event)
             and (event.connection_handle, event.max_rx_octets, event.max_rx_time)
-            == (link.handle, octets, time)
+            == (link.handle, octets, time),
+            serving=(link,),
         )
         assert (event.connection_handle, event.max_rx_octets, event.max_rx_time) == (
             link.handle,
@@ -2401,13 +2460,14 @@ async def rate_request_interval_too_short(tester, *, phy, dle):
     )
     interval = (required - 1) // 125
     reason = ErrorCode.UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE_ERROR
-    await tester.command(
+    await tester.ut.command(
         _rate_request(
             link, connection_interval_min=interval, connection_interval_max=interval
         ),
         reason
         if dle
         else (reason, ErrorCode.UNSUPPORTED_LMP_OR_LL_PARAMETER_VALUE_ERROR),
+        serving=(link,),
     )
     await link.disconnect()
 
@@ -2437,12 +2497,13 @@ async def legacy_update_during_rate_request(tester):
         Vol 6, Part B, 5.1.32–5.1.33.
     """
     link = await _connect_for_rate(tester)
-    await tester.command(_rate_request(link, max_latency=0x0100))
+    await tester.ut.command(_rate_request(link, max_latency=0x0100), serving=(link,))
     request = await link.control(Opcode.LL_CONNECTION_RATE_REQ)
     assert struct.unpack_from('<H', request, 9)[0] == 0x0100
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Connection_Update_Command(link.handle, 8, 8, 0x0101, 600, 0, 0),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
+        serving=(link,),
     )
     instant = (link.counter + 7) & LL_EVENT_COUNTER_MASK
     indication = struct.pack(
@@ -2451,7 +2512,7 @@ async def legacy_update_during_rate_request(tester):
     await link.exchange(indication, llid=LlId.CONTROL)
     while link.counter != (instant + 1) & LL_EVENT_COUNTER_MASK:
         await link.exchange()
-    result = await tester.event(RATE_CHANGE)
+    result = await tester.ut.event(RATE_CHANGE, serving=(link,))
     assert (result.connection_handle, result.status, result.connection_interval) == (
         link.handle,
         ErrorCode.SUCCESS,
@@ -2531,23 +2592,21 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES, radio_cases=RADIO_CASES),
 )
 async def test_controller_configuration_commands(
-    hci_dut, identifier, description, procedure, parameters, marks
+    hci_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(hci_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(hci_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES, radio_cases=RADIO_CASES, radio=True),
 )
 async def test_controller_configuration_radio(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

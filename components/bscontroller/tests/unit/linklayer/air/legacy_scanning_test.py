@@ -46,6 +46,7 @@ from tests.unit.linklayer.air.harness import (
     adv_scan_ind,
     hci,
     scan_rsp,
+    scan_window,
 )
 
 ReportType = hci.HCI_LE_Advertising_Report_Event.EventType
@@ -372,13 +373,13 @@ def test_repeated_scan_enable_preserves_pending_scan_response(iut, duplicates):
     scan_legacy(iut, active=True, duplicates=1 - duplicates)
     iut.lt_tx(adv_scan_ind(data=b'ad'))
     iut.lt_tx(scan_rsp(data=b'rsp'))
-    window = iut.link.roles.scanning.run(iut.link.scan, iut.now_us + WINDOW_US)
+    window = scan_window(iut.link, iut.link.scan, iut.now_us + WINDOW_US)
     with iut.pause_radio(window, 'receive', occurrence=2):
         iut.ut_rx_report(event_type=ReportType.ADV_SCAN_IND, data=b'ad')
         iut.lt_rx(PduType.SCAN_REQ)
         iut.ut(hci.HCI_LE_Set_Scan_Enable_Command(1, duplicates))
     iut.ut_rx_report(event_type=ReportType.SCAN_RSP, data=b'rsp')
-    assert iut.ll.scan_parameters.backoff.successes == 1
+    assert iut.ll.discovery.scan_parameters.backoff.successes == 1
     for _ in range(2):
         iut.lt_tx(adv_nonconn_ind(data=b'repeat'))
         iut.run(WINDOW_US)
@@ -402,7 +403,7 @@ def test_scan_response_belongs_to_the_scan_that_sent_the_request(iut, action):
     scan_legacy(iut, active=True)
     iut.lt_tx(adv_scan_ind(data=b'first'))
     iut.lt_tx(scan_rsp(data=b'old'))
-    window = iut.link.roles.scanning.run(iut.link.scan, iut.now_us + WINDOW_US)
+    window = scan_window(iut.link, iut.link.scan, iut.now_us + WINDOW_US)
     with iut.pause_radio(window, 'receive', occurrence=2):
         iut.ut_rx_report(event_type=ReportType.ADV_SCAN_IND, data=b'first')
         iut.lt_rx(PduType.SCAN_REQ)
@@ -422,14 +423,14 @@ def test_scan_response_belongs_to_the_scan_that_sent_the_request(iut, action):
 
     if action == 'disable':
         iut.ut(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
-    assert iut.ll.scan_parameters.backoff.successes == 0
+    assert iut.ll.discovery.scan_parameters.backoff.successes == 0
     iut.lt_tx(adv_scan_ind(data=b'second'))
     iut.lt_tx(scan_rsp(data=b'new'))
     iut.run(WINDOW_US)
     iut.lt_rx(PduType.SCAN_REQ)
     iut.ut_rx_report(event_type=ReportType.ADV_SCAN_IND, data=b'second')
     iut.ut_rx_report(event_type=ReportType.SCAN_RSP, data=b'new')
-    assert iut.ll.scan_parameters.backoff.successes == 1
+    assert iut.ll.discovery.scan_parameters.backoff.successes == 1
     iut.ut_rx_q_is_empty()
 
 
@@ -607,7 +608,7 @@ def test_active_unmatched_response_is_a_failure(iut, response):
     iut.lt_rx(PduType.SCAN_REQ)
     # Only the advertisement is reported; the attempt counts as a failure.
     assert len(iut.reports()) == 1
-    backoff = iut.ll.scan_parameters.backoff
+    backoff = iut.ll.discovery.scan_parameters.backoff
     assert backoff.failures == 1 and backoff.successes == 0
 
 
@@ -632,7 +633,7 @@ def test_active_backoff_doubles_after_two_failures(iut):
         iut.lt_tx(adv_ind())
         iut.run(WINDOW_US)
     assert len(iut.lt_rx_all()) == 2
-    backoff = iut.ll.scan_parameters.backoff
+    backoff = iut.ll.discovery.scan_parameters.backoff
     assert backoff.upper_limit == 2 and 1 <= backoff.count <= 2
 
 
@@ -929,7 +930,7 @@ def test_initiate_sends_connect_ind_and_becomes_central(iut, pdu):
         channel_selection_algorithm=int(bool(pdu[0] & 0x20)),
     )
     iut.ut_rx_q_is_empty()
-    assert not iut.ll.initiating_enabled
+    assert iut.link.initiating is None
 
 
 @pytest.mark.parametrize('spare_us', [-1, 0], ids=['overlaps-acl', 'fits'])
@@ -949,7 +950,7 @@ def test_connect_ind_requires_room_before_acl_reservation(iut, monkeypatch, spar
     iut.lt_tx(advertisement, at=start_us)
 
     initiator = iut.link.initiating
-    iut.call(iut.link.roles.scanning.run(initiator, reservation.start_us))
+    iut.call(scan_window(iut.link, initiator, reservation.start_us))
 
     if spare_us < 0:
         iut.lt_rx_q_is_empty()
@@ -997,7 +998,7 @@ def test_initiate_ignores_ineligible_advertisements(iut, pdu):
     iut.run(WINDOW_US)
     iut.lt_rx_q_is_empty()
     iut.ut_rx_q_is_empty()
-    assert iut.ll.initiating_enabled
+    assert iut.link.initiating is not None
 
 
 @pytest.mark.parametrize('listed', [False, True])
@@ -1124,7 +1125,7 @@ def test_create_connection_validation(iut, changes):
     interval range, timeout too small, and inverted CE length range.
     """
     create_connection(iut, status=ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR, **changes)
-    assert not iut.ll.initiating_enabled
+    assert iut.link.initiating is None
 
 
 def test_scanning_and_initiating_share_the_radio(iut):

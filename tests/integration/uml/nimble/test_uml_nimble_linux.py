@@ -16,15 +16,14 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import AsyncExitStack
 from pathlib import Path
 from shlex import quote
 
 from tests.integration.uml.bumble_peer import (
-    AdvertisingData,
     add_bumble_controller,
-    open_bumble_device,
+    open_bumble_host,
+    scan_for,
 )
 from tests.integration.uml.common import (
     add_uml_controller,
@@ -41,6 +40,15 @@ _LOG_SUBDIR = Path("uml") / "nimble"
 _TIMEOUT = 20.0
 
 
+async def _connect(device, address):
+    """Connect to ``address``, then disconnect; return the connection handle."""
+    connection = await device.connect(address, timeout=_TIMEOUT)
+    try:
+        return connection.handle
+    finally:
+        await connection.disconnect()
+
+
 async def test_uml_nimble_linux_advertises_and_accepts_connection(
     topo: BluetoothTopology,
 ) -> None:
@@ -54,41 +62,17 @@ async def test_uml_nimble_linux_advertises_and_accepts_connection(
     topo.set_channel_attenuation(default_db=45.0)
     await topo.start()
 
-    async with AsyncExitStack() as stack:
-        guest = await open_uml_guest(
-            stack, topo, controller, label="uml_nimble", log_subdir=_LOG_SUBDIR
-        )
-        central = await open_bumble_device(
-            stack,
-            "uml_nimble_central",
-            _BUMBLE_CENTRAL_ADDRESS,
-            central_ctl.hci_sock,
-        )
-        found = asyncio.get_running_loop().create_future()
-
-        def on_advertisement(advertisement) -> None:  # noqa: ANN001
-            name = advertisement.data.get(AdvertisingData.Type.COMPLETE_LOCAL_NAME)
-            if not found.done() and name == _NIMBLE_NAME:
-                found.set_result(advertisement)
-
-        central.on("advertisement", on_advertisement)
-        await central.start_scanning(active=False, filter_duplicates=False)
-        connection = None
-        try:
-            await guest.shell.run(f"{quote(str(nimble))} 0 &")
-
-            advertisement = await asyncio.wait_for(found, timeout=_TIMEOUT)
-            assert (
-                advertisement.address.to_string(with_type_qualifier=False)
-                == _NIMBLE_ADDRESS
+    async def main() -> None:
+        async with AsyncExitStack() as stack:
+            guest = await open_uml_guest(
+                stack, topo, controller, label="uml_nimble", log_subdir=_LOG_SUBDIR
             )
+            central = await open_bumble_host(stack, central_ctl, "uml_nimble_central")
+            scan = await scan_for(central, name=_NIMBLE_NAME, timeout=_TIMEOUT)
+            await guest.shell.run(f"{quote(str(nimble))} 0 &")
+            advertisement = await scan
+            address = advertisement.address
+            assert address.to_string(with_type_qualifier=False) == _NIMBLE_ADDRESS
+            assert await central.call(_connect, address) is not None
 
-            await central.stop_scanning()
-            connection = await central.connect(advertisement.address, timeout=_TIMEOUT)
-            assert connection.handle is not None
-        finally:
-            central.remove_listener("advertisement", on_advertisement)
-            if central.is_scanning:
-                await central.stop_scanning()
-            if connection is not None:
-                await connection.disconnect()
+    await topo.run(main)

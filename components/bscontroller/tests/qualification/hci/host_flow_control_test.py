@@ -6,17 +6,15 @@
 import pytest
 
 from bscontroller import hci
+from tests.qualification.air_tester import Advertiser
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
     procedure_cases,
     verify_case,
 )
-from tests.qualification.tester import (
-    PEER_ADDRESS,
-    adv_pdu,
-    scan_parameters,
-)
+from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.packets import PEER_ADDRESS, adv_pdu
 
 
 async def scanning_event_mask(tester):
@@ -41,8 +39,10 @@ async def scanning_event_mask(tester):
     Observation Setup:
         Configure passive scan parameters before step 1. Inject twenty ADV_IND
         packets, verify that neither legacy nor extended reports are present
-        before step 5, then inject two further advertisements to collect the
-        required reports. Check their addresses and data as well. Disable
+        before step 5. From step 5 on, the Lower Tester advertises on every
+        primary channel each advertising event until the two reports arrive,
+        as the IUT scans one channel at a time. Check their addresses and
+        data as well. Disable
         scanning in a separate postamble after step 6.
 
     Expected Outcome:
@@ -59,31 +59,36 @@ async def scanning_event_mask(tester):
         hci.HCI_LE_Advertising_Report_Event,
         hci.HCI_LE_Extended_Advertising_Report_Event,
     )
-    await tester.command(scan_parameters())
-    await tester.masks(
+    await tester.ut.command(scan_parameters())
+    await tester.ut.masks(
         general=sum(1 << bit for bit in (4, 7, 11, 15, 16, 47, 61)),
         le=((1 << 64) - 1)
         & ~(1 << (hci.HCI_LE_ADVERTISING_REPORT_EVENT - 1))
         & ~(1 << (hci.HCI_LE_EXTENDED_ADVERTISING_REPORT_EVENT - 1)),
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
-    tester.events.clear()
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+    tester.ut.events.clear()
     for _ in range(20):
         await tester.transmit(37, adv_pdu())
     await tester.wait(1000)
-    assert not any(isinstance(event, report_types) for event in tester.events)
-    await tester.command(
+    assert not any(isinstance(event, report_types) for event in tester.ut.events)
+    # The Lower Tester advertises on while the Upper Tester sets the mask.
+    advertiser = Advertiser.legacy(tester, adv_pdu())
+    await tester.ut.command(
         hci.HCI_LE_Set_Event_Mask_Command(
             (1 << (hci.HCI_LE_ADVERTISING_REPORT_EVENT - 1)).to_bytes(8, 'little')
-        )
+        ),
+        serving=(advertiser,),
     )
     for _ in range(2):
-        await tester.transmit(37, adv_pdu())
-        event = await tester.event(hci.HCI_LE_Advertising_Report_Event)
+        event = await tester.ut.event(
+            hci.HCI_LE_Advertising_Report_Event, serving=(advertiser,)
+        )
         assert len(event.reports) == 1
         assert event.reports[0].address == PEER_ADDRESS
         assert event.reports[0].data == b'test'
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+    advertiser.stop()
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
 
 
 PROCEDURES = ProcedureMap()
@@ -100,12 +105,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_host_flow_control(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

@@ -8,13 +8,14 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from shlex import join
 
-from bumble.device import Device, Peer
+from bumble.device import Peer
 from bumble.hci import Address, OwnAddressType
 from bumble.profiles.battery_service import BatteryService, BatteryServiceProxy
 from tests.integration.uml.bumble_peer import (
+    BumbleHost,
     add_bumble_controller,
     advertising_data,
-    open_bumble_device,
+    open_bumble_host,
     wait_for_advertisement,
 )
 from tests.integration.uml.common import (
@@ -23,6 +24,7 @@ from tests.integration.uml.common import (
     require_guest_program,
 )
 
+from bsworld.devices import BSController
 from bsworld.topology import BluetoothTopology
 from bsworld.uml import UmlGuest
 
@@ -33,25 +35,32 @@ _BAS_PERIPHERAL_ADDRESS = "FF:E4:05:1A:8F:FF"
 _LOG_SUBDIR = Path("uml") / "trouble"
 
 
-async def _open_peers(
-    stack: AsyncExitStack,
-    topo: BluetoothTopology,
-    bumble_role: str,
-    *,
-    bumble_address: str = _BUMBLE_CONTROLLER_ADDRESS,
-) -> tuple[UmlGuest, Device]:
+async def _start_topology(
+    topo: BluetoothTopology, bumble_role: str
+) -> tuple[BSController, BSController]:
     trouble_ctl = add_uml_controller(
         topo, _TROUBLE_CONTROLLER_ADDRESS, log_subdir=_LOG_SUBDIR
     )
     bumble_ctl = add_bumble_controller(topo, bumble_role, _BUMBLE_CONTROLLER_ADDRESS)
     topo.set_channel_attenuation(default_db=45.0)
     await topo.start()
+    return trouble_ctl, bumble_ctl
 
+
+async def _open_peers(
+    stack: AsyncExitStack,
+    topo: BluetoothTopology,
+    controllers: tuple[BSController, BSController],
+    bumble_role: str,
+    *,
+    bumble_address: str = _BUMBLE_CONTROLLER_ADDRESS,
+) -> tuple[UmlGuest, BumbleHost]:
+    trouble_ctl, bumble_ctl = controllers
     trouble = await open_uml_guest(
         stack, topo, trouble_ctl, label="trouble", log_subdir=_LOG_SUBDIR
     )
-    bumble = await open_bumble_device(
-        stack, bumble_role, bumble_address, bumble_ctl.hci_sock
+    bumble = await open_bumble_host(
+        stack, bumble_ctl, bumble_role, address=bumble_address
     )
     return trouble, bumble
 
@@ -63,25 +72,16 @@ async def _run_example(guest: UmlGuest, program: Path) -> None:
     )
 
 
-async def test_bumble_reads_and_subscribes_to_trouble_battery_service(
-    topo: BluetoothTopology,
-) -> None:
-    program = require_guest_program(
-        "BSWORLD_UML_TROUBLE_PERIPHERAL_BIN", "/opt/bsworld/trouble/ble_bas_peripheral"
+async def _read_battery_level(channel, device) -> None:
+    """Connect to the TrouBLE peripheral, then read and subscribe to its level."""
+    report = await wait_for_advertisement(device, "Trouble Example")
+    assert report.address == Address(_BAS_PERIPHERAL_ADDRESS)
+    connection = await device.connect(
+        report.address, own_address_type=OwnAddressType.PUBLIC, timeout=15.0
     )
-    async with AsyncExitStack() as stack:
-        trouble, bumble = await _open_peers(stack, topo, "central")
-        await _run_example(trouble, program)
-        await trouble.wait_log(r"\[adv\] advertising$")
-
-        report = await wait_for_advertisement(bumble, "Trouble Example")
-        assert report.address == Address(_BAS_PERIPHERAL_ADDRESS)
-        connection = await bumble.connect(
-            report.address, own_address_type=OwnAddressType.PUBLIC, timeout=15.0
-        )
-        stack.push_async_callback(connection.disconnect)
-        await trouble.wait_log(r"\[adv\] connection established$")
-
+    try:
+        channel.send("connected")
+        await channel.receive()
         service = await Peer(connection).discover_service_and_create_proxy(
             BatteryServiceProxy
         )
@@ -94,6 +94,51 @@ async def test_bumble_reads_and_subscribes_to_trouble_battery_service(
         second = await asyncio.wait_for(notifications.get(), timeout=10.0)
         assert 1 <= first < 100
         assert second == first + 1
+    finally:
+        await connection.disconnect()
+
+
+async def _serve_battery_level(channel, device) -> None:
+    """Serve the Battery Service; notify each level that ``main()`` sends."""
+    battery_level = 73
+    service = BatteryService(lambda _: battery_level)
+    device.add_service(service)
+    await device.start_advertising(
+        own_address_type=OwnAddressType.RANDOM,
+        advertising_data=advertising_data("Bumble Battery"),
+    )
+    try:
+        channel.send("advertising")
+        while (level := await channel.receive()) is not None:
+            battery_level = level
+            await device.notify_subscribers(
+                service.battery_level_characteristic, battery_level
+            )
+    finally:
+        await device.stop_advertising()
+
+
+async def test_bumble_reads_and_subscribes_to_trouble_battery_service(
+    topo: BluetoothTopology,
+) -> None:
+    program = require_guest_program(
+        "BSWORLD_UML_TROUBLE_PERIPHERAL_BIN", "/opt/bsworld/trouble/ble_bas_peripheral"
+    )
+    controllers = await _start_topology(topo, "central")
+
+    async def main() -> None:
+        async with AsyncExitStack() as stack:
+            trouble, bumble = await _open_peers(stack, topo, controllers, "central")
+            await _run_example(trouble, program)
+            await trouble.wait_log(r"\[adv\] advertising$")
+
+            central = bumble.submit(_read_battery_level)
+            assert await central.receive() == "connected"
+            await trouble.wait_log(r"\[adv\] connection established$")
+            central.send("continue")
+            await central
+
+    await topo.run(main)
 
 
 async def test_trouble_reads_and_subscribes_to_bumble_battery_service(
@@ -102,25 +147,25 @@ async def test_trouble_reads_and_subscribes_to_bumble_battery_service(
     program = require_guest_program(
         "BSWORLD_UML_TROUBLE_CENTRAL_BIN", "/opt/bsworld/trouble/ble_bas_central"
     )
-    async with AsyncExitStack() as stack:
-        trouble, bumble = await _open_peers(
-            stack, topo, "peripheral", bumble_address=_BAS_PERIPHERAL_ADDRESS
-        )
-        battery_level = 73
-        service = BatteryService(lambda _: battery_level)
-        bumble.add_service(service)
+    controllers = await _start_topology(topo, "peripheral")
 
-        await bumble.start_advertising(
-            own_address_type=OwnAddressType.RANDOM,
-            advertising_data=advertising_data("Bumble Battery"),
-        )
-        stack.push_async_callback(bumble.stop_advertising)
-        await _run_example(trouble, program)
-        # The example subscribes before its first read.
-        await trouble.wait_log(r"Read value: 73$")
+    async def main() -> None:
+        async with AsyncExitStack() as stack:
+            trouble, bumble = await _open_peers(
+                stack,
+                topo,
+                controllers,
+                "peripheral",
+                bumble_address=_BAS_PERIPHERAL_ADDRESS,
+            )
+            peripheral = bumble.submit(_serve_battery_level)
+            assert await peripheral.receive() == "advertising"
+            await _run_example(trouble, program)
+            # The example subscribes before its first read.
+            await trouble.wait_log(r"Read value: 73$")
+            peripheral.send(74)
+            await trouble.wait_log(r"Got notification: \[74\] \(val: 74\)$")
+            peripheral.send(None)
+            await peripheral
 
-        battery_level = 74
-        await bumble.notify_subscribers(
-            service.battery_level_characteristic, battery_level
-        )
-        await trouble.wait_log(r"Got notification: \[74\] \(val: 74\)$")
+    await topo.run(main)

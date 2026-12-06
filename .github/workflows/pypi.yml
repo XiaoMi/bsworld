@@ -92,9 +92,35 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  install-wheels:
+    name: Install and import the component wheels together
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          python -m venv "$RUNNER_TEMP/wheel-check"
+          check="$RUNNER_TEMP/wheel-check/bin/python"
+          "$check" -m pip install --find-links=dist dist/*.whl
+          "$check" -m pip check
+          "$check" - <<'PY'
+          from bs2g4phy import PhySimulation
+          from bsclock import BabbleSimClock, SimulationEventLoop
+          from bscontroller import RadioController, RadioSession
+          import bsuml
+          PY
+
   publish-bs2g4phy:
     name: Publish bs2g4phy to PyPI
-    needs: build
+    needs: [build, install-wheels]
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'bs2g4phy-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -115,7 +141,7 @@ jobs:
 
   publish-bsclock:
     name: Publish bsclock to PyPI
-    needs: build
+    needs: [build, install-wheels]
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'bsclock-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -136,7 +162,7 @@ jobs:
 
   publish-bscontroller:
     name: Publish bscontroller to PyPI
-    needs: build
+    needs: [build, install-wheels]
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'bscontroller-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -157,7 +183,7 @@ jobs:
 
   publish-bsuml:
     name: Publish bsuml to PyPI
-    needs: build
+    needs: [build, install-wheels]
     if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'bsuml-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15

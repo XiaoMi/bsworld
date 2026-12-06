@@ -12,12 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Controller configuration, transport ownership and failed-start cleanup."""
+"""Controller configuration and the worker it hands to the radio session."""
 
 from __future__ import annotations
-
-import asyncio
-import socket
 
 import pytest
 from bs2g4phy import PhySimulation
@@ -27,36 +24,23 @@ from bsworld.devices import BSController
 
 
 def _controller(tmp_path, *, simulation=None, **options):
-    # The backend assigns hci_snoop_file when it allocates a Controller; a
-    # directly constructed one has to supply it the same way.
-    options.setdefault("hci_snoop_file", tmp_path / "bscontroller" / "hci0.snoop")
     return BSController(
         simulation or PhySimulation("sim", log_dir=tmp_path),
-        socket_dir=tmp_path / "sockets",
+        capture_dir=tmp_path / "bscontroller",
         **options,
     )
 
 
 class Worker:
     instances = []
-    failure = None
 
     def __init__(self, name, address, **options):
         self.name = name
         self.address = address
         self.options = options
         # A distinct worker default detects defaults duplicated by the adapter.
-        self.max_step_us = options.get("max_step_us", 1750)
-        self.closed = False
+        self.inbox_poll_us = options.get("inbox_poll_us", 1750)
         self.instances.append(self)
-
-    async def start(self, endpoint):
-        self.endpoint = endpoint
-
-    async def close(self):
-        self.closed = True
-        if self.failure is not None:
-            raise self.failure
 
 
 @pytest.fixture
@@ -68,133 +52,80 @@ def worker(monkeypatch):
     return Worker
 
 
+@pytest.fixture
+def capture(tmp_path):
+    capture = EllisysCapture(tmp_path / "babblesim" / "ellisys.bttrp")
+    yield capture
+    capture.close()
+
+
 @pytest.mark.parametrize("interval", [0, -1])
 def test_controller_rejects_invalid_worker_interval(tmp_path, interval):
-    with pytest.raises(ValueError, match="max_step_us must be positive"):
-        _controller(tmp_path, max_step_us=interval)
+    with pytest.raises(ValueError, match="inbox_poll_us must be a positive integer"):
+        _controller(tmp_path, inbox_poll_us=interval)
 
 
-async def test_controller_delegates_h4_and_capture_to_worker(tmp_path, worker):
-    rf_capture = tmp_path / "bscontroller" / "radio0.pcapng"
-    ellisys_capture = EllisysCapture(tmp_path / "babblesim" / "ellisys.bttrp")
-    ctl = _controller(
-        tmp_path,
-        public_address="c0:ff:ee:00:00:01",
-        rf_pcap_file=rf_capture,
-        max_step_us=250,
-    )
-    await ctl.start(ellisys_capture=ellisys_capture)
-    instance = worker.instances[0]
-    assert instance.endpoint.dev_id == ctl.controller_dev_id
+async def test_controller_hands_its_settings_and_captures_to_its_worker(
+    tmp_path, worker, capture
+):
+    ctl = _controller(tmp_path, public_address="c0:ff:ee:00:00:01", inbox_poll_us=250)
+
+    instance = ctl.create_worker(capture)
+
+    assert instance is worker.instances[0]
+    assert instance.name == "hci0"
     assert instance.address == "C0:FF:EE:00:00:01"
-    assert instance.max_step_us == 250
-    assert instance.options["hci_snoop_file"] == ctl.hci_snoop_file
-    assert instance.options["hci_socket"] == ctl.hci_sock
-    assert instance.options["rf_pcap_file"] == rf_capture
-    assert instance.options["ellisys_capture"] is ellisys_capture
-    assert ctl.hci_snoop_file == tmp_path / "bscontroller" / "hci0.snoop"
-    await ctl.stop()
-    assert instance.closed
-    await ctl.stop()
+    assert instance.inbox_poll_us == 250
+    assert (
+        instance.options["hci_snoop_file"] == tmp_path / "bscontroller" / "hci0.snoop"
+    )
+    assert instance.options["rf_pcap_file"] == (
+        tmp_path / "bscontroller" / "radio0.pcapng"
+    )
+    assert instance.options["ellisys_capture"] is capture
+    with pytest.raises(RuntimeError, match="already has a worker"):
+        ctl.create_worker(capture)
+    ctl.release_worker()
+    with pytest.raises(RuntimeError, match="not started"):
+        await ctl.host_port()
 
 
-async def test_controller_propagates_worker_failure_during_cleanup(
-    tmp_path, worker, monkeypatch
-):
-    monkeypatch.setattr(worker, "failure", RuntimeError("worker failed"))
+async def test_controller_has_a_default_address_and_no_host_port_before_start(tmp_path):
     ctl = _controller(tmp_path)
-    await ctl.start()
-    with pytest.raises(RuntimeError, match="worker failed"):
-        await ctl.stop()
-    assert worker.instances[0].closed
-    await ctl.stop()
+    assert ctl.address == "F0:F1:F2:00:00:00"
+    with pytest.raises(RuntimeError, match="not started"):
+        await ctl.host_port()
 
 
-async def test_hci_disconnect_drains_output_until_peer_eof(tmp_path):
-    ctl = _controller(tmp_path)
-    loop = asyncio.get_running_loop()
-    host, peer = socket.socketpair()
-    with host, peer:
-        host.setblocking(False)
-        peer.setblocking(False)
-        await loop.sock_sendall(peer, b"queued output")
-        ctl._disconnect_hci(host)
-        try:
-            async with asyncio.timeout(1):
-                assert await loop.sock_recv(peer, 1) == b""
-                await loop.sock_sendall(peer, b"final output")
-                peer.shutdown(socket.SHUT_WR)
-                while host.fileno() != -1:
-                    await asyncio.sleep(0)
-        finally:
-            await ctl.stop()
+def test_controller_preserves_worker_defaults(tmp_path, worker, capture):
+    _controller(tmp_path).create_worker(capture)
+
+    assert "inbox_poll_us" not in worker.instances[0].options
+    assert worker.instances[0].inbox_poll_us == 1750
+    assert worker.instances[0].options["config"] is None
 
 
-async def test_controller_passes_capture_path_and_preserves_worker_defaults(
-    tmp_path, worker
-):
-    path = tmp_path / "application" / "hci0.snoop"
-    ctl = _controller(tmp_path, hci_snoop_file=path)
-    try:
-        await ctl.start()
-        assert worker.instances[0].options == {
-            "hci_snoop_file": path,
-            "hci_socket": ctl.hci_sock,
-        }
-        assert worker.instances[0].max_step_us == 1750
-    finally:
-        await ctl.stop()
-
-
-async def test_controller_start_failure_preserves_existing_path(
-    tmp_path, worker, monkeypatch
-):
-    ctl = _controller(tmp_path)
-    ctl.hci_sock.parent.mkdir(parents=True)
-    ctl.hci_sock.write_text("owned by another endpoint")
-
-    async def fail_start(self, endpoint):
-        raise FileExistsError(ctl.hci_sock)
-
-    monkeypatch.setattr(worker, "start", fail_start)
-    with pytest.raises(FileExistsError):
-        await ctl.start()
-    assert ctl.hci_sock.read_text() == "owned by another endpoint"
-    assert worker.instances[0].closed
-    await ctl.stop()
-
-
-async def test_controllers_have_distinct_default_addresses(tmp_path, worker):
+def test_controllers_have_distinct_default_addresses(tmp_path, worker, capture):
     simulation = PhySimulation("sim", log_dir=tmp_path)
-    first = _controller(tmp_path, simulation=simulation)
-    second = _controller(tmp_path, simulation=simulation)
-    try:
-        await first.start()
-        await second.start()
-        assert len({instance.address for instance in worker.instances}) == 2
-    finally:
-        await first.stop()
-        await second.stop()
+    for _ in range(2):
+        _controller(tmp_path, simulation=simulation).create_worker(capture)
+
+    assert len({instance.address for instance in worker.instances}) == 2
 
 
-async def test_controller_passes_its_config_to_the_worker(tmp_path, worker):
+def test_controller_passes_its_config_to_the_worker(tmp_path, worker, capture):
     """Each Controller's ``ControllerConfig`` reaches its own worker unchanged."""
     from bscontroller import ControllerConfig
 
     first = ControllerConfig(max_connections=1)
     second = ControllerConfig(advertising_set_count=2)
     simulation = PhySimulation("sim", log_dir=tmp_path)
-    controllers = [
-        _controller(tmp_path, simulation=simulation, config=first),
-        _controller(tmp_path, simulation=simulation, config=second),
-    ]
-    try:
-        for ctl in controllers:
-            await ctl.start()
-        assert [i.options["config"] for i in worker.instances] == [first, second]
-    finally:
-        for ctl in controllers:
-            await ctl.stop()
+    for config in (first, second):
+        _controller(tmp_path, simulation=simulation, config=config).create_worker(
+            capture
+        )
+
+    assert [i.options["config"] for i in worker.instances] == [first, second]
 
 
 @pytest.mark.parametrize(

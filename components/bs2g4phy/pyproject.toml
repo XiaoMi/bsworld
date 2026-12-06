@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bs2g4phy"
-version = "0.1.1"
+version = "0.1.2"
 description = "Python interface and runtime for the BabbleSim 2.4 GHz PHY"
 readme = "README.md"
 requires-python = ">=3.11"

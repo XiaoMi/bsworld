@@ -4,7 +4,7 @@
 """NuttX NimBLE Battery Service discovery and notifications with Bumble."""
 
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 import pytest_asyncio
@@ -14,9 +14,9 @@ from bumble.device import Peer
 from bumble.gatt import Characteristic, CharacteristicValue, Service
 from tests.integration.uml.bumble_peer import (
     add_bumble_controller,
-    advertising,
     advertising_data,
-    open_bumble_device,
+    open_bumble_host,
+    start_advertising,
     wait_for_advertisement,
 )
 from tests.integration.uml.common import (
@@ -31,7 +31,8 @@ _BUMBLE_ADDRESS = "C0:FF:EE:20:01:01"
 
 
 @pytest_asyncio.fixture
-async def nimble_peers(topo):
+async def open_nimble_peers(topo):
+    """Start the topology, and return an opener to use inside ``topo.run(main)``."""
     program = require_guest_program(
         "BSWORLD_UML_NUTTX_NIMBLE_BIN", "/opt/bsworld/nuttx-nimble"
     )
@@ -41,39 +42,57 @@ async def nimble_peers(topo):
     topo.set_channel_attenuation(default_db=45.0)
     await topo.start()
 
-    async with AsyncExitStack() as stack:
-        nimble = await open_uml_guest(
-            stack, topo, nimble_controller, label="nimble", log_subdir=log_subdir
-        )
-        await start_nuttx(nimble, program)
-        bumble = await open_bumble_device(
-            stack, "bumble", _BUMBLE_ADDRESS, bumble_controller.hci_sock
-        )
-        yield nimble, bumble, stack
+    @asynccontextmanager
+    async def open_peers():
+        async with AsyncExitStack() as stack:
+            nimble = await open_uml_guest(
+                stack, topo, nimble_controller, label="nimble", log_subdir=log_subdir
+            )
+            await start_nuttx(nimble, program)
+            bumble = await open_bumble_host(stack, bumble_controller, "bumble")
+            yield nimble, bumble
+
+    return open_peers
 
 
-async def test_bumble_discovers_and_subscribes_to_nuttx_battery_service(nimble_peers):
-    nimble, bumble, stack = nimble_peers
-    await nimble.shell.run("bleprph")
-    report = await wait_for_advertisement(bumble, "NuttX NimBLE PRPH")
-    connection = await bumble.connect(report.address)
-    stack.push_async_callback(connection.disconnect)
-    await nimble.wait_log(r"connection established; status=0 handle=\d+")
+async def _read_and_subscribe_to_battery(channel, device):
+    """Connect to the NuttX peripheral, then read and subscribe to its level."""
+    report = await wait_for_advertisement(device, "NuttX NimBLE PRPH")
+    connection = await device.connect(report.address)
+    try:
+        channel.send("connected")
+        await channel.receive()
+        peer = Peer(connection)
+        (service,) = await peer.discover_service(UUID("180F"))
+        (level,) = await service.discover_characteristics([UUID("2A19")])
+        value = await level.read_value()
+        assert len(value) == 1 and 0 <= value[0] <= 100
 
-    peer = Peer(connection)
-    (service,) = await peer.discover_service(UUID("180F"))
-    (level,) = await service.discover_characteristics([UUID("2A19")])
-    value = await level.read_value()
-    assert len(value) == 1 and 0 <= value[0] <= 100
-
-    notifications = asyncio.Queue()
-    await level.subscribe(notifications.put_nowait)
-    value = await asyncio.wait_for(notifications.get(), 10.0)
-    assert len(value) == 1 and 0 <= value[0] <= 100
+        notifications = asyncio.Queue()
+        await level.subscribe(notifications.put_nowait)
+        value = await asyncio.wait_for(notifications.get(), 10.0)
+        assert len(value) == 1 and 0 <= value[0] <= 100
+    finally:
+        await connection.disconnect()
 
 
-async def test_nuttx_discovers_and_subscribes_to_bumble_battery_service(nimble_peers):
-    nimble, bumble, stack = nimble_peers
+async def test_bumble_discovers_and_subscribes_to_nuttx_battery_service(
+    topo, open_nimble_peers
+):
+    async def main():
+        async with open_nimble_peers() as (nimble, bumble):
+            await nimble.shell.run("bleprph")
+            central = bumble.submit(_read_and_subscribe_to_battery)
+            assert await central.receive() == "connected"
+            await nimble.wait_log(r"connection established; status=0 handle=\d+")
+            central.send("continue")
+            await central
+
+    await topo.run(main)
+
+
+async def _serve_battery(channel, device):
+    """Serve the Battery and Alert Notification Services and report writes."""
     writes = asyncio.Queue()
     categories = Characteristic(
         "2A47",
@@ -93,23 +112,47 @@ async def test_nuttx_discovers_and_subscribes_to_bumble_battery_service(nimble_p
         Characteristic.Permissions.READABLE,
         b"\x49",
     )
-    bumble.add_service(Service("1811", [categories, control]))
-    bumble.add_service(Service("180F", [level]))
+    device.add_service(Service("1811", [categories, control]))
+    device.add_service(Service("180F", [level]))
     alert_service = bytes(
         AdvertisingData([data_types.CompleteListOf16BitServiceUUIDs([UUID("1811")])])
     )
-    await stack.enter_async_context(
-        advertising(bumble, data=advertising_data("Bumble Battery") + alert_service)
+    advertiser = await start_advertising(
+        device, data=advertising_data("Bumble Battery") + alert_service
     )
+    try:
+        channel.send("advertising")
+        channel.send(await writes.get())
+        await channel.receive()
+        await device.notify_subscribers(level)
+        await channel.receive()
+    finally:
+        if advertiser.enabled:
+            await advertiser.stop()
+        await advertiser.remove()
 
-    await nimble.shell.run("blecent")
-    await nimble.wait_log(r"name\(complete\)=Bumble Battery")
-    await nimble.wait_log(r"Connection established handle=\d+")
-    await nimble.wait_log(r"Service discovery complete; status=0 conn_handle=\d+")
-    await nimble.wait_log(r"Read complete; status=0 conn_handle=\d+")
-    assert await asyncio.wait_for(writes.get(), 10.0) == bytes((99, 100))
-    await nimble.wait_log(
-        r"Subscribe complete; status=0 conn_handle=\d+ attr_handle=\d+"
-    )
-    await bumble.notify_subscribers(level)
-    await nimble.wait_log(r"notification data: 73")
+
+async def test_nuttx_discovers_and_subscribes_to_bumble_battery_service(
+    topo, open_nimble_peers
+):
+    async def main():
+        async with open_nimble_peers() as (nimble, bumble):
+            server = bumble.submit(_serve_battery)
+            assert await server.receive() == "advertising"
+            await nimble.shell.run("blecent")
+            await nimble.wait_log(r"name\(complete\)=Bumble Battery")
+            await nimble.wait_log(r"Connection established handle=\d+")
+            await nimble.wait_log(
+                r"Service discovery complete; status=0 conn_handle=\d+"
+            )
+            await nimble.wait_log(r"Read complete; status=0 conn_handle=\d+")
+            assert await asyncio.wait_for(server.receive(), 10.0) == bytes((99, 100))
+            await nimble.wait_log(
+                r"Subscribe complete; status=0 conn_handle=\d+ attr_handle=\d+"
+            )
+            server.send("notify")
+            await nimble.wait_log(r"notification data: 73")
+            server.send("done")
+            await server
+
+    await topo.run(main)

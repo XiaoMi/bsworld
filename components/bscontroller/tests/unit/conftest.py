@@ -49,11 +49,20 @@ def connection(controller):
 
 @pytest.fixture
 def endpoints(tmp_path):
+    yield from _pipe_endpoints(tmp_path, blocking=False)
+
+
+@pytest.fixture
+def blocking_endpoints(tmp_path):
+    yield from _pipe_endpoints(tmp_path, blocking=True)
+
+
+def _pipe_endpoints(tmp_path, *, blocking):
     if not hasattr(os, 'pipe2'):
         pytest.skip('FIFO tests require os.pipe2')
     read_request, write_request = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     read_response, write_response = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
-    device = PhyConnection(tmp_path, 0)
+    device = PhyConnection(tmp_path, 0, blocking=blocking)
     device.read_fd, device.write_fd = read_response, write_request
     phy = PhyConnection(tmp_path, 0)
     phy.read_fd, phy.write_fd = read_request, write_response

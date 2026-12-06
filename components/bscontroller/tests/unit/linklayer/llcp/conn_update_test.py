@@ -528,7 +528,7 @@ def test_host_admission_unknown_handle(central):
     Expected:
         - The status is Unknown Connection Identifier.
     """
-    status = central.controller.le_procedures.ll.request_connection_update(
+    status = central.controller.le_procedures.ll.connections.request_connection_update(
         0x0EFF, 24, 24, 0, 100
     )
     assert status == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR

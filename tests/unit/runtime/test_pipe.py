@@ -19,13 +19,13 @@ import os
 from pathlib import Path
 
 import pytest
-from tests.unit.helpers import bind_test_clock
+from tests.unit.helpers import FakeClock, run_on_test_clock
 
 from bsworld.runtime.pipe import LogCapture
 
 
 @pytest.fixture
-async def capture(tmp_path):
+def capture(tmp_path):
     capture = LogCapture.open(tmp_path / "device.log")
     try:
         yield capture
@@ -72,24 +72,28 @@ async def test_wait_log_consumes_each_matching_line_and_records_output(capture) 
     assert capture.log_path.read_bytes() == output
 
 
-async def test_wait_log_wakes_at_the_advance_that_completes_the_line(capture) -> None:
+def test_wait_log_wakes_at_the_advance_that_completes_the_line(capture) -> None:
     capture.log_fh.write(b"prefix target")
 
     def complete_line() -> None:
         capture.log_fh.write(b" suffix\n")
 
-    with bind_test_clock(complete_line) as targets:
-        assert await capture.wait_log(r"target", timeout=1.0) == "prefix target suffix"
+    async def main() -> str:
+        return await capture.wait_log(r"target", timeout=1.0)
 
-    assert len(targets) == 1
+    clock = FakeClock(complete_line)
+    assert run_on_test_clock(main, clock) == "prefix target suffix"
+    assert len(clock.targets) == 1
 
 
-async def test_wait_log_timeout_reports_pattern_and_path(capture) -> None:
+def test_wait_log_timeout_reports_pattern_and_path(capture) -> None:
     capture.log_fh.write(b"first line\nsecond line\n")
 
-    with bind_test_clock(lambda: None):
-        with pytest.raises(TimeoutError) as error:
-            await capture.wait_log(r"missing", timeout=0.05)
+    async def main() -> None:
+        await capture.wait_log(r"missing", timeout=0.05)
+
+    with pytest.raises(TimeoutError) as error:
+        run_on_test_clock(main)
 
     assert "wait_log('missing') timed out after 0.05s" in str(error.value)
     assert str(capture.log_path) in str(error.value)
