@@ -241,7 +241,9 @@ class ConnectionRecord:
         # A numeric LL handle can identify another connection after release. Only
         # the currently published record may refresh its own connection's values.
         if self.controller.le_connections.get(self.handle) is self:
-            current = self.controller.le_procedures.ll.connection_snapshot(self.handle)
+            current = self.controller.le_procedures.ll.connections.connection_snapshot(
+                self.handle
+            )
             if current is not None:
                 self._identity = current
         return self._identity

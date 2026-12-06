@@ -2,11 +2,11 @@
 <!-- SPDX-FileCopyrightText: Copyright 2026 Xiaomi Corporation -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- The content attribute also contains the editable diagrams.net diagram. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="776" viewBox="0 0 1000 776"
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="900" viewBox="0 0 1000 900"
      role="img" aria-labelledby="title description"
-     content="&lt;mxfile host=&quot;app.diagrams.net&quot;&gt;&lt;diagram name=&quot;BSWorld architecture&quot; id=&quot;bsworld-architecture&quot;&gt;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&lt;/diagram&gt;&lt;/mxfile&gt;">
+     content="&lt;mxfile host=&quot;app.diagrams.net&quot;&gt;&lt;diagram name=&quot;BSWorld architecture&quot; id=&quot;bsworld-architecture&quot;&gt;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&lt;/diagram&gt;&lt;/mxfile&gt;">
   <title id="title">BSWorld architecture</title>
-  <desc id="description">BSWorld orchestrates the test topology. Bumble runs in the pytest event loop provided by BSClock and exchanges H4 packets with its Controller. UML guests use the Virtio Bluetooth bridge and the time-travel scheduler. Each BSController worker has its own ControllerEventLoop built on BSClock. BS2G4PHY manages the shared BabbleSim PHY and provides the radio endpoints and the pytest clock.</desc>
+  <desc id="description">The test thread sets up the topology and the PHY, then runs main() with topo.run(main). Each Controller runs in its own thread, radio:hci&lt;N&gt;, on a BSClock ControllerEventLoop on its radio's PHY time. Its Host, a Bumble Device or a UML Guest, runs in the same thread and reaches the Controller through HostPort and HostConnection. A UML Guest's kernel runs in its own process and attaches through BSUML's time-travel calendar and vhost-user Virtio backend, in the Controller thread. main() runs in the simulation thread, simulation:&lt;sim_id&gt;, on a BSClock SimulationEventLoop and its BabbleSimClock, which reaches the PHY through a BS2G4PHY connection that only waits. It drives Hosts through post, call and submit messages, which the Controller reads every inbox_poll_us. BS2G4PHY connects the Controllers and the clock to one shared BabbleSim PHY.</desc>
   <style>
     text { font-family: Arial, Helvetica, sans-serif; }
     .title { fill: #163145; font-size: 24px; font-weight: 700; }
@@ -16,7 +16,6 @@
     .time { fill: #6d4b89; font-size: 16px; font-weight: 700; }
     .radio { fill: #266453; font-size: 16px; font-weight: 700; }
     .setup { fill: #4e616e; font-size: 16px; font-weight: 700; }
-    .dependency { fill: #6d4b89; font-size: 15px; font-weight: 700; }
   </style>
   <defs>
     <marker id="hci-arrow" viewBox="0 0 10 10" refX="9" refY="5"
@@ -35,65 +34,71 @@
             markerWidth="5" markerHeight="5" orient="auto-start-reverse">
       <path d="M 0 0 L 10 5 L 0 10 Z" fill="#647884" />
     </marker>
-    <marker id="dependency-arrow" viewBox="0 0 10 10" refX="9" refY="5"
-            markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#7f5b9b" />
-    </marker>
   </defs>
 
-  <rect id="frame" x="1" y="1" width="998" height="774" rx="18" fill="#ffffff" stroke="#dce5ee" stroke-width="1.5" />
-  <rect id="uml" x="54" y="31" width="894" height="78" rx="11" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
-  <rect id="bsworld" x="54" y="153" width="894" height="121" rx="13" fill="#f5f8fd" stroke="#c6d5e7" stroke-width="1.5" />
-  <rect id="virtio-bridge" x="77" y="199" width="462" height="54" rx="9" fill="#ffffff" stroke="#b9c9df" stroke-width="1.5" />
-  <rect id="guest-scheduler" x="595" y="199" width="330" height="54" rx="9" fill="#fcfaff" stroke="#cbb9dc" stroke-width="1.5" />
-  <rect id="bscontroller" x="54" y="322" width="474" height="130" rx="11" fill="#e8f0fc" stroke="#9eb6d8" stroke-width="1.5" />
-  <rect id="bsclock" x="595" y="322" width="353" height="130" rx="11" fill="#f2ecf8" stroke="#c5b0d7" stroke-width="1.5" />
-  <rect id="pytest-loop" x="613" y="364" width="317" height="72" rx="9" fill="#fcfaff" stroke="#cbb9dc" stroke-width="1.5" />
-  <rect id="bumble" x="630" y="395" width="281" height="32" rx="11" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
-  <rect id="bs2g4phy" x="54" y="511" width="894" height="139" rx="13" fill="#f1f8f4" stroke="#a8cbbc" stroke-width="1.5" />
-  <rect id="radio-port" x="77" y="565" width="462" height="63" rx="9" fill="#ffffff" stroke="#a8cbbc" stroke-width="1.5" />
-  <rect id="clock-port" x="595" y="565" width="330" height="63" rx="9" fill="#fcfaff" stroke="#cbb9dc" stroke-width="1.5" />
-  <rect id="phy" x="54" y="690" width="894" height="65" rx="11" fill="#e5f3eb" stroke="#91bcaa" stroke-width="1.5" />
+  <rect id="frame" x="1" y="1" width="998" height="898" rx="18" fill="#ffffff" stroke="#dce5ee" stroke-width="1.5" />
+  <rect id="uml" x="54" y="31" width="426" height="78" rx="11" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
+  <rect id="test-thread" x="650" y="31" width="298" height="78" rx="11" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
+  <rect id="controller-thread" x="54" y="153" width="426" height="437" rx="13" fill="#f5f8fd" stroke="#c6d5e7" stroke-width="1.5" />
+  <rect id="bsuml" x="77" y="223" width="380" height="63" rx="9" fill="#ffffff" stroke="#b9c9df" stroke-width="1.5" />
+  <rect id="host" x="77" y="309" width="380" height="63" rx="9" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
+  <rect id="bscontroller" x="77" y="416" width="380" height="72" rx="9" fill="#e8f0fc" stroke="#9eb6d8" stroke-width="1.5" />
+  <rect id="controller-loop" x="77" y="504" width="380" height="63" rx="9" fill="#f2ecf8" stroke="#c5b0d7" stroke-width="1.5" />
+  <rect id="simulation-thread" x="650" y="153" width="298" height="437" rx="13" fill="#f5f8fd" stroke="#c6d5e7" stroke-width="1.5" />
+  <rect id="main" x="673" y="309" width="252" height="63" rx="9" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
+  <rect id="simulation-loop" x="673" y="504" width="252" height="63" rx="9" fill="#f2ecf8" stroke="#c5b0d7" stroke-width="1.5" />
+  <rect id="bs2g4phy" x="54" y="634" width="894" height="139" rx="13" fill="#f1f8f4" stroke="#a8cbbc" stroke-width="1.5" />
+  <rect id="radio-port" x="77" y="688" width="380" height="63" rx="9" fill="#ffffff" stroke="#a8cbbc" stroke-width="1.5" />
+  <rect id="clock-port" x="673" y="688" width="252" height="63" rx="9" fill="#fcfaff" stroke="#cbb9dc" stroke-width="1.5" />
+  <rect id="phy" x="54" y="813" width="894" height="65" rx="11" fill="#e5f3eb" stroke="#91bcaa" stroke-width="1.5" />
 
-  <path id="guest-hci" d="M 291 109 L 291 153" fill="none" stroke="#4d6f96" stroke-width="2" marker-start="url(#hci-arrow)" marker-end="url(#hci-arrow)" />
-  <path id="guest-time" d="M 763 109 L 763 153" fill="none" stroke="#7f5b9b" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#time-arrow)" marker-end="url(#time-arrow)" />
-  <path id="world-h4" d="M 291 274 L 291 322" fill="none" stroke="#4d6f96" stroke-width="2" marker-start="url(#hci-arrow)" marker-end="url(#hci-arrow)" />
-  <path id="world-time" d="M 763 274 L 763 322" fill="none" stroke="#7f5b9b" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#time-arrow)" marker-end="url(#time-arrow)" />
-  <path id="worker-loops" d="M 528 350 L 595 350" fill="none" stroke="#7f5b9b" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#dependency-arrow)" />
-  <path id="bumble-h4" d="M 630 412 L 528 412" fill="none" stroke="#4d6f96" stroke-width="2" marker-start="url(#hci-arrow)" marker-end="url(#hci-arrow)" />
-  <path id="phy-setup" d="M 948 224 L 973 224 L 973 537 L 948 537" fill="none" stroke="#647884" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#setup-arrow)" />
-  <path id="radio-port-link" d="M 291 452 L 291 511" fill="none" stroke="#3d7e68" stroke-width="2" marker-start="url(#radio-arrow)" marker-end="url(#radio-arrow)" />
-  <path id="clock-port-link" d="M 763 452 L 763 511" fill="none" stroke="#7f5b9b" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#time-arrow)" marker-end="url(#time-arrow)" />
-  <path id="radio-fifo" d="M 291 650 L 291 690" fill="none" stroke="#3d7e68" stroke-width="2" marker-start="url(#radio-arrow)" marker-end="url(#radio-arrow)" />
-  <path id="clock-fifo" d="M 763 650 L 763 690" fill="none" stroke="#7f5b9b" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#time-arrow)" marker-end="url(#time-arrow)" />
+  <path id="guest-hci" d="M 180 109 L 180 153" fill="none" stroke="#4d6f96" stroke-width="2" marker-start="url(#hci-arrow)" marker-end="url(#hci-arrow)" />
+  <path id="guest-time" d="M 360 109 L 360 153" fill="none" stroke="#7f5b9b" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#time-arrow)" marker-end="url(#time-arrow)" />
+  <path id="run-main" d="M 720 109 L 720 153" fill="none" stroke="#647884" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#setup-arrow)" />
+  <path id="phy-setup" d="M 948 70 L 973 70 L 973 660 L 948 660" fill="none" stroke="#647884" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#setup-arrow)" />
+  <path id="bsuml-host" d="M 180 286 L 180 309" fill="none" stroke="#4d6f96" stroke-width="2" marker-start="url(#hci-arrow)" marker-end="url(#hci-arrow)" />
+  <path id="host-port" d="M 180 372 L 180 416" fill="none" stroke="#4d6f96" stroke-width="2" marker-start="url(#hci-arrow)" marker-end="url(#hci-arrow)" />
+  <path id="host-messages" d="M 673 340 L 480 340" fill="none" stroke="#4d6f96" stroke-width="2" marker-start="url(#hci-arrow)" marker-end="url(#hci-arrow)" />
+  <path id="radio-port-link" d="M 180 590 L 180 634" fill="none" stroke="#3d7e68" stroke-width="2" marker-start="url(#radio-arrow)" marker-end="url(#radio-arrow)" />
+  <path id="clock-port-link" d="M 720 590 L 720 634" fill="none" stroke="#7f5b9b" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#time-arrow)" marker-end="url(#time-arrow)" />
+  <path id="radio-fifo" d="M 180 773 L 180 813" fill="none" stroke="#3d7e68" stroke-width="2" marker-start="url(#radio-arrow)" marker-end="url(#radio-arrow)" />
+  <path id="clock-fifo" d="M 720 773 L 720 813" fill="none" stroke="#7f5b9b" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#time-arrow)" marker-end="url(#time-arrow)" />
 
-  <text class="title" x="501" y="62" text-anchor="middle">UML guests</text>
-  <text class="detail" x="501" y="87" text-anchor="middle">BlueZ · Zephyr · NuttX · NimBLE · TrouBLE</text>
-  <text class="title" x="77" y="183">BSWorld</text>
-  <text class="detail" x="212" y="182">Test topology · Host and UML lifecycle</text>
-  <text class="node" x="308" y="232" text-anchor="middle">Virtio Bluetooth bridge</text>
-  <text class="node" x="760" y="232" text-anchor="middle">UML time-travel scheduler</text>
-  <text class="title" x="291" y="357" text-anchor="middle">BSController</text>
-  <text class="detail" x="291" y="384" text-anchor="middle">One LE Controller worker per Host</text>
-  <text class="detail" x="291" y="414" text-anchor="middle">Independent ControllerEventLoop</text>
-  <text class="title" x="617" y="352">BSClock</text>
-  <text class="node" x="771.5" y="387" text-anchor="middle">pytest event loop</text>
-  <text class="node" x="770.5" y="417" text-anchor="middle">Bumble Host</text>
-  <text class="title" x="77" y="545">BS2G4PHY</text>
-  <text class="detail" x="224" y="544">PhySimulation · device IDs · startup · channel and interference</text>
-  <text class="node" x="308" y="602" text-anchor="middle">PHY transport and BLE modem adapter</text>
-  <text class="node" x="760" y="602" text-anchor="middle">BabbleSim clock</text>
-  <text class="title" x="501" y="719" text-anchor="middle">BabbleSim PHY</text>
-  <text class="detail" x="501" y="741" text-anchor="middle">One shared 2.4 GHz simulation</text>
-  <text class="hci" x="305" y="136">Virtio Bluetooth</text>
-  <text class="time" x="776" y="136">Time-travel socket</text>
-  <text class="hci" x="305" y="303">H4 Unix socket</text>
-  <text class="time" x="776" y="303">Guest deadlines</text>
-  <text class="dependency" x="561.5" y="340" text-anchor="middle">Uses</text>
-  <text class="hci" x="561.5" y="401" text-anchor="middle">H4 Unix</text>
-  <text class="setup" x="959" y="478" text-anchor="end">PHY setup</text>
-  <text class="radio" x="304" y="486">PhyEndpoint</text>
-  <text class="time" x="776" y="495">Pytest time grants</text>
-  <text class="radio" x="304" y="675">Radio FIFO</text>
-  <text class="time" x="776" y="675">Clock FIFO</text>
+  <text class="title" x="267" y="62" text-anchor="middle">UML Guests</text>
+  <text class="detail" x="267" y="87" text-anchor="middle">BlueZ · Zephyr · NuttX · NimBLE · TrouBLE</text>
+  <text class="title" x="799" y="62" text-anchor="middle">Test thread</text>
+  <text class="detail" x="799" y="87" text-anchor="middle">pytest · topology setup and teardown</text>
+  <text class="title" x="77" y="183">Controller thread</text>
+  <text class="detail" x="77" y="207">radio:hci&lt;N&gt; · one per Controller</text>
+  <text class="node" x="267" y="249" text-anchor="middle">BSUML</text>
+  <text class="detail" x="267" y="271" text-anchor="middle">Time-travel calendar · vhost-user Virtio</text>
+  <text class="node" x="267" y="335" text-anchor="middle">Host</text>
+  <text class="detail" x="267" y="357" text-anchor="middle">Bumble Device · UML Guest</text>
+  <text class="title" x="267" y="448" text-anchor="middle">BSController</text>
+  <text class="detail" x="267" y="473" text-anchor="middle">HCI · Link Layer · radio adapter</text>
+  <text class="node" x="267" y="530" text-anchor="middle">ControllerEventLoop</text>
+  <text class="detail" x="267" y="552" text-anchor="middle">BSClock · on its radio's PHY time</text>
+  <text class="title" x="673" y="183">Simulation thread</text>
+  <text class="detail" x="673" y="207">simulation:&lt;sim_id&gt;</text>
+  <text class="node" x="799" y="335" text-anchor="middle">main()</text>
+  <text class="detail" x="799" y="357" text-anchor="middle">Simulation timers · Host calls</text>
+  <text class="node" x="799" y="530" text-anchor="middle">SimulationEventLoop</text>
+  <text class="detail" x="799" y="552" text-anchor="middle">BSClock · on its BabbleSimClock</text>
+  <text class="title" x="77" y="668">BS2G4PHY</text>
+  <text class="detail" x="224" y="667">PhySimulation · device IDs · startup · channel and interference</text>
+  <text class="node" x="267" y="725" text-anchor="middle">PHY transport and BLE modem adapter</text>
+  <text class="node" x="799" y="725" text-anchor="middle">PHY transport · WAIT only</text>
+  <text class="title" x="501" y="842" text-anchor="middle">BabbleSim PHY</text>
+  <text class="detail" x="501" y="864" text-anchor="middle">One shared 2.4 GHz simulation</text>
+  <text class="hci" x="193" y="136">Virtio Bluetooth</text>
+  <text class="time" x="373" y="136">Time-travel socket</text>
+  <text class="setup" x="733" y="136">topo.run(main)</text>
+  <text class="hci" x="193" y="399">HostPort / HostConnection</text>
+  <text class="hci" x="565" y="330" text-anchor="middle">post · call · submit</text>
+  <text class="hci" x="565" y="362" text-anchor="middle">inbox_poll_us</text>
+  <text class="setup" x="959" y="617" text-anchor="end">PHY setup</text>
+  <text class="radio" x="193" y="617">PhyEndpoint</text>
+  <text class="time" x="733" y="617">Time grants</text>
+  <text class="radio" x="193" y="798">Radio FIFO</text>
+  <text class="time" x="733" y="798">Clock FIFO</text>
 </svg>

@@ -25,6 +25,7 @@ from bscontroller.linklayer import (
     PDU_HEADER_SIZE,
     PDU_PREAMBLE_1M_SIZE,
     PDU_PREAMBLE_2M_SIZE,
+    ControlOpcode,
     LlId,
 )
 from bscontroller.radio.base import (
@@ -47,24 +48,27 @@ from tests.qualification.connection import (
     LENGTH_FIELDS,
     MAXIMUM,
     MINIMUM,
-    ErrorCode,
-    Opcode,
-    _check_changed_events,
-    _check_parameters,
-    _connection_event,
-    _effective_lengths,
-    _LengthObserver,
-    _restore_peer,
-    _sequence_bits,
-    _supported_lengths,
+    LengthObserver,
+    check_changed_events,
+    check_parameters,
+    connection_event,
+    data_pdu,
+    effective_lengths,
+    restore_peer,
+    sequence_bits,
+    supported_lengths,
+    wire_event,
 )
-from tests.qualification.link import _data_pdu, _wire_event
-from tests.qualification.peer import change_phy as _change_phy
-from tests.qualification.peer import establish, peer_send
-from tests.qualification.tester import (
+from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+    airtime_us,
 )
+from tests.qualification.peer import change_phy as _change_phy
+from tests.qualification.peer import establish, peer_send
+
+Opcode = ControlOpcode
+ErrorCode = hci.HCI_ErrorCode
 
 PROCEDURES = ProcedureMap()
 
@@ -88,9 +92,11 @@ UNSUPPORTED_REQUEST_ATTEMPTS = 20
 
 async def _data_length(tester, *, central, local, phy):
     """Execute the complete responding or initiating DLE matrix on LE 1M/2M/Coded."""
-    supported = await _supported_lengths(tester)
-    buffer = await tester.command(hci.HCI_LE_Read_Buffer_Size_Command())
-    declared = await tester.command(hci.HCI_LE_Read_Local_Supported_Features_Command())
+    supported = await supported_lengths(tester)
+    buffer = await tester.ut.command(hci.HCI_LE_Read_Buffer_Size_Command())
+    declared = await tester.ut.command(
+        hci.HCI_LE_Read_Local_Supported_Features_Command()
+    )
     coded = bool(
         int.from_bytes(declared.le_features, 'little') & hci.LeFeatureMask.LE_CODED_PHY
     )
@@ -115,8 +121,8 @@ async def _data_length(tester, *, central, local, phy):
     previous = (MINIMUM[2], MINIMUM[3], MINIMUM[0], MINIMUM[1])
     if phy != Phy.LE_1M:
         await _change_phy(tester, link, phy, local=True)
-        current = _effective_lengths(MINIMUM, MINIMUM, link)
-        _check_changed_events(tester, link.handle, previous, current)
+        current = effective_lengths(MINIMUM, MINIMUM, link)
+        check_changed_events(tester, link.handle, previous, current)
         previous = current
     peer = MINIMUM
     requests = 0
@@ -148,8 +154,9 @@ async def _data_length(tester, *, central, local, phy):
     for index, (request, response) in enumerate(rounds, 1):
         tester.output.write(f'DLE ROUND {index} request={request} peer={response}\n')
         if local:
-            result = await tester.command(
-                hci.HCI_LE_Set_Data_Length_Command(link.handle, *request)
+            result = await tester.ut.command(
+                hci.HCI_LE_Set_Data_Length_Command(link.handle, *request),
+                serving=(link,),
             )
             assert result.connection_handle == link.handle
             packet = await link.control(Opcode.LL_LENGTH_REQ, required=False)
@@ -157,8 +164,8 @@ async def _data_length(tester, *, central, local, phy):
                 tester.output.write('DLE ROW OMITTED: no LL_LENGTH_REQ observed\n')
                 continue
             requests += 1
-            dut = _check_parameters(packet, Opcode.LL_LENGTH_REQ, supported)
-            intermediate = _effective_lengths(dut, peer, link)
+            iut = check_parameters(packet, Opcode.LL_LENGTH_REQ, supported)
+            intermediate = effective_lengths(iut, peer, link)
             peer = response
             await link.exchange(
                 bytes([Opcode.LL_LENGTH_RSP]) + LENGTH_FIELDS.pack(*peer),
@@ -166,7 +173,7 @@ async def _data_length(tester, *, central, local, phy):
             )
         else:
             peer = request
-            dut = _check_parameters(
+            iut = check_parameters(
                 await link.control(
                     Opcode.LL_LENGTH_RSP,
                     bytes([Opcode.LL_LENGTH_REQ]) + LENGTH_FIELDS.pack(*peer),
@@ -175,9 +182,9 @@ async def _data_length(tester, *, central, local, phy):
                 supported,
             )
             intermediate = None
-        current = _effective_lengths(dut, peer, link)
+        current = effective_lengths(iut, peer, link)
         await tester.wait(0)
-        _check_changed_events(tester, link.handle, previous, current, intermediate)
+        check_changed_events(tester, link.handle, previous, current, intermediate)
         previous = current
         await _transfer_under_limits(
             tester,
@@ -189,7 +196,7 @@ async def _data_length(tester, *, central, local, phy):
         )
         assert not any(
             isinstance(event, hci.HCI_LE_Data_Length_Change_Event)
-            for event in tester.events
+            for event in tester.ut.events
         ), 'unexpected data-length event during data transfer'
     await link.disconnect(local=True)
     if local and (not requests):
@@ -225,29 +232,30 @@ async def _negotiate_maximum(tester, link, supported):
             time_us = (
                 time_us - PDU_DATA_PAYLOAD_TIME_MIN_US
             ) // 2 + PDU_DATA_PAYLOAD_TIME_MIN_US
-        result = await tester.command(
-            hci.HCI_LE_Set_Data_Length_Command(link.handle, octets, time_us)
+        result = await tester.ut.command(
+            hci.HCI_LE_Set_Data_Length_Command(link.handle, octets, time_us),
+            serving=(link,),
         )
         assert result.connection_handle == link.handle
         if packet := (await link.control(Opcode.LL_LENGTH_REQ, required=False)):
-            dut = _check_parameters(packet, Opcode.LL_LENGTH_REQ, supported)
+            iut = check_parameters(packet, Opcode.LL_LENGTH_REQ, supported)
             await link.exchange(
                 bytes([Opcode.LL_LENGTH_RSP]) + LENGTH_FIELDS.pack(*MAXIMUM),
                 llid=LlId.CONTROL,
             )
             await tester.wait(0)
-            current = _effective_lengths(dut, MAXIMUM, link)
-            _check_changed_events(
-                tester, link.handle, _effective_lengths(MINIMUM, MINIMUM, link), current
+            current = effective_lengths(iut, MAXIMUM, link)
+            check_changed_events(
+                tester, link.handle, effective_lengths(MINIMUM, MINIMUM, link), current
             )
-            return (dut, current)
+            return (iut, current)
     pytest.skip(
         'Inconclusive: no LL_LENGTH_REQ after maximum and intermediate HCI requests'
     )
 
 
 def _payload_limit(phy, octets, time_us):
-    """Unencrypted PDU budget from wire fields, not the DUT's airtime implementation."""
+    """Unencrypted PDU budget from wire fields, not the IUT's airtime implementation."""
     if phy == Phy.LE_CODED:
         overhead = (
             PHY_CODED_FEC1_TIME_US
@@ -311,7 +319,7 @@ async def _transfer_under_limits(
     assert len(chunks) <= buffer_slots
     await tester.wait(0)
     for index, chunk in enumerate(chunks):
-        tester.send(
+        tester.ut.send(
             bytes(
                 hci.HCI_AclDataPacket(
                     link.handle,
@@ -328,7 +336,7 @@ async def _transfer_under_limits(
         )
     received = b''
     for _ in range(64):
-        for packet in await _connection_event(link):
+        for packet in await connection_event(link):
             if packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL:
                 continue
             assert packet.pdu[1] <= tx_octets
@@ -342,11 +350,11 @@ async def _transfer_under_limits(
         if received == data:
             break
     assert received == data
-    for packet in await _connection_event(link):
+    for packet in await connection_event(link):
         assert packet.pdu[0] & PDU_DATA_LLID_MASK != LlId.CONTROL
         assert packet.pdu[1] == 0
     completed = 0
-    while event := tester.take(
+    while event := tester.ut.take(
         lambda event: isinstance(event, hci.HCI_Number_Of_Completed_Packets_Event)
     ):
         assert event.connection_handles == [link.handle]
@@ -362,8 +370,8 @@ async def _transfer_under_limits(
 
 async def _unsupported_peer(tester, *, central, phy):
     """Retain initial limits and bidirectional data after an unsupported LENGTH_REQ."""
-    supported = await _supported_lengths(tester)
-    buffer = await tester.command(hci.HCI_LE_Read_Buffer_Size_Command())
+    supported = await supported_lengths(tester)
+    buffer = await tester.ut.command(hci.HCI_LE_Read_Buffer_Size_Command())
     link = await establish(
         tester,
         central=central,
@@ -372,11 +380,11 @@ async def _unsupported_peer(tester, *, central, phy):
         ),
         interval=48 if phy == Phy.LE_CODED else 24,
     )
-    initial = _effective_lengths(MINIMUM, MINIMUM, link)
+    initial = effective_lengths(MINIMUM, MINIMUM, link)
     if phy != Phy.LE_1M:
         await _change_phy(tester, link, phy, local=True)
-        coded_initial = _effective_lengths(MINIMUM, MINIMUM, link)
-        _check_changed_events(tester, link.handle, initial, coded_initial)
+        coded_initial = effective_lengths(MINIMUM, MINIMUM, link)
+        check_changed_events(tester, link.handle, initial, coded_initial)
         initial = coded_initial
     generator = random.Random(0)
     for attempt in range(UNSUPPORTED_REQUEST_ATTEMPTS):
@@ -392,12 +400,12 @@ async def _unsupported_peer(tester, *, central, phy):
                 )
             )
         )
-        result = await tester.command(
-            hci.HCI_LE_Set_Data_Length_Command(link.handle, *request)
+        result = await tester.ut.command(
+            hci.HCI_LE_Set_Data_Length_Command(link.handle, *request), serving=(link,)
         )
         assert result.connection_handle == link.handle
         if packet := (await link.control(Opcode.LL_LENGTH_REQ, required=False)):
-            _check_parameters(packet, Opcode.LL_LENGTH_REQ, supported)
+            check_parameters(packet, Opcode.LL_LENGTH_REQ, supported)
             await link.exchange(
                 bytes([Opcode.LL_UNKNOWN_RSP, Opcode.LL_LENGTH_REQ]), llid=LlId.CONTROL
             )
@@ -405,7 +413,7 @@ async def _unsupported_peer(tester, *, central, phy):
     else:
         pytest.skip('Inconclusive: no LL_LENGTH_REQ in twenty HCI attempts')
     await tester.wait(0)
-    _check_changed_events(tester, link.handle, initial, initial)
+    check_changed_events(tester, link.handle, initial, initial)
     await _transfer_under_limits(
         tester,
         link,
@@ -416,7 +424,7 @@ async def _unsupported_peer(tester, *, central, phy):
     )
     assert not any(
         isinstance(event, hci.HCI_LE_Data_Length_Change_Event)
-        for event in tester.events
+        for event in tester.ut.events
     )
     await link.disconnect(local=True)
 
@@ -1583,7 +1591,7 @@ async def data_length_update_preserve_parameters_after_a_phy_change(
         Steps 1-13 and verdicts; PDF 973-976, printed 4.3-500..503.
         Core v6.3, Vol 6, Part B, 5.1.9 and 4.5.10.
     """
-    supported = await _supported_lengths(tester)
+    supported = await supported_lengths(tester)
     link = await establish(
         tester,
         central=central,
@@ -1592,8 +1600,8 @@ async def data_length_update_preserve_parameters_after_a_phy_change(
             LOWER_PERIPHERAL_PUBLIC_ADDRESS if central else LOWER_CENTRAL_PUBLIC_ADDRESS
         ),
     )
-    dut, original = await _negotiate_maximum(tester, link, supported)
-    observer = _LengthObserver(tester, link, dut, MAXIMUM, supported)
+    iut, original = await _negotiate_maximum(tester, link, supported)
+    observer = LengthObserver(tester, link, iut, MAXIMUM, supported)
     link.on_receive = observer.receive
     for target in (phy, Phy.LE_1M):
         await _change_phy(tester, link, target, local=True)
@@ -1602,7 +1610,7 @@ async def data_length_update_preserve_parameters_after_a_phy_change(
             await tester.wait(0)
             observer.check()
         observer.check(final=True)
-        preserved = (*observer.dut[2:], *observer.dut[:2])
+        preserved = (*observer.iut[2:], *observer.iut[:2])
         if target == Phy.LE_CODED and any(
             value < PDU_DATA_PAYLOAD_TIME_CODED_MIN_US and value != initial
             for value, initial in zip(preserved[1::2], original[1::2])
@@ -1711,7 +1719,7 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
         Steps 1-10 and verdicts; PDF 976-978, printed 4.3-503..505.
         Source references [8] 5.1.9 and [10] 4.5.10.
     """
-    supported = await _supported_lengths(tester)
+    supported = await supported_lengths(tester)
     link = await establish(
         tester,
         central=central,
@@ -1723,7 +1731,7 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
     payload = random.Random(0).randbytes(supported[2])
     await tester.wait(0)
     for _ in range(2):
-        tester.send(
+        tester.ut.send(
             bytes(
                 hci.HCI_AclDataPacket(
                     link.handle,
@@ -1734,6 +1742,7 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
                 )
             )
         )
+    await link.until_payload()
     held_sn, peer_sn = (link.nesn, link.sn)
     request = bytes([Opcode.LL_LENGTH_REQ]) + LENGTH_FIELDS.pack(*MINIMUM)
     channel = link.channel
@@ -1741,22 +1750,22 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
     def first_reply(packet):
         nonlocal peer_sn
         if central:
-            peer_sn = _sequence_bits(packet)[1]
-            return _data_pdu(peer_sn, held_sn, request, llid=LlId.CONTROL)
-        return _data_pdu(peer_sn, held_sn)
+            peer_sn = sequence_bits(packet)[1]
+            return data_pdu(peer_sn, held_sn, request, llid=LlId.CONTROL)
+        return data_pdu(peer_sn, held_sn)
 
-    first, first_sent = await _wire_event(link, first_reply)
+    first, first_sent = await wire_event(link, first_reply)
     assert first.pdu[0] & PDU_DATA_LLID_MASK == LlId.START
     assert first.pdu[1] == original_limits[0]
     assert first.pdu[PDU_HEADER_SIZE:] == payload[: original_limits[0]]
     origin = first.start_us
     if not central:
-        origin -= link.tx_phy.airtime_us(len(first_sent)) + LL_IFS_US
+        origin -= airtime_us(link.tx_phy, len(first_sent)) + LL_IFS_US
     if not central:
-        peer_sn = _sequence_bits(first)[1]
+        peer_sn = sequence_bits(first)[1]
         await tester.transmit(
             channel,
-            _data_pdu(peer_sn, held_sn, request, llid=LlId.CONTROL),
+            data_pdu(peer_sn, held_sn, request, llid=LlId.CONTROL),
             start_us=first.end_us + LL_IFS_US,
             **link.radio_parameters,
         )
@@ -1765,49 +1774,49 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
         def refuse(packet, index=index):
             nonlocal peer_sn
             if central:
-                assert _sequence_bits(packet)[1] == peer_sn ^ 1
+                assert sequence_bits(packet)[1] == peer_sn ^ 1
                 peer_sn ^= 1
             # A peer Central has not observed the immediate request's ACK yet.
             data = request if not central and index == 1 else b''
-            return _data_pdu(
+            return data_pdu(
                 peer_sn, held_sn, data, llid=LlId.CONTROL if data else LlId.CONTINUATION
             )
 
-        packet, sent = await _wire_event(link, refuse)
-        assert _sequence_bits(packet)[0] == held_sn
+        packet, sent = await wire_event(link, refuse)
+        assert sequence_bits(packet)[0] == held_sn
         if not central:
-            assert _sequence_bits(packet)[1] == peer_sn ^ 1
+            assert sequence_bits(packet)[1] == peer_sn ^ 1
             peer_sn ^= 1
         assert packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.START
         assert packet.pdu[1:] == first.pdu[1:]
         anchor = packet.start_us
         if not central:
-            anchor -= link.tx_phy.airtime_us(len(sent)) + LL_IFS_US
+            anchor -= airtime_us(link.tx_phy, len(sent)) + LL_IFS_US
         assert anchor - origin == (
             index * link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
         )
         assert not any(
             isinstance(event, hci.HCI_Number_Of_Completed_Packets_Event)
-            for event in tester.events
+            for event in tester.ut.events
         )
 
     def acknowledge(packet):
         nonlocal peer_sn
         if central:
-            assert _sequence_bits(packet)[1] == peer_sn ^ 1
+            assert sequence_bits(packet)[1] == peer_sn ^ 1
             peer_sn ^= 1
-        return _data_pdu(peer_sn, held_sn ^ 1)
+        return data_pdu(peer_sn, held_sn ^ 1)
 
-    packet, sent = await _wire_event(link, acknowledge)
-    _restore_peer(link, packet, sent)
+    packet, sent = await wire_event(link, acknowledge)
+    restore_peer(link, packet, sent)
     if packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL:
         response = packet.pdu[PDU_HEADER_SIZE:]
     else:
         response = await link.control(Opcode.LL_LENGTH_RSP)
-    dut = _check_parameters(response, Opcode.LL_LENGTH_RSP, supported)
+    iut = check_parameters(response, Opcode.LL_LENGTH_RSP, supported)
     first_fragment = await link.exchange()
-    current = _effective_lengths(dut, MINIMUM, link)
-    _check_changed_events(tester, link.handle, original_limits, current)
+    current = effective_lengths(iut, MINIMUM, link)
+    check_changed_events(tester, link.handle, original_limits, current)
     remaining = payload[original_limits[0] :] + payload
     assert first_fragment.pdu[0] & PDU_DATA_LLID_MASK == (
         LlId.CONTINUATION if original_limits[0] < len(payload) else LlId.START
@@ -1816,7 +1825,7 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
     assert first_fragment.end_us - first_fragment.start_us <= current[1]
     received = first_fragment.pdu[PDU_HEADER_SIZE:]
     for _ in range(32):
-        for packet in await _connection_event(link):
+        for packet in await connection_event(link):
             assert packet.pdu[0] & PDU_DATA_LLID_MASK != LlId.CONTROL
             assert packet.pdu[1] <= current[0]
             assert packet.end_us - packet.start_us <= current[1]
@@ -1827,7 +1836,7 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
     await link.exchange()
     completed = [
         event
-        for event in tester.events
+        for event in tester.ut.events
         if isinstance(event, hci.HCI_Number_Of_Completed_Packets_Event)
     ]
     assert all(event.connection_handles == [link.handle] for event in completed)
@@ -1918,7 +1927,7 @@ async def data_length_update_invalid_parameters(tester, *, central, phy, report_
         LL.TS.p28, 4.3.7.35, PDF 978-982, Tables 4.3-116/117,
         Figure 4.3-244. Core Vol 6, Part B, 2.4.2, 2.4.2.21, 4.5.10 and 5.1.9.
     """
-    supported = await _supported_lengths(tester)
+    supported = await supported_lengths(tester)
     generator = random.Random(35)
     # Table order is TX first; LENGTH_FIELDS encodes RX first on the wire.
     field_order = (2, 3, 0, 1)
@@ -1961,10 +1970,10 @@ async def data_length_update_invalid_parameters(tester, *, central, phy, report_
             )
             if phy != Phy.LE_1M:
                 await _change_phy(tester, link, phy, local=True)
-            initial = _effective_lengths(MINIMUM, MINIMUM, link)
-            _check_changed_events(tester, link.handle, MINIMUM, initial)
+            initial = effective_lengths(MINIMUM, MINIMUM, link)
+            check_changed_events(tester, link.handle, MINIMUM, initial)
             peer = MAXIMUM if report_change else MINIMUM
-            dut = _check_parameters(
+            iut = check_parameters(
                 await link.control(
                     Opcode.LL_LENGTH_RSP,
                     bytes([Opcode.LL_LENGTH_REQ]) + LENGTH_FIELDS.pack(*peer),
@@ -1972,23 +1981,22 @@ async def data_length_update_invalid_parameters(tester, *, central, phy, report_
                 Opcode.LL_LENGTH_RSP,
                 supported,
             )
-            current = _effective_lengths(dut, peer, link)
-            _check_changed_events(tester, link.handle, initial, current)
+            current = effective_lengths(iut, peer, link)
+            check_changed_events(tester, link.handle, initial, current)
             assert (current != initial) == report_change
             if local:
                 for _ in range(10):
-                    await tester.command(
+                    await tester.ut.command(
                         hci.HCI_LE_Set_Data_Length_Command(
                             link.handle,
                             generator.randint(MINIMUM[2], supported[2]),
                             generator.randint(MINIMUM[3], supported[3]),
-                        )
+                        ),
+                        serving=(link,),
                     )
                     request = await link.control(Opcode.LL_LENGTH_REQ, required=False)
                     if request is not None:
-                        dut = _check_parameters(
-                            request, Opcode.LL_LENGTH_REQ, supported
-                        )
+                        iut = check_parameters(request, Opcode.LL_LENGTH_REQ, supported)
                         break
                 else:
                     pytest.skip(
@@ -2008,7 +2016,7 @@ async def data_length_update_invalid_parameters(tester, *, central, phy, report_
                     continue
                 payload = packet.pdu[PDU_HEADER_SIZE:]
                 if payload[0] in (Opcode.LL_LENGTH_REQ, Opcode.LL_LENGTH_RSP):
-                    _check_parameters(payload, Opcode(payload[0]), supported)
+                    check_parameters(payload, Opcode(payload[0]), supported)
                 elif payload[0] == Opcode.LL_REJECT_EXT_IND:
                     assert payload[1:] == bytes(
                         [opcode, ErrorCode.INVALID_LMP_OR_LL_PARAMETERS_ERROR]
@@ -2019,7 +2027,7 @@ async def data_length_update_invalid_parameters(tester, *, central, phy, report_
                     raise AssertionError(
                         f'unexpected control after faulty length: {payload.hex()}'
                     )
-            while event := tester.take(
+            while event := tester.ut.take(
                 lambda event: isinstance(event, hci.HCI_LE_Data_Length_Change_Event)
             ):
                 assert event.connection_handle == link.handle
@@ -2138,7 +2146,7 @@ async def data_length_update_peer_does_not_support_le_coded_phy(tester, *, centr
         all Steps 1-23 and verdicts; PDF 982-985, printed 4.3-509..512.
         Source references [8] 5.1.9 and [10] 4.5.10.
     """
-    supported = await _supported_lengths(tester)
+    supported = await supported_lengths(tester)
     link = await establish(
         tester,
         central=central,
@@ -2147,7 +2155,7 @@ async def data_length_update_peer_does_not_support_le_coded_phy(tester, *, centr
         ),
     )
     peer = (PDU_DATA_PAYLOAD_SIZE_MAX, PDU_DATA_PAYLOAD_TIME_UNCODED_MAX_US) * 2
-    previous = _effective_lengths(MINIMUM, MINIMUM, link)
+    previous = effective_lengths(MINIMUM, MINIMUM, link)
     for feature_known in (False, True):
         packet = None
         for attempt in range(UNCODED_REQUEST_ATTEMPTS):
@@ -2156,25 +2164,26 @@ async def data_length_update_peer_does_not_support_le_coded_phy(tester, *, centr
             )
             if octets > PDU_DATA_PAYLOAD_SIZE_MAX:
                 break
-            result = await tester.command(
-                hci.HCI_LE_Set_Data_Length_Command(link.handle, octets, supported[3])
+            result = await tester.ut.command(
+                hci.HCI_LE_Set_Data_Length_Command(link.handle, octets, supported[3]),
+                serving=(link,),
             )
             assert result.connection_handle == link.handle
             packet = await link.control(Opcode.LL_LENGTH_REQ, required=False)
             if packet is None:
                 continue
-            dut = _check_parameters(packet, Opcode.LL_LENGTH_REQ, supported)
+            iut = check_parameters(packet, Opcode.LL_LENGTH_REQ, supported)
             if feature_known:
-                assert max(dut[1], dut[3]) <= DLE_CODED_TIME_BOUNDARY_US
+                assert max(iut[1], iut[3]) <= DLE_CODED_TIME_BOUNDARY_US
             await link.exchange(
                 bytes([Opcode.LL_LENGTH_RSP]) + LENGTH_FIELDS.pack(*peer),
                 llid=LlId.CONTROL,
             )
             await tester.wait(0)
-            current = _effective_lengths(dut, peer, link)
+            current = effective_lengths(iut, peer, link)
             if feature_known:
                 assert current == previous
-            _check_changed_events(tester, link.handle, previous, current)
+            check_changed_events(tester, link.handle, previous, current)
             previous = current
             size = _payload_limit(link.tx_phy, current[2], current[3])
             for _ in range(2):
@@ -2194,7 +2203,9 @@ async def data_length_update_peer_does_not_support_le_coded_phy(tester, *, centr
                 Opcode.LL_FEATURE_RSP, bytes([Opcode.LL_FEATURE_REQ]) + features
             )
             assert len(response) == 1 + PDU_CONTROL_FEATURE_SET_SIZE
-        await tester.command(hci.HCI_LE_Read_Remote_Features_Command(link.handle))
+        await tester.ut.command(
+            hci.HCI_LE_Read_Remote_Features_Command(link.handle), serving=(link,)
+        )
         if central:
             await link.control(Opcode.LL_FEATURE_REQ)
             await link.exchange(
@@ -2204,7 +2215,7 @@ async def data_length_update_peer_does_not_support_le_coded_phy(tester, *, centr
             for _ in range(16):
                 if any(
                     isinstance(event, hci.HCI_LE_Read_Remote_Features_Complete_Event)
-                    for event in tester.events
+                    for event in tester.ut.events
                 ):
                     break
                 packet = await link.exchange()
@@ -2215,7 +2226,9 @@ async def data_length_update_peer_does_not_support_le_coded_phy(tester, *, centr
                     await link.exchange(
                         bytes([Opcode.LL_FEATURE_RSP]) + features, llid=LlId.CONTROL
                     )
-        event = await tester.event(hci.HCI_LE_Read_Remote_Features_Complete_Event)
+        event = await tester.ut.event(
+            hci.HCI_LE_Read_Remote_Features_Complete_Event, serving=(link,)
+        )
         assert (
             event.status == hci.HCI_ErrorCode.SUCCESS
             and event.connection_handle == link.handle
@@ -2226,7 +2239,7 @@ async def data_length_update_peer_does_not_support_le_coded_phy(tester, *, centr
         )
     assert not any(
         isinstance(event, hci.HCI_LE_Data_Length_Change_Event)
-        for event in tester.events
+        for event in tester.ut.events
     )
     await link.disconnect(local=True)
 
@@ -2255,12 +2268,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_data_length(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

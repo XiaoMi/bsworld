@@ -202,7 +202,7 @@ def test_load_reads_a_json_file(tmp_path):
 def test_template_round_trips_to_the_defaults():
     """The JSON template lists every field and reloads to the defaults.
 
-    Purpose: Verify that the template printed by ``bscontroller config`` is a
+    Purpose: Verify that the template from ``ControllerConfig.template()`` is a
     complete, valid starting point for a user file.
 
     Steps:

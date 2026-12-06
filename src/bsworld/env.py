@@ -12,10 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Path / env resolution for bsworld.
+"""Run ID, output paths and the BabbleSim location for one test session.
 
-A single Env instance is created per pytest run and threaded through every
-backend, build, and runtime module.
+The pytest plugin creates one Env per session and passes it to each topology.
 """
 
 from __future__ import annotations

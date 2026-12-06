@@ -42,8 +42,9 @@ async def enhanced_read_transmit_power(tester):
         PDF pages 292-293; Core Vol 4, Part E, Section 7.8.117.
     """
     link = await establish(tester)
-    result = await tester.command(
-        hci.HCI_LE_Enhanced_Read_Transmit_Power_Level_Command(link.handle, 1)
+    result = await tester.ut.command(
+        hci.HCI_LE_Enhanced_Read_Transmit_Power_Level_Command(link.handle, 1),
+        serving=(link,),
     )
     assert result.connection_handle == link.handle
     assert result.phy == 1
@@ -70,9 +71,10 @@ async def enhanced_read_power_unknown_handle(tester):
         PDF page 293; Core Vol 4, Part E, Section 7.8.117.
     """
     link = await establish(tester)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Enhanced_Read_Transmit_Power_Level_Command(link.handle + 1, 1),
         ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+        serving=(link,),
     )
     await link.disconnect()
 
@@ -98,7 +100,11 @@ async def read_remote_power_unknown_handle(tester):
     """
     link = await establish(tester)
     await expect_remote_power_read_error(
-        tester, link.handle + 1, 1, ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
+        tester,
+        link.handle + 1,
+        1,
+        ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+        serving=(link,),
     )
     await link.disconnect()
 
@@ -136,12 +142,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_power_control(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Coloured stdout logging that tees into the active test log file."""
+"""Log lines on stdout and warnings on stderr, copied to the active test log.
+
+Warnings are yellow when stderr is a terminal.
+"""
 
 from __future__ import annotations
 
@@ -64,10 +67,4 @@ def log(msg: str, *, tag: str = "bsworld") -> None:
 def warn(msg: str) -> None:
     line = f"{_now()} [bsworld][WARN] {msg}\n"
     print(_wrap("33", line), end="", file=sys.stderr, flush=True)
-    _tee(line)
-
-
-def err(msg: str) -> None:
-    line = f"{_now()} [bsworld][ERROR] {msg}\n"
-    print(_wrap("31", line), end="", file=sys.stderr, flush=True)
     _tee(line)

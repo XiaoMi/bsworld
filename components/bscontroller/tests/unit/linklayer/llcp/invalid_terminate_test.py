@@ -23,7 +23,6 @@ same; a few drive the real ConnectionEvent loop directly.
 import pytest
 
 from bscontroller.linklayer import (
-    LL_CONN_INTERVAL_UNIT_US,
     LL_SUPERVISION_TIMEOUT_UNIT_US,
     PDU_DATA_MD_MASK,
     PDU_DATA_NESN_MASK,
@@ -462,12 +461,12 @@ def test_central_terminate_ack_respects_md(central, more):
     central.radio.incoming.append(
         Received(packet + terminate_ind(REMOTE), -45, 1480, 1592, True)
     )
-    central.loop.run_until_complete(connection.advance_to_us(LL_CONN_INTERVAL_UNIT_US))
+    central.loop.run_until_complete(connection.run_event())
     assert connection.closed == more
     assert len(central.radio.sent) == (2 if more else 1)
     if not more:
         anchor = connection.anchor_us
-        central.loop.run_until_complete(connection.advance_to_us(anchor))
+        central.loop.run_until_complete(connection.run_event())
         assert connection.closed and central.radio.sent[-1][0] == anchor
     assert central.radio.sent[-1][2][0] & PDU_DATA_NESN_MASK
     central.ut_rx(DISCONNECTED, reason=REMOTE)
@@ -485,7 +484,7 @@ def test_disconnect_unknown_handle(central):
     Expected:
         - The call returns UNKNOWN_CONNECTION_IDENTIFIER.
     """
-    service = central.controller.le_procedures.ll
+    service = central.controller.le_procedures.ll.connections
     assert (
         service.disconnect(0x0EFF, REMOTE)
         == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR

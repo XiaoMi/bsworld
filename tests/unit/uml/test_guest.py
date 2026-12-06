@@ -6,6 +6,9 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from zlib import crc32
@@ -13,18 +16,45 @@ from zlib import crc32
 import pytest
 from bsuml import timetravel
 
+from bsworld.errors import BSWorldSetupError
+from bsworld.remote import submit
 from bsworld.topology import BluetoothTopology
-from bsworld.uml import UmlGuest
 from bsworld.uml import guest as guest_module
+from bsworld.uml.guest import GuestRuntime, UmlGuest
 from bsworld.uml.scheduler import TimeTravelScheduler
+
+LINK = SimpleNamespace(
+    attach=lambda sink: SimpleNamespace(
+        close=lambda: None, on_packet=lambda packet: None
+    )
+)
+
+
+@contextmanager
+def booted(guest):
+    """Run a guest on the test's loop, as its Controller's loop would."""
+    guest.boot(LINK)
+    try:
+        yield guest
+    except BaseException as error:
+        guest.close(error)
+        raise
+    else:
+        guest.close()
+
+
+def run_on_test_loop(monkeypatch):
+    """Make every Controller's loop the running loop, at simulation time 0."""
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "now_us", 0, raising=False)
 
 
 @pytest.fixture
-def model_guest(tmp_path, unit_env, monkeypatch):
+async def model_guest(tmp_path, unit_env, monkeypatch):
     topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
     controller = topo.add_controller()
+    run_on_test_loop(monkeypatch)
     events = []
-    clock = SimpleNamespace(now_us=0)
     proc = SimpleNamespace(alive=lambda: True)
 
     class Scheduler(TimeTravelScheduler):
@@ -35,13 +65,6 @@ def model_guest(tmp_path, unit_env, monkeypatch):
         def stop(self):
             events.append("unschedule")
             super().stop()
-
-    def claim(guest):
-        events.append("claim")
-        return clock
-
-    def release(guest):
-        events.append("release")
 
     class Calendar:
         request_ns = next_ns = None
@@ -70,7 +93,8 @@ def model_guest(tmp_path, unit_env, monkeypatch):
         has_notifications = False
         notifications_pending = False
 
-        def __init__(self, state_dir, name, hci_path, log):
+        def __init__(self, state_dir, name, link, log, *, on_input, on_failure):
+            assert link is LINK
             self.arguments = (
                 f"virtio_uml.device={name}.bt:40",
                 f"virtio_uml.device={name}.con:3",
@@ -85,13 +109,10 @@ def model_guest(tmp_path, unit_env, monkeypatch):
         def service(self, readable, writable):
             pass
 
-        def close(self, *, disconnect_hci):
-            assert disconnect_hci == controller._disconnect_hci
+        def close(self):
             events.append("close devices")
 
     def spawn(name, command, **options):
-        assert not options.get("pass_fds")
-        assert not options.get("stdin")
         assert f"virtio_uml.device=uml-{controller.controller_dev_id}.bt:40" in command
         assert f"virtio_uml.device=uml-{controller.controller_dev_id}.con:3" in command
         events.append("spawn")
@@ -104,24 +125,29 @@ def model_guest(tmp_path, unit_env, monkeypatch):
     monkeypatch.setattr(guest_module, "TimeTravelCalendar", Calendar)
     monkeypatch.setattr(guest_module, "GuestVirtio", Devices)
     monkeypatch.setattr(guest_module, "TimeTravelScheduler", Scheduler)
-    monkeypatch.setattr(topo, "_claim_uml_guest", claim)
-    monkeypatch.setattr(topo, "_release_uml_guest", release)
     monkeypatch.setattr(topo.pm, "spawn", spawn)
     monkeypatch.setattr(topo.pm, "stop", stop)
-    guest = UmlGuest(
-        topo, controller, kernel=tmp_path / "linux", init="/init", label="g"
+    guest = GuestRuntime(
+        controller,
+        state_dir=topo.bsim.socket_dir,
+        log_dir=topo.test_log_dir,
+        processes=topo.pm,
+        kernel=tmp_path / "linux",
+        init="/init",
+        label="g",
     )
-    return guest, events, Calendar
+    yield guest, events, Calendar
+    await topo.stop()
 
 
 async def test_guest_passes_label_derived_seed(model_guest, monkeypatch) -> None:
     guest, _, _ = model_guest
     monkeypatch.setenv("UML_RANDOM_SEED", "0")
     monkeypatch.delenv("LD_PRELOAD", raising=False)
-    spawn = Mock(wraps=guest.topo.pm.spawn)
-    monkeypatch.setattr(guest.topo.pm, "spawn", spawn)
+    spawn = Mock(wraps=guest.processes.spawn)
+    monkeypatch.setattr(guest.processes, "spawn", spawn)
 
-    with guest:
+    with booted(guest):
         env = spawn.call_args.kwargs["env"]
 
     assert env["UML_RANDOM_SEED"] == str(crc32(guest.label.encode()))
@@ -132,36 +158,42 @@ async def test_guest_passes_label_derived_seed(model_guest, monkeypatch) -> None
 async def test_guest_stops_process_before_closing_calendar(model_guest) -> None:
     guest, events, _ = model_guest
 
-    with guest:
-        assert events == [
-            "claim",
-            "listen",
-            "listen devices",
-            "spawn",
-            "connect",
-            "schedule",
-        ]
+    with booted(guest):
+        assert events == ["listen", "listen devices", "spawn", "connect", "schedule"]
         capture = guest._pipe
 
-    assert events[6:] == [
+    assert events[5:] == [
         "stop process",
         "unschedule",
         "close calendar",
         "close devices",
-        "release",
     ]
     assert capture.read_fd is None
+    guest.send_shell(["echo closed"])
     with pytest.raises(RuntimeError, match="shell input is not available"):
-        await guest.shell.run("echo closed")
+        guest._raise_shell_error()
 
 
 async def test_guest_routes_shell_input_to_virtio(model_guest) -> None:
     guest, events, _ = model_guest
 
-    with guest:
-        await guest.shell.run_many(("echo first", "echo second"))
+    with booted(guest):
+        guest.send_shell(("echo first", "echo second"))
 
         assert events[-2:] == [b"echo first\necho second\n", "input ready"]
+
+
+async def test_failed_console_input_is_raised_by_the_next_wait(model_guest) -> None:
+    guest, _, _ = model_guest
+
+    def closed_console(payload):
+        raise BrokenPipeError("console closed")
+
+    with booted(guest):
+        guest._devices.write_console = closed_console
+        guest.send_shell(["echo lost"])
+        with pytest.raises(RuntimeError, match="shell input is closed"):
+            await guest.wait_log("never", timeout=1)
 
 
 async def test_guest_rolls_back_a_spawned_process_after_handshake_failure(
@@ -175,10 +207,9 @@ async def test_guest_rolls_back_a_spawned_process_after_handshake_failure(
     monkeypatch.setattr(calendar, "connect", fail_connect)
 
     with pytest.raises(TimeoutError, match="handshake did not complete"):
-        guest.start()
+        guest.boot(LINK)
 
     assert events == [
-        "claim",
         "listen",
         "listen devices",
         "spawn",
@@ -186,27 +217,25 @@ async def test_guest_rolls_back_a_spawned_process_after_handshake_failure(
         "unschedule",
         "close calendar",
         "close devices",
-        "release",
     ]
-    assert list(guest.topo.test_log_dir.rglob("*.fifo")) == []
-    assert guest.shell._proc is None
+    assert list(guest.log_dir.rglob("*.fifo")) == []
 
 
 async def test_guest_context_reports_unconsumed_calendar_failure(model_guest) -> None:
     guest, _, _ = model_guest
 
     with pytest.raises(TimeoutError, match="Guest did not yield"):
-        with guest:
+        with booted(guest):
             guest._calendar.on_failure(TimeoutError("Guest did not yield"))
 
-    guest.stop()
+    guest.close()
 
 
 async def test_guest_context_reports_exit_before_calendar_callback(model_guest) -> None:
     guest, _, _ = model_guest
 
     with pytest.raises(EOFError, match="UML guest exited unexpectedly"):
-        with guest:
+        with booted(guest):
             guest._proc.alive = lambda: False
 
 
@@ -214,7 +243,7 @@ async def test_guest_context_preserves_body_failure(model_guest) -> None:
     guest, _, _ = model_guest
 
     with pytest.raises(AssertionError, match="original assertion") as exc_info:
-        with guest:
+        with booted(guest):
             guest._calendar.on_failure(TimeoutError("Guest did not yield"))
             raise AssertionError("original assertion")
 
@@ -229,7 +258,7 @@ async def test_guest_reports_a_calendar_socket_failure_once(
         guest_module, "TimeTravelCalendar", timetravel.TimeTravelCalendar
     )
     monkeypatch.setattr(timetravel, "UML_TIMEOUT", 1)
-    spawn = guest.topo.pm.spawn
+    spawn = guest.processes.spawn
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(1)
@@ -245,9 +274,9 @@ async def test_guest_reports_a_calendar_socket_failure_once(
             peer.sendall(timetravel._MESSAGE.pack(timetravel._Op.WAIT, 1, 0))
             return spawn(name, command, cwd=cwd, **options)
 
-        monkeypatch.setattr(guest.topo.pm, "spawn", connect_peer)
+        monkeypatch.setattr(guest.processes, "spawn", connect_peer)
 
-        with guest:
+        with booted(guest):
             result = asyncio.create_task(guest.wait_log("ready", timeout=1))
             await asyncio.sleep(0)
             peer.shutdown(socket.SHUT_WR)
@@ -261,38 +290,94 @@ async def test_failed_launch_releases_guest_resources(
 ) -> None:
     topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
     controller = topo.add_controller()
-    socket_dir = controller.hci_sock.parent
-    monkeypatch.setattr(type(topo.bsim), "clock", SimpleNamespace(now_us=0))
-    topo._event_loop = asyncio.get_running_loop()
-    topo._started = True
+    socket_dir = topo.bsim.socket_dir
+    run_on_test_loop(monkeypatch)
 
-    guest = UmlGuest(
-        topo, controller, kernel=tmp_path / "linux", init="/init", label="g"
+    guest = GuestRuntime(
+        controller,
+        state_dir=topo.bsim.socket_dir,
+        log_dir=topo.test_log_dir,
+        processes=topo.pm,
+        kernel=tmp_path / "linux",
+        init="/init",
+        label="g",
     )
 
     for _ in range(2):
-        with pytest.raises(FileNotFoundError):
-            guest.start()
+        with pytest.raises(BSWorldSetupError, match="missing executable"):
+            guest.boot(LINK)
         assert list(socket_dir.iterdir()) == []
         assert list(topo.test_log_dir.rglob("*.fifo")) == []
 
 
-async def test_second_guest_cannot_claim_an_active_controller(
+def uml_guest(topo, controller, label):
+    return UmlGuest(topo, controller, kernel=Path("/linux"), init="/init", label=label)
+
+
+async def test_topology_runs_one_guest_per_label_and_controller(
+    tmp_path, unit_env
+) -> None:
+    topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
+    controller, other_controller = topo.add_controller(), topo.add_controller()
+    topo._simulation_loop = asyncio.get_running_loop()
+    first = uml_guest(topo, controller, "first")
+    topo._attach_uml_guest(first)
+
+    with pytest.raises(ValueError, match="Controller is already attached"):
+        topo._attach_uml_guest(uml_guest(topo, controller, "second"))
+    with pytest.raises(ValueError, match="label is already in use"):
+        topo._attach_uml_guest(uml_guest(topo, other_controller, "first"))
+
+    topo._detach_uml_guest(first)
+    topo._attach_uml_guest(uml_guest(topo, controller, "second"))
+
+
+async def test_guest_starts_only_inside_run_on_its_topology(tmp_path, unit_env) -> None:
+    topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
+    other = BluetoothTopology(unit_env, "other", tmp_path / "other")
+    controller = topo.add_controller()
+
+    with pytest.raises(RuntimeError, match=r"inside topo.run\(main\)"):
+        topo._attach_uml_guest(uml_guest(topo, controller, "early"))
+    topo._simulation_loop = asyncio.get_running_loop()
+    with pytest.raises(ValueError, match="does not belong to this topology"):
+        topo._attach_uml_guest(uml_guest(topo, other.add_controller(), "foreign"))
+
+
+async def test_guest_handle_tracks_the_guest_until_it_stops(
     tmp_path, unit_env, monkeypatch
 ) -> None:
     topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
     controller = topo.add_controller()
-    monkeypatch.setattr(type(topo.bsim), "clock", SimpleNamespace(now_us=0))
-    topo._event_loop = asyncio.get_running_loop()
-    topo._started = True
-    first, second = (
-        UmlGuest(topo, controller, kernel=tmp_path / "linux", init="/init", label=label)
-        for label in ("first", "second")
-    )
-    topo._claim_uml_guest(first)
+    topo._simulation_loop = asyncio.get_running_loop()
+    calls = []
 
-    try:
-        with pytest.raises(ValueError, match="Controller is already attached"):
-            second.start()
-    finally:
-        first.stop()
+    # The Controller's loop is this loop.
+    loop = asyncio.get_running_loop()
+    worker = SimpleNamespace(
+        post=loop.call_soon,
+        call=lambda function, *args: asyncio.ensure_future(function(*args)),
+    )
+    monkeypatch.setattr(controller, "submit", partial(submit, worker))
+    monkeypatch.setattr(controller, "host_port", lambda: asyncio.sleep(0, LINK))
+    guest = uml_guest(topo, controller, "g")
+
+    def fail_start(link):
+        calls.append("boot")
+        raise TimeoutError("boot timed out")
+
+    monkeypatch.setattr(guest._runtime, "boot", fail_start)
+    monkeypatch.setattr(guest._runtime, "close", lambda error: calls.append(error))
+    with pytest.raises(TimeoutError, match="boot timed out") as failure:
+        await guest.start()
+    # A failed start still stops the guest, with the failure, and releases it.
+    assert calls[0] == "boot"
+    assert type(calls[1]) is TimeoutError and str(calls[1]) == str(failure.value)
+    assert topo._uml_guests == []
+
+    calls.clear()
+    monkeypatch.setattr(guest._runtime, "boot", lambda link: calls.append("boot"))
+    async with guest:
+        assert topo._uml_guests == [guest]
+    assert calls == ["boot", None]
+    assert topo._uml_guests == []

@@ -24,7 +24,7 @@ class LePowerControlCommands(LeControllerContext):
 
     def on_hci_le_enhanced_read_transmit_power_level_command(self, command):
         """Read the per-PHY local ACL power (Core Vol 4, Part E, 7.8.117)."""
-        status, current, maximum = self.ll.read_local_transmit_power(
+        status, current, maximum = self.ll.connections.read_local_transmit_power(
             command.connection_handle, command.phy
         )
         return hci.HCI_LE_Enhanced_Read_Transmit_Power_Level_ReturnParameters(
@@ -33,13 +33,13 @@ class LePowerControlCommands(LeControllerContext):
 
     def on_hci_le_read_remote_transmit_power_level_command(self, command):
         """Request the peer's transmit power (Core Vol 4, Part E, 7.8.118)."""
-        return self.ll.read_remote_transmit_power(
+        return self.ll.connections.read_remote_transmit_power(
             command.connection_handle, command.phy
         )
 
     def on_hci_le_set_path_loss_reporting_parameters_command(self, command):
         """Configure report boundaries and dwell time (Core Vol 4, Part E, 7.8.119)."""
-        status = self.ll.set_path_loss_parameters(
+        status = self.ll.connections.set_path_loss_parameters(
             command.connection_handle,
             command.high_threshold,
             command.high_hysteresis,
@@ -53,7 +53,7 @@ class LePowerControlCommands(LeControllerContext):
 
     def on_hci_le_set_path_loss_reporting_enable_command(self, command):
         """Control reports for this ACL (Core Vol 4, Part E, 7.8.120)."""
-        status = self.ll.set_path_loss_enabled(
+        status = self.ll.connections.set_path_loss_enabled(
             command.connection_handle, command.enable
         )
         return hci.HCI_StatusAndConnectionHandleReturnParameters(
@@ -62,7 +62,7 @@ class LePowerControlCommands(LeControllerContext):
 
     def on_hci_le_set_transmit_power_reporting_enable_command(self, command):
         """Select local and remote reports (Core Vol 4, Part E, 7.8.121)."""
-        status = self.ll.set_transmit_power_reporting(
+        status = self.ll.connections.set_transmit_power_reporting(
             command.connection_handle, command.local_enable, command.remote_enable
         )
         return hci.HCI_StatusAndConnectionHandleReturnParameters(

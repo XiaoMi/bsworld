@@ -13,11 +13,11 @@ import pytest
 
 from bscontroller import hci
 from bscontroller.linklayer import ControlOpcode
-from tests.qualification.peer import LongControlPeer, establish
-from tests.qualification.tester import (
+from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
 )
+from tests.qualification.peer import LongControlPeer, establish
 
 MINIMUM = (27, 328, 27, 328)
 MAXIMUM = (251, 17040, 251, 17040)
@@ -43,7 +43,7 @@ async def long_control_link(tester, *, central, delay=0, lengths=MINIMUM):
 
 
 @pytest.mark.parametrize('delay', [0, 1_000_000])
-async def test_central_feature_exchange_completes_before_inconclusive(air_dut, delay):
+async def test_central_feature_exchange_completes_before_inconclusive(air_iut, delay):
     """Complete the autonomous Central exchange before ending Inconclusive.
 
     Purpose:
@@ -59,17 +59,21 @@ async def test_central_feature_exchange_completes_before_inconclusive(air_dut, d
         - The selected delay elapses and the IUT completes Feature Exchange
           successfully before the peer ends Inconclusive.
     """
-    link = await long_control_link(air_dut, central=True, delay=delay)
-    await air_dut.command(hci.HCI_LE_Read_Remote_Features_Command(link.handle))
+    link = await long_control_link(air_iut, central=True, delay=delay)
+    await air_iut.ut.command(
+        hci.HCI_LE_Read_Remote_Features_Command(link.handle), serving=(link,)
+    )
     with pytest.raises(pytest.skip.Exception, match='Inconclusive'):
         await link.exchange()
     assert link.feature_request is not None
-    assert air_dut.radio.now_us - link.feature_request >= delay
-    event = await air_dut.event(hci.HCI_LE_Read_Remote_Features_Complete_Event)
+    assert air_iut.radio.now_us - link.feature_request >= delay
+    event = await air_iut.ut.event(
+        hci.HCI_LE_Read_Remote_Features_Complete_Event, serving=(link,)
+    )
     assert event.status == 0 and event.connection_handle == link.handle
 
 
-async def test_peripheral_feature_exchange_is_rejected(air_dut):
+async def test_peripheral_feature_exchange_is_rejected(air_iut):
     """Reject a Peripheral Feature Request when peer features are unavailable.
 
     Purpose:
@@ -83,16 +87,20 @@ async def test_peripheral_feature_exchange_is_rejected(air_dut):
     Expected:
         - Feature Exchange fails; the ACL remains usable for disconnection.
     """
-    link = await long_control_link(air_dut, central=False)
-    await air_dut.command(hci.HCI_LE_Read_Remote_Features_Command(link.handle))
+    link = await long_control_link(air_iut, central=False)
+    await air_iut.ut.command(
+        hci.HCI_LE_Read_Remote_Features_Command(link.handle), serving=(link,)
+    )
     for _ in range(3):
         await link.exchange()
-    event = await air_dut.event(hci.HCI_LE_Read_Remote_Features_Complete_Event)
+    event = await air_iut.ut.event(
+        hci.HCI_LE_Read_Remote_Features_Complete_Event, serving=(link,)
+    )
     assert event.status != 0 and link.feature_request is None
     await link.disconnect(local=True)
 
 
-async def test_data_length_request_uses_current_peer_limits(air_dut):
+async def test_data_length_request_uses_current_peer_limits(air_iut):
     """Answer autonomous DLU with the configured maximum peer limits.
 
     Purpose:
@@ -106,12 +114,14 @@ async def test_data_length_request_uses_current_peer_limits(air_dut):
     Expected:
         - Effective transmit and receive lengths both become 251 octets.
     """
-    link = await long_control_link(air_dut, central=True)
+    link = await long_control_link(air_iut, central=True)
     link.lengths = MAXIMUM
-    await air_dut.command(hci.HCI_LE_Set_Data_Length_Command(link.handle, 251, 17040))
+    await air_iut.ut.command(
+        hci.HCI_LE_Set_Data_Length_Command(link.handle, 251, 17040), serving=(link,)
+    )
     await link.control(ControlOpcode.LL_LENGTH_REQ)
     for _ in range(2):
         await link.exchange()
-    event = await air_dut.event(hci.HCI_LE_Data_Length_Change_Event)
+    event = await air_iut.ut.event(hci.HCI_LE_Data_Length_Change_Event, serving=(link,))
     assert event.max_tx_octets == 251 and event.max_rx_octets == 251
     await link.disconnect(local=True)

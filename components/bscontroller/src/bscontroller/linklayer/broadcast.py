@@ -13,7 +13,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import islice
-from math import ceil
 from typing import TYPE_CHECKING
 
 from bscontroller.errors import ErrorCode
@@ -23,17 +22,17 @@ from bscontroller.linklayer.advertising_event import (
     required_periodic_interval,
 )
 from bscontroller.linklayer.api import BigConfig, BigSnapshot, BigSyncConfig
+from bscontroller.linklayer.big_parameters import big_parameters, isoal_parameters
 from bscontroller.linklayer.bis import (
     BIG_COUNTER_MASK,
     BIG_INFO_AD_TYPE,
     BigInfo,
     BisCipher,
-    generate_big_seed,
     group_session_key,
 )
 from bscontroller.linklayer.iso import IsoDataPaths
 from bscontroller.linklayer.iso_radio import run_big_event
-from bscontroller.linklayer.isoal import IsoalParameters, IsoPdu
+from bscontroller.linklayer.isoal import IsoPdu
 from bscontroller.linklayer.parameters import valid_channel_map
 from bscontroller.linklayer.pawr import acad_structures
 from bscontroller.linklayer.resource import PendingOperation
@@ -47,7 +46,7 @@ from bscontroller.linklayer.timing import (
     counter_distance,
     window_widening,
 )
-from bscontroller.radio.base import RADIO_SWITCH_TIME_US, Phy
+from bscontroller.radio.base import RADIO_SWITCH_TIME_US, Phy, wait_until_us
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -147,17 +146,6 @@ class Big:
         )
 
 
-def isoal_parameters(info: BigInfo) -> IsoalParameters:
-    return IsoalParameters(
-        info.framed,
-        info.bn,
-        info.max_pdu,
-        info.max_sdu,
-        info.interval_us,
-        info.sdu_interval_us,
-    )
-
-
 class BroadcastManager:
     def __init__(
         self,
@@ -169,7 +157,7 @@ class BroadcastManager:
         config: ControllerConfig,
         random: Random,
         sleep_clock_accuracy: Callable[[], int],
-        transmit: Callable[..., Awaitable[int]],
+        transmit: Callable[..., Awaitable[int | None]],
         used_access_addresses: Callable[[], set[int]],
         available_handles: Callable[[], Iterator[int]],
         free_handle_count: Callable[[], int],
@@ -299,7 +287,17 @@ class BroadcastManager:
             ):
                 return UNSUPPORTED
         try:
-            info = self._parameters(config)
+            info = big_parameters(
+                config,
+                random=self._random,
+                channel_map=self._channel_map(),
+                used_access_addresses=self._used_access_addresses(),
+                seed_access_addresses=(
+                    group.info.seed_access_address
+                    for group in self.groups.values()
+                    if group.transmit and group.info is not None
+                ),
+            )
         except ValueError:
             return INVALID
         placeholder = info.encode()
@@ -363,124 +361,6 @@ class BroadcastManager:
         self.groups[group.handle] = group
         self._set_big_info(item, placeholder, periodic_interval)
         return SUCCESS
-
-    def _parameters(self, config: BigConfig) -> BigInfo:
-        phy = (
-            Phy.LE_2M
-            if config.phy & 2
-            else Phy.LE_1M
-            if config.phy & 1
-            else Phy.LE_CODED
-        )
-        framed = bool(config.framing)
-        if config.test is not None:
-            test = config.test
-            interval, nse, bn, pto, irc, max_pdu = (
-                test.iso_interval,
-                test.nse,
-                test.bn,
-                test.pto,
-                test.irc,
-                test.max_pdu,
-            )
-        else:
-            # Prefer the requested unframed geometry. When its integral timing
-            # or burst capacity is unavailable, the Host allows framed PDUs.
-            interval = max(4, min(3200, config.sdu_interval_us // 1250))
-            if interval * 1250 != config.sdu_interval_us:
-                framed = True
-            budget = config.max_sdu + (7 if framed else 0)
-            bn = max(1, ceil(budget / 249))
-            if bn > 7:
-                # Framed SDUs can span events; shorten the interval to provide
-                # enough bursts per SDU interval without exceeding Max_PDU.
-                interval = max(4, config.sdu_interval_us * 7 * 249 // (budget * 1250))
-                bn, framed = 7, True
-            max_pdu = (
-                min(
-                    251,
-                    ceil(
-                        (config.max_sdu + 7)
-                        * interval
-                        * 1250
-                        / config.sdu_interval_us
-                        / bn
-                    )
-                    + 2,
-                )
-                if framed
-                else ceil(config.max_sdu / bn)
-            )
-            irc = min(15, 31 // bn, config.rtn + 1)
-            nse, pto = bn * irc, 0
-        mpt = phy.airtime_us(2 + max_pdu + 4 * config.encryption)
-        spacing = mpt + LL_IFS_US
-        sub_interval = spacing * config.num_bis if config.packing else spacing
-        bis_spacing = spacing if config.packing else spacing * nse
-        used = self._used_access_addresses()
-        seed = generate_big_seed(
-            self._random,
-            config.num_bis,
-            used,
-            (
-                group.info.seed_access_address
-                for group in self.groups.values()
-                if group.transmit and group.info is not None
-            ),
-        )
-        info = BigInfo(
-            offset_us=990,
-            iso_interval=interval,
-            num_bis=config.num_bis,
-            nse=nse,
-            bn=bn,
-            sub_interval_us=sub_interval,
-            pto=pto,
-            bis_spacing_us=bis_spacing,
-            irc=irc,
-            max_pdu=max_pdu,
-            seed_access_address=seed,
-            sdu_interval_us=config.sdu_interval_us,
-            max_sdu=config.max_sdu,
-            base_crc_init=self._random.getrandbits(16),
-            channel_map=self._channel_map(),
-            phy=phy,
-            framed=framed,
-            giv=self._random.randbytes(8) if config.encryption else b'',
-            gskd=self._random.randbytes(16) if config.encryption else b'',
-        )
-        isoal_parameters(info)
-        if info.framed and (
-            info.bn * (info.max_pdu - 2) * info.sdu_interval_us * 10000
-            < (info.max_sdu + 5) * info.interval_us * 10001
-        ):
-            raise ValueError('framed data exceeds ISOAL bandwidth')
-        # RTN is a recommendation (Vol 4, E, 7.8.103). Reduce repetitions when
-        # their airtime cannot fit, rather than rejecting an otherwise viable
-        # Coded or multi-BIS stream. Explicit test parameters are never altered.
-        while (
-            config.test is None
-            and info.irc > 1
-            and (
-                info.duration_us + LL_IFS_US > info.interval_us
-                or info.transport_latency_us > config.max_transport_latency_ms * 1000
-            )
-        ):
-            irc = info.irc - 1
-            info = replace(
-                info,
-                nse=bn * irc,
-                irc=irc,
-                bis_spacing_us=spacing if config.packing else spacing * bn * irc,
-            )
-        if info.duration_us + LL_IFS_US > info.interval_us:
-            raise ValueError('BIG subevents exceed ISO_Interval')
-        if info.transport_latency_us > 0xFFFFFF or (
-            config.test is None
-            and info.transport_latency_us > config.max_transport_latency_ms * 1000
-        ):
-            raise ValueError('BIG exceeds requested transport latency')
-        return info
 
     @staticmethod
     def _ciphers(group: Big, code: bytes) -> None:
@@ -547,8 +427,9 @@ class BroadcastManager:
             sync=sync,
         )
         self.groups[group.handle] = group
-        # Wait until prepare() so the command's Status precedes all completion
-        # events, including errors inferred from an already received BIGInfo.
+        # Acquire in a due operation so the command's Status precedes all
+        # completion events, including errors inferred from an already
+        # received BIGInfo.
         return SUCCESS
 
     def observed_info(
@@ -571,15 +452,11 @@ class BroadcastManager:
             sync.big_info = info, packet_start_us
             self.listener.on_big_info(sync.handle, info)
 
-    def _acquire(self, group: Big) -> None:
+    async def _acquire(self, group: Big) -> None:
+        """Start receiving the BIG that the received BIGInfo describes."""
         config = group.sync_config
         sync = group.sync
-        assert config is not None and sync is not None
-        if self._find_sync(sync.handle) is not sync:
-            self._close(group, ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR)
-            return
-        if sync.big_info is None:
-            return
+        assert config is not None and sync is not None and sync.big_info is not None
         info, start_us = sync.big_info
         if max(group.numbers) > info.num_bis:
             self._close(group, UNSUPPORTED)
@@ -679,7 +556,8 @@ class BroadcastManager:
                 channel_map=channel_map,
             )
 
-    def owns(self, group: Big) -> bool:
+    def current(self, group: Big) -> bool:
+        """Whether ``group`` is still the BIG the Host knows by its handle."""
         return self.groups.get(group.handle) is group
 
     def transmit_payload(
@@ -696,7 +574,7 @@ class BroadcastManager:
                 for bis_number, handle in zip(group.numbers, group.stream_handles):
                     stream = self.iso.get_stream(handle, True)
                     bursts[bis_number] = stream.burst(anchor, event).pdus
-                    if not self.owns(group):
+                    if not self.current(group):
                         return None
                 group.payloads[event] = bursts
         return group.payloads[associated][number][index]
@@ -723,7 +601,7 @@ class BroadcastManager:
         """Advance one live BIG event, delivering each selected BIS once."""
         info = group.info
         assert info is not None
-        if not self.owns(group):
+        if not self.current(group):
             return
         if group.transmit:
             group.payloads.pop(group.counter, None)
@@ -739,7 +617,7 @@ class BroadcastManager:
                     group.counter,
                     now_us=self.radio.now_us,
                 )
-                if not self.owns(group):
+                if not self.current(group):
                     return
         elif (
             group.last_acquisition_event is not None
@@ -804,16 +682,32 @@ class BroadcastManager:
         else:
             self.listener.on_big_synchronized(snapshot, reason)
 
-    def prepare(self) -> list[PendingOperation]:
+    def update(self) -> None:
+        """End groups that timed out, lost their periodic sync or would wrap
+        their counter, and apply the latest Host channel map.
+        """
         self.expire()
         # A second classification may arrive while the first control procedure
         # is pending. Apply the latest Host map once that procedure completes.
         self.update_channel_map(self._channel_map())
-        operations = []
         for group in tuple(self.groups.values()):
-            if not group.transmit and group.info is None:
-                self._acquire(group)
-            if not self.owns(group):
+            info, sync, control = group.info, group.sync, group.control
+            if info is None:
+                if sync is not None and self._find_sync(sync.handle) is not sync:
+                    self._close(
+                        group, ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR
+                    )
+            elif (
+                control is None or group.counter < control.instant
+            ) and group.associated_event(
+                info.nse - 1
+            ) * info.bn + info.bn > BIG_COUNTER_MASK:
+                self._close(group, ErrorCode.CONNECTION_TERMINATED_BY_LOCAL_HOST_ERROR)
+
+    def prepare(self) -> list[PendingOperation]:
+        operations = []
+        for group in self.groups.values():
+            if not self.current(group):
                 continue
             if group.transmit and not group.reported:
                 operations.append(
@@ -822,6 +716,19 @@ class BroadcastManager:
                         RadioPriority.EXPIRY,
                         group,
                         partial(self._created, group),
+                    )
+                )
+            elif (
+                group.info is None
+                and group.sync is not None
+                and group.sync.big_info is not None
+            ):
+                operations.append(
+                    PendingOperation(
+                        self.radio.now_us + 1,
+                        RadioPriority.EXPIRY,
+                        group,
+                        partial(self._acquire, group),
                     )
                 )
             if group.deadline_us is not None:
@@ -848,12 +755,6 @@ class BroadcastManager:
                     )
                 )
                 continue
-            if (
-                group.associated_event(info.nse - 1) * info.bn + info.bn
-                > BIG_COUNTER_MASK
-            ):
-                self._close(group, ErrorCode.CONNECTION_TERMINATED_BY_LOCAL_HOST_ERROR)
-                continue
             operations.append(
                 PendingOperation(
                     group.reservation(self.sleep_clock_accuracy).start_us,
@@ -866,11 +767,11 @@ class BroadcastManager:
 
     async def _expired(self, group: Big) -> None:
         assert group.deadline_us is not None
-        await self.radio.advance_to_us(group.deadline_us)
+        await wait_until_us(self.radio, group.deadline_us)
 
     async def _created(self, group: Big) -> None:
-        await self.radio.advance_to_us(self.radio.now_us + 1)
-        if not self.owns(group):
+        await wait_until_us(self.radio, self.radio.now_us + 1)
+        if not self.current(group):
             return
         snapshot = group.snapshot()
         if group.cancelled:
@@ -885,12 +786,13 @@ class BroadcastManager:
     async def _instant(self, group: Big) -> None:
         control, info = group.control, group.info
         assert control is not None and info is not None
-        await self.radio.advance_to_us(
+        await wait_until_us(
+            self.radio,
             group.next_us
             if control.reason is not None
-            else group.next_us - RADIO_SWITCH_TIME_US
+            else group.next_us - RADIO_SWITCH_TIME_US,
         )
-        if not self.owns(group):
+        if not self.current(group):
             return
         if control.reason is not None:
             self._close(group, control.reason)

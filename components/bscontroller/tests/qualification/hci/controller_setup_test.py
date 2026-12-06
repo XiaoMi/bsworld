@@ -7,11 +7,11 @@ import pytest
 
 from bscontroller import hci
 from tests.qualification.cases import collect_cases, procedure_cases, verify_case
-from tests.qualification.peer import establish
-from tests.qualification.tester import (
+from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
 )
+from tests.qualification.peer import establish
 
 
 async def host_feature_during_connection(tester, *, central):
@@ -41,8 +41,8 @@ async def host_feature_during_connection(tester, *, central):
         HCI.TS.p39, 4.11, HCI/CSE/BV-08-C and BV-09-C, Figures 4.126
         and 4.127, PDF pages 265-267; Core Vol 4, Part E, 7.8.115.
     """
-    await tester.masks(le=1 << (hci.HCI_LE_CONNECTION_COMPLETE_EVENT - 1))
-    await establish(
+    await tester.ut.masks(le=1 << (hci.HCI_LE_CONNECTION_COMPLETE_EVENT - 1))
+    link = await establish(
         tester,
         central=central,
         peer_address=(
@@ -51,11 +51,12 @@ async def host_feature_during_connection(tester, *, central):
         legacy_advertising_data=None if central else b'',
         connection_complete_event=hci.HCI_LE_Connection_Complete_Event,
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Host_Feature_Command(
             hci.LeFeature.CONNECTION_SUBRATING_HOST_SUPPORT, 1
         ),
         hci.HCI_ErrorCode.COMMAND_DISALLOWED_ERROR,
+        serving=(link,),
     )
 
 
@@ -75,12 +76,11 @@ PROCEDURES = procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
-    collect_cases(PROCEDURES, radio_cases=PROCEDURES, radio=True),
+    collect_cases(PROCEDURES),
 )
 async def test_controller_setup(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

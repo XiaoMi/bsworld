@@ -25,10 +25,10 @@ config:
 ---
 sequenceDiagram
     accTitle: One BSWorld simulation-time step
-    accDescr: BSClock processes ready work at t0. When idle it asks the BS2G4PHY clock for a grant from BabbleSim, then polls for work at the granted time.
-    participant TEST as pytest / asyncio
+    accDescr: BSClock processes ready work at t0. When idle it asks its BabbleSimClock for a grant from BabbleSim, then polls for work at the granted time.
+    participant TEST as main() / asyncio
     participant EV as BSClock<br/>SimulationEventLoop
-    participant CLK as BS2G4PHY<br/>BabbleSimClock
+    participant CLK as BSClock<br/>BabbleSimClock
     participant PHY as BabbleSim PHY
     participant DEV as PHY participants
 
@@ -37,9 +37,9 @@ sequenceDiagram
     alt Callbacks, timers or I/O are ready
         EV-->>TEST: Dispatch ready work at t0
     else The loop is idle
-        Note over EV,CLK: Stop at the next timer deadline<br/>or at t0 + max_step
+        Note over EV,CLK: Stop at the next timer deadline<br/>or at t0 + max_idle_step_us
         EV->>CLK: advance_to_us(t1)
-        CLK->>PHY: WAIT(t1) via FIFO
+        CLK->>PHY: WAIT(t1) via BS2G4PHY
         loop Events before the clock grant
             PHY-->>DEV: Grant one participant
             DEV->>PHY: Submit its next request

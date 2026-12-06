@@ -180,8 +180,8 @@ async def test_retry_stops_at_flush_point(ft):
     stream = event.iso.get_stream(HANDLE, True)
     stream.enqueue_sdu(IsoSdu(1, b'first', 0))
     stream.enqueue_sdu(IsoSdu(2, b'next', ANCHOR_US + 1))
-    await event.advance(is_current=lambda: True)
-    await event.advance(is_current=lambda: True)
+    await event.advance(wanted=lambda: True)
+    await event.advance(wanted=lambda: True)
 
     expected = bytes([CIS_SN, 4]) + b'next' if ft == 1 else b'\x00\x05first'
     assert [call.args[1] for call in radio.transmit.await_args_list] == [
@@ -204,7 +204,7 @@ async def test_cis_transmit_sync_uses_group_reference():
     )
     stream = event.iso.get_stream(HANDLE, True)
     stream.enqueue_sdu(IsoSdu(1, b'test', 300))
-    await event.advance(is_current=lambda: True)
+    await event.advance(wanted=lambda: True)
 
     timestamp = ANCHOR_US - 500
     assert stream.tx_sync.timestamp_us == timestamp
@@ -221,7 +221,7 @@ async def test_null_pdu_does_not_deliver_an_empty_sdu():
     event, radio, listener = make_event(
         outbound, inbound, [Received(b'\x40\x00', -40, 2270, 2350, True)]
     )
-    await event.advance(is_current=lambda: True)
+    await event.advance(wanted=lambda: True)
     event.iso.flush(2350)
 
     assert radio.transmit.await_args.args[1] == b'\x40\x00'
@@ -497,7 +497,7 @@ def test_cancel_pending_cis(connection, controller, pending_cis, request_sent):
 
     reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
     assert manager.disconnect(handle, reason) == ErrorCode.SUCCESS
-    manager.prepare()
+    manager.update()
     if request_sent:
         assert not controller.events
         connection.control(bytes([ControlOpcode.LL_CIS_RSP]) + request.window.encode())

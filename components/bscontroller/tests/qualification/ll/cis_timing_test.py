@@ -11,12 +11,12 @@ from random import Random
 import pytest
 
 from bscontroller import hci
-from bscontroller.errors import ErrorCode
-from bscontroller.linklayer import ControlOpcode, LlId
+from bscontroller.linklayer import PDU_HEADER_SIZE, ControlOpcode, LlId
 from bscontroller.radio.base import Phy
 from tests.qualification.cases import collect_cases, procedure_cases, verify_case
 from tests.qualification.cis import (
     CIS_IND,
+    CIS_MAX_PDU,
     CIS_REQ,
     CIS_RSP,
     CIS_TERMINATE_IND,
@@ -25,11 +25,19 @@ from tests.qualification.cis import (
     connect_cis_acl,
     establish_configured_cis,
     establish_peer_cis,
+    host_stream,
 )
-from tests.qualification.iso import channels, data_path, iso_packet
+from tests.qualification.iso import (
+    channels,
+    data_path,
+    random_sdu,
+    received_sdu,
+)
+from tests.qualification.packets import LinkParameters, airtime_us, window_widening
 from tests.qualification.peer import exchange_feature_page
-from tests.qualification.tester import LinkParameters
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 
+ErrorCode = hci.HCI_ErrorCode
 ESTABLISHED = (hci.HCI_LE_CIS_Established_Event, hci.HCI_LE_CIS_Established_V2_Event)
 CIS_CONTROL = (CIS_REQ, CIS_RSP, CIS_IND, CIS_TERMINATE_IND)
 CHANNEL_MAP = bytes.fromhex('4992244912')
@@ -48,21 +56,22 @@ async def keep_acl(link, until_us):
         link.counter = (link.counter + 1) & 0xFFFF
 
 
-async def receive_established(tester, handle, status=ErrorCode.SUCCESS):
-    event = await tester.expect(
-        lambda event: event_for_handle(event, ESTABLISHED, handle)
+async def receive_established(tester, handle, status=ErrorCode.SUCCESS, *, serving=()):
+    event = await tester.ut.expect(
+        lambda event: event_for_handle(event, ESTABLISHED, handle), serving=serving
     )
     assert event.status == status
 
 
-async def stop_cis(tester, link, handle):
+async def stop_cis(tester, link, handle, *, serving=()):
     reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
     await link.exchange(bytes((CIS_TERMINATE_IND, 1, 1, reason)), llid=LlId.CONTROL)
     await link.exchange()
-    event = await tester.expect(
+    event = await tester.ut.expect(
         lambda event: event_for_handle(
             event, hci.HCI_Disconnection_Complete_Event, handle
-        )
+        ),
+        serving=serving,
     )
     assert (event.status, event.reason) == (ErrorCode.SUCCESS, reason)
 
@@ -90,6 +99,8 @@ async def establishment_loss(tester, *, central):
     _, peer, handle = await establish_peer_cis(
         tester, central=central, link=link, exchange_first=False
     )
+    # The Lower Tester never transmits on the CIS.
+    peer.release()
     expiry = peer.anchor_us + 6 * peer.interval_us
 
     def no_stale_setup(packet):
@@ -98,11 +109,14 @@ async def establishment_loss(tester, *, central):
     link.on_receive = no_stale_setup
     await keep_acl(link, expiry - 1)
     assert not any(
-        event_for_handle(event, ESTABLISHED, handle) for event in tester.events
+        event_for_handle(event, ESTABLISHED, handle) for event in tester.ut.events
     )
     await keep_acl(link, expiry + 2 * link.parameters.interval * 1250)
     await receive_established(
-        tester, handle, ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR
+        tester,
+        handle,
+        ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR,
+        serving=(link,),
     )
     await link.exchange()
     link.on_receive = None
@@ -112,13 +126,15 @@ async def establishment_loss(tester, *, central):
     else:
         _, peer, event = await establish_peer_cis(tester, central=False, link=link)
         handle = event.connection_handle
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 1, serving=(link, peer))
+    # The Lower Tester kept the CIS meanwhile, maybe into an event that the
+    # IUT has closed: send at the start of the next one.
+    peer.start_event()
     payload = b'new CIS'
     header = (peer.counter & 1) * 12
     await peer.exchange(payload, header=header)
-    received = await tester.expect(
-        lambda event: event_for_handle(event, hci.HCI_IsoDataPacket, handle)
-    )
+    # Before it, the IUT reports the events the Lower Tester kept up empty.
+    received = await received_sdu(tester, handle, serving=(link, peer))
     assert (received.packet_status_flag, received.iso_sdu_fragment) == (0, payload)
 
 
@@ -142,17 +158,21 @@ async def active_loss(tester, *, central):
     )
     anchor = peer.anchor_us
     packet = await peer.exchange()
-    await receive_established(tester, handle)
+    # Step 1: the Lower Tester stops all CIS transmissions.
+    peer.release()
+    await receive_established(tester, handle, serving=(link,))
     # The last valid packet ends one empty PDU after its over-air start.
-    last_rx = (
-        packet.end_us + peer.spacing_us if central else anchor
-    ) + Phy.LE_1M.airtime_us(2)
+    last_rx = (packet.end_us + peer.spacing_us if central else anchor) + airtime_us(
+        Phy.LE_1M, 2
+    )
     expiry = last_rx + 10000 * link.parameters.timeout
     kind = hci.HCI_Disconnection_Complete_Event
     await keep_acl(link, expiry - 1)
-    assert not any(event_for_handle(event, kind, handle) for event in tester.events)
+    assert not any(event_for_handle(event, kind, handle) for event in tester.ut.events)
     await keep_acl(link, expiry + 2 * link.parameters.interval * 1250)
-    event = await tester.expect(lambda event: event_for_handle(event, kind, handle))
+    event = await tester.ut.expect(
+        lambda event: event_for_handle(event, kind, handle), serving=(link,)
+    )
     assert (event.status, event.reason) == (
         ErrorCode.SUCCESS,
         ErrorCode.CONNECTION_TIMEOUT_ERROR,
@@ -190,11 +210,12 @@ async def update_channel_map(tester, *, central):
         sdu_sizes=(251, 0),
     )
     handle = event.connection_handle
-    await data_path(tester, handle, 0 if central else 1)
+    await data_path(tester, handle, 0 if central else 1, serving=(link, peer))
     assert link.parameters.channel_map == (1 << 37) - 1
     if central:
-        await tester.command(
-            hci.HCI_LE_Set_Host_Channel_Classification_Command(CHANNEL_MAP)
+        await tester.ut.command(
+            hci.HCI_LE_Set_Host_Channel_Classification_Command(CHANNEL_MAP),
+            serving=(link, peer),
         )
         update = await link.control(ControlOpcode.LL_CHANNEL_MAP_IND)
         assert update[1:6] == CHANNEL_MAP
@@ -208,20 +229,32 @@ async def update_channel_map(tester, *, central):
         await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
     await link.apply_update(update)
     if not central:
-        result = await tester.command(hci.HCI_LE_Read_Channel_Map_Command(link.handle))
+        result = await tester.ut.command(
+            hci.HCI_LE_Read_Channel_Map_Command(link.handle), serving=(link, peer)
+        )
         assert result.channel_map == CHANNEL_MAP
-    peer.skip_elapsed()
     random = Random(41003)
-    for _ in range(25 if central else 50):
+    if central:
+        source = await host_stream(peer, handle, random_sdu(41003, 24))
+    else:
+        peer.start_event()
+    checked = 0
+    deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+    while checked < (25 if central else 50):
         sequence = peer.counter & 1
-        data = random.randbytes(24)
         if central:
-            tester.send(bytes(iso_packet(handle, peer.counter, data)))
             observed = await peer.exchange(header=0x40 | ((sequence ^ 1) << 2))
-            assert observed.pdu[2:] == data
+            # The first Host SDUs reach the IUT after some events.
+            if not checked and not observed.pdu[2:]:
+                assert tester.radio.now_us < deadline, 'no Host SDU within 1 s'
+                continue
+            assert source.take(observed.pdu[2:]) is not None, 'IUT sent no Host SDU'
         else:
-            observed = await peer.exchange(data, header=sequence << 3)
+            observed = await peer.exchange(random.randbytes(24), header=sequence << 3)
             assert (observed.pdu[0] & 4) >> 2 == sequence ^ 1
+        checked += 1
+    if central:
+        await source.stop()
 
 
 def read_window(payload):
@@ -306,10 +339,10 @@ async def central_offsets(tester):
         assert (peer.anchor_us - lower) % peer.interval_us <= maximum - minimum
         packet = await peer.exchange()
         assert packet.pdu[1] == 0
-        await receive_established(tester, handle)
+        await receive_established(tester, handle, serving=(link, peer))
         peer.skip_elapsed()
-        await stop_cis(tester, link, handle)
-        await tester.command(hci.HCI_LE_Remove_CIG_Command(1))
+        await stop_cis(tester, link, handle, serving=(link, peer))
+        await tester.ut.command(hci.HCI_LE_Remove_CIG_Command(1), serving=(link,))
 
 
 async def peripheral_offsets(tester):
@@ -368,9 +401,9 @@ async def peripheral_offsets(tester):
         )
         packet = await peer.exchange(header=0)
         assert packet.pdu[0] & 4
-        await receive_established(tester, handle)
+        await receive_established(tester, handle, serving=(link, peer))
         peer.skip_elapsed()
-        await stop_cis(tester, link, handle)
+        await stop_cis(tester, link, handle, serving=(link, peer))
 
 
 async def radio_subevent(peer, data=b'', *, header=0x40, shift_us=0):
@@ -415,10 +448,11 @@ async def radio_subevent(peer, data=b'', *, header=0x40, shift_us=0):
     return packet
 
 
-async def receive_iso(tester, handle, sequence, payload):
-    received = await tester.expect(
+async def receive_iso(tester, handle, sequence, payload, *, serving=()):
+    received = await tester.ut.expect(
         lambda event: event_for_handle(event, hci.HCI_IsoDataPacket, handle)
-        and event.packet_sequence_number == sequence
+        and event.packet_sequence_number == sequence,
+        serving=serving,
     )
     assert (received.packet_status_flag, received.iso_sdu_fragment) == (0, payload)
 
@@ -459,8 +493,8 @@ async def cis_window_widening(tester):
         sdu_sizes=(1, 251),
     )
     handle = event.connection_handle
-    await data_path(tester, handle, 0)
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 0, serving=(link, peer))
+    await data_path(tester, handle, 1, serving=(link, peer))
 
     async def check_sdu(index, shift=0):
         data = bytes([index])
@@ -472,7 +506,7 @@ async def cis_window_widening(tester):
             reply = await peer.exchange(data, header=header)
         assert reply is not None
         assert reply.pdu[0] & 0x48 == 0x40 and reply.pdu[1] == 0
-        await receive_iso(tester, handle, sequence, data)
+        await receive_iso(tester, handle, sequence, data, serving=(link, peer))
 
     for direction in (-1, 1):
         for index in range(10):
@@ -483,7 +517,7 @@ async def cis_window_widening(tester):
         # No radio operation may fill either ACL or CIS slots while the peer
         # waits for the widened window. Resume the ACL clock after reception.
         elapsed = peer.anchor_us - last_start
-        shift = direction * (elapsed * 500 // 1_000_000 + 16)
+        shift = direction * window_widening(elapsed, 500, round_up=False)
         await check_sdu(10, shift)
         # Both streams use the Lower Tester's Central clock (Core 4.2.4,
         # Table 4.1). Resume ACL and CIS at the same observed clock offset.
@@ -550,6 +584,10 @@ async def maintain_cis_during_update(tester, *, central):
     peer.skip_elapsed()
     timeout = link.parameters.timeout
     update_kind = hci.HCI_LE_Connection_Update_Complete_Event
+    # The IUT's radio slot for a CIS event: a maximum-size exchange.
+    cis_slot_us = peer.spacing_us + sum(
+        airtime_us(phy, PDU_HEADER_SIZE + CIS_MAX_PDU) for phy in peer.phys
+    )
 
     async def acl_event(*, payload=b'', window=0):
         # Consume ISO activity before an ACL event without changing its phase.
@@ -564,7 +602,7 @@ async def maintain_cis_during_update(tester, *, central):
 
     for interval in (64, 40, 8, 54, 112, 48):
         if central:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Connection_Update_Command(
                     link.handle,
                     interval,
@@ -573,7 +611,8 @@ async def maintain_cis_during_update(tester, *, central):
                     timeout,
                     0,
                     0,
-                )
+                ),
+                serving=(link, peer),
             )
             for _ in range(16):
                 packet = await acl_event()
@@ -610,12 +649,17 @@ async def maintain_cis_during_update(tester, *, central):
         while min(link.anchor, peer.nominal_us) < end:
             if peer.nominal_us + 400 < link.anchor:
                 anchor = peer.anchor_us
+                if peer.nominal_us + cis_slot_us > link.anchor:
+                    # The IUT's slot for this CIS event overlaps the ACL's.
+                    iso_collided.add(anchor)
                 if anchor not in iso_received and anchor >= first_acl:
                     iso_received[anchor] = False
                 if await radio_subevent(peer) is not None and anchor >= first_acl:
                     iso_received[anchor] = True
             else:
-                while peer.nominal_us < link.anchor + 400:
+                # The Lower Tester listens through the first event's transmit
+                # window: CIS events in it collide with the ACL on its radio.
+                while peer.nominal_us < link.anchor + window + 400:
                     iso_collided.add(peer.anchor_us)
                     if peer.anchor_us >= first_acl:
                         iso_received.setdefault(peer.anchor_us, False)
@@ -623,8 +667,9 @@ async def maintain_cis_during_update(tester, *, central):
                 n_acl += 1
                 received_acl += await acl_event(window=window) is not None
                 window = 0
-        event = await tester.expect(
-            lambda event: event_for_handle(event, update_kind, link.handle)
+        event = await tester.ut.expect(
+            lambda event: event_for_handle(event, update_kind, link.handle),
+            serving=(link, peer),
         )
         assert (event.status, event.connection_interval) == (
             ErrorCode.SUCCESS,
@@ -639,7 +684,7 @@ async def maintain_cis_during_update(tester, *, central):
         )
         assert not any(
             isinstance(event, hci.HCI_Disconnection_Complete_Event)
-            for event in tester.events
+            for event in tester.ut.events
         )
         peer.skip_elapsed()
 
@@ -673,20 +718,42 @@ async def acl_between_subevents(tester):
     )
     await peer.exchange()
     handle = event.connection_handle
-    await data_path(tester, handle, 0)
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 0, serving=(link, peer))
+    await data_path(tester, handle, 1, serving=(link, peer))
     random = Random(41049)
-    peer.skip_elapsed()
+    # The Upper Tester supplies an SDU for each CIS event.
+    source = await host_stream(peer, handle, random_sdu(41049, 1))
+
+    def align():
+        """Start at an ACL event and the CIS event 5 ms after it.
+
+        The Lower Tester kept both up while the Upper Tester waited, maybe
+        into a CIS event.
+        """
+        peer.skip_elapsed()
+        peer.start_event()
+        while link.anchor + 5000 < peer.anchor_us:
+            link.skip()
+        while link.anchor + 5000 > peer.anchor_us:
+            peer.step()
+            peer.start_event()
+
+    align()
 
     async def activity(*, acl_after_first):
         inbound_acl = acl_acks = 0
         expected_iso = {}
         cis_transmissions = [0, 0]
+        # Each CIS event's IUT SDU, once seen; the first follows events the
+        # Lower Tester did not check.
+        outbound_iso = None
+        checked = False
         for _ in range(100):
-            outbound_acl, incoming_acl, outbound_iso, incoming_iso = (
-                random.randbytes(1) for _ in range(4)
+            outbound_acl, incoming_acl, incoming_iso = (
+                random.randbytes(1) for _ in range(3)
             )
-            tester.send(
+            outbound_iso = None
+            tester.ut.send(
                 bytes(
                     hci.HCI_AclDataPacket(
                         link.handle,
@@ -697,7 +764,6 @@ async def acl_between_subevents(tester):
                     )
                 )
             )
-            tester.send(bytes(iso_packet(handle, peer.counter, outbound_iso)))
             expected_iso[peer.counter] = incoming_iso
             header = (peer.counter & 1) * 12
 
@@ -708,7 +774,7 @@ async def acl_between_subevents(tester):
                 observed = await link.exchange(incoming_acl, llid=LlId.START)
                 acl_acks += int(bool(observed.pdu[0] & 4) != sn)
                 link.nesn = nesn
-                received = tester.take(
+                received = tester.ut.take(
                     lambda event: event_for_handle(
                         event, hci.HCI_AclDataPacket, link.handle
                     )
@@ -718,11 +784,14 @@ async def acl_between_subevents(tester):
                     inbound_acl += 1
 
             async def cis(index):
+                nonlocal outbound_iso, checked
                 assert peer.subevent == index
                 observed = await radio_subevent(peer, incoming_iso, header=header)
-                cis_transmissions[index] += (
-                    observed is not None and observed.pdu[2:] == outbound_iso
-                )
+                payload = observed.pdu[2:] if observed is not None else b''
+                if payload and outbound_iso is None:
+                    outbound_iso = (source.take if checked else source.seek)(payload)
+                    checked = True
+                cis_transmissions[index] += bool(payload) and payload == outbound_iso
 
             if not acl_after_first:
                 await acl()
@@ -733,7 +802,7 @@ async def acl_between_subevents(tester):
         target = min(link.anchor, peer.nominal_us) - 1
         await tester.wait(target - tester.radio.now_us)
         inbound_iso = 0
-        while received := tester.take(
+        while received := tester.ut.take(
             lambda event: event_for_handle(event, hci.HCI_IsoDataPacket, handle)
         ):
             payload = expected_iso.pop(received.packet_sequence_number, None)
@@ -767,16 +836,17 @@ async def acl_between_subevents(tester):
     assert peer.nominal_us == link.anchor - 5000
     # Ignore HCI reports for deliberately empty transition intervals.
     while (
-        tester.take(
+        tester.ut.take(
             lambda event: event_for_handle(event, hci.HCI_IsoDataPacket, handle)
         )
         is not None
     ):
         pass
     await activity(acl_after_first=True)
+    await source.stop()
     assert not any(
         isinstance(event, hci.HCI_Disconnection_Complete_Event)
-        for event in tester.events
+        for event in tester.ut.events
     )
 
 
@@ -853,20 +923,18 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks', collect_cases(PROCEDURES)
 )
 async def test_cis_timing(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
-async def test_central_cis_requires_supervision_above_two_iso_intervals(air_dut):
+async def test_central_cis_requires_supervision_above_two_iso_intervals(air_iut):
     """Reject the equality boundary before sending LL_CIS_REQ (Core 6.B.4.5.13.2)."""
-    link = await connect_cis_acl(air_dut, central=True, timeout=10)
+    link = await connect_cis_acl(air_iut, central=True, timeout=10)
     config = hci.HCI_LE_Set_CIG_Parameters_Test_Command(
         1,
         50_000,
@@ -888,17 +956,21 @@ async def test_central_cis_requires_supervision_above_two_iso_intervals(air_dut)
         [1],
         [1],
     )
-    (handle,) = (await air_dut.command(config)).connection_handle
-    await air_dut.command(hci.HCI_LE_Create_CIS_Command([handle], [link.handle]))
+    (handle,) = (await air_iut.ut.command(config, serving=(link,))).connection_handle
+    await air_iut.ut.command(
+        hci.HCI_LE_Create_CIS_Command([handle], [link.handle]), serving=(link,)
+    )
     await link.exchange()
     await receive_established(
-        air_dut, handle, ErrorCode.UNACCEPTABLE_CONNECTION_PARAMETERS_ERROR
+        air_iut,
+        handle,
+        ErrorCode.UNACCEPTABLE_CONNECTION_PARAMETERS_ERROR,
+        serving=(link,),
     )
     packet = await link.exchange()
     assert packet.pdu[0] & 3 != LlId.CONTROL or packet.pdu[2] != CIS_REQ
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'timeout,iso_us,nse,subinterval_us',
     [
@@ -907,10 +979,10 @@ async def test_central_cis_requires_supervision_above_two_iso_intervals(air_dut)
     ],
 )
 async def test_peripheral_rejects_invalid_cis_timing(
-    air_dut, timeout, iso_us, nse, subinterval_us
+    air_iut, timeout, iso_us, nse, subinterval_us
 ):
     """Reject invalid CIS timing before notifying the Host (Core 6.B.4.5.13.2)."""
-    link = await connect_cis_acl(air_dut, timeout=timeout)
+    link = await connect_cis_acl(air_iut, timeout=timeout)
     request = cis_request(
         link.counter + 6,
         interval_us=iso_us,
@@ -926,20 +998,19 @@ async def test_peripheral_rejects_invalid_cis_timing(
         )
     )
     assert not any(
-        isinstance(event, hci.HCI_LE_CIS_Request_Event) for event in air_dut.events
+        isinstance(event, hci.HCI_LE_CIS_Request_Event) for event in air_iut.ut.events
     )
 
 
-@pytest.mark.asyncio
-async def test_acl_host_updates_preserve_cis_supervision(air_dut):
+async def test_acl_host_updates_preserve_cis_supervision(air_iut):
     """Reject ACL timeout reductions at the live CIS bound (Core 6.B.4.5.2)."""
     for bit in (
         hci.LeFeature.CONNECTION_SUBRATING_HOST_SUPPORT,
         hci.LeFeature.SHORTER_CONNECTION_INTERVALS_HOST_SUPPORT,
     ):
-        await air_dut.command(hci.HCI_LE_Set_Host_Feature_V2_Command(bit, 1))
+        await air_iut.ut.command(hci.HCI_LE_Set_Host_Feature_V2_Command(bit, 1))
     link = await connect_cis_acl(
-        air_dut,
+        air_iut,
         central=True,
         timeout=20,
         features=(
@@ -958,7 +1029,7 @@ async def test_acl_host_updates_preserve_cis_supervision(air_dut):
         >> 64,
     )
     _, peer, _ = await establish_peer_cis(
-        air_dut, central=True, link=link, interval_us=50_000, test_nse=1
+        air_iut, central=True, link=link, interval_us=50_000, test_nse=1
     )
     handle = link.handle
     for command in (
@@ -968,5 +1039,7 @@ async def test_acl_host_updates_preserve_cis_supervision(air_dut):
             handle, 320, 320, 1, 1, 0, 0, 10, 0, 0
         ),
     ):
-        await air_dut.command(command, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR)
+        await air_iut.ut.command(
+            command, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR, serving=(link, peer)
+        )
     await peer.exchange()

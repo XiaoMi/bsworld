@@ -37,7 +37,7 @@ from tests.unit.linklayer.air.advertising import (
     enable_extended,
     split_primary_auxiliary,
 )
-from tests.unit.linklayer.air.harness import OTHER, PEER, ErrorCode, hci
+from tests.unit.linklayer.air.harness import OTHER, PEER, ErrorCode, hci, scan_window
 from tests.unit.linklayer.air.periodic import (
     AUX_CHANNEL,
     PERIODIC_REPORT,
@@ -117,15 +117,15 @@ def test_periodic_chain_for_long_data(iut, action):
 
     Steps:
         1. Load 500 octets in two fragments and enable periodic advertising.
-        2. During the first AUX_SYNC_IND transmission, leave the train running,
-           toggle primary advertising or restart the periodic train on its handle.
+        2. Just before the first AUX_SYNC_IND, leave the train running, toggle
+           primary advertising or restart the periodic train on its handle.
         3. For a restart, wait for the replacement train's first event.
 
     Expected:
         - An uninterrupted train transmits all fragments even when primary
           advertising changes. Only the last PDU lacks an AuxPtr.
-        - A stopped train sends no further fragment. Its replacement retains
-          its initial anchor and counter and transmits all 500 octets.
+        - A train stopped before its first PDU sends nothing. Its replacement
+          retains its initial anchor and counter and transmits all 500 octets.
     """
     data = bytes(range(250)) * 2
     configure_extended(iut)
@@ -153,7 +153,7 @@ def test_periodic_chain_for_long_data(iut, action):
         anchor = item.periodic_next_us
     train = iut.lt_rx_all()
     if action == 'restart-periodic':
-        assert len(train) == 1 and train[0].ext.aux_ptr is not None
+        assert train == []
         assert item.periodic_next_us == anchor
         assert item.periodic_counter == 0 and item.periodic_last_counter is None
         iut.run_until(anchor)
@@ -584,7 +584,7 @@ def test_scan_and_sync_have_independent_receive_lifetimes(iut, restart, occurren
     create_sync(iut)
     train = Train(iut)
     train.announce()
-    window = iut.link.roles.scanning.run(iut.link.scan, iut.now_us + WINDOW_US)
+    window = scan_window(iut.link, iut.link.scan, iut.now_us + WINDOW_US)
     with iut.pause_radio(window, 'receive', occurrence=occurrence):
         if restart == 'scan':
             iut.ut(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
@@ -607,6 +607,39 @@ def test_scan_and_sync_have_independent_receive_lifetimes(iut, restart, occurren
     iut.ut_rx(ESTABLISHED, status=0, advertiser_address=PEER)
     assert drain_periodic(iut) == [b'first']
     iut.ut_rx_q_is_empty()
+
+
+def test_zero_syncinfo_offset_is_reported_but_not_acquired(iut):
+    """A zero SyncInfo offset is reported but cannot start a sync.
+
+    Steps:
+        1. Scan without filtering and request a sync with the Lower Tester.
+        2. Announce the train with a zero SyncInfo offset, then with a real one.
+
+    Expected:
+        - The first announcement is reported with the periodic interval and
+          leaves the sync without timing (Vol 6, Part B, 2.3.4.6, 4.4.3.4).
+        - The second announcement acquires the train.
+    """
+    iut.ut(
+        hci.HCI_LE_Set_Extended_Scan_Parameters_Command(
+            0, 0, 1, [0], [WINDOW], [WINDOW]
+        )
+    )
+    iut.ut(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    create_sync(iut)
+    train = Train(iut)
+    train.announce(0)
+    iut.run(10_000)
+    iut.ut_rx_report(
+        address=PEER,
+        advertising_sid=train.sid,
+        periodic_advertising_interval=PERIODIC_INTERVAL,
+    )
+    assert iut.link.sync.info is None
+    train.announce()
+    iut.run(10_000)
+    assert iut.link.sync.info is not None
 
 
 @pytest.mark.parametrize(
@@ -857,7 +890,7 @@ def test_six_missed_events_fail_establishment(iut):
         sync_handle=0,
     )
     iut.ut_rx_q_is_empty()
-    assert not iut.ll.synchronizing
+    assert not iut.ll.discovery.synchronizing
 
 
 def test_late_first_packet_still_establishes(iut):
@@ -1372,7 +1405,7 @@ def test_create_sync_validation(iut, changes, status):
     and reserved Options bit 3.
     """
     create_sync(iut, status=status, **changes)
-    assert not iut.ll.synchronizing
+    assert not iut.ll.discovery.synchronizing
 
 
 def test_periodic_list_edits_and_lock(iut):

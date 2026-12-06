@@ -20,8 +20,6 @@ from bscontroller.linklayer import (
     LL_RESPONSE_TIMEOUT_US,
     PDU_CONTROL_CONN_PARAM_OFFSET_COUNT,
     PDU_CONTROL_CONN_PARAM_OFFSET_UNSPECIFIED,
-    PDU_CONTROL_ENC_REQ_SIZE,
-    PDU_CONTROL_ENC_RSP_SIZE,
     PDU_CONTROL_FEATURE_SET_SIZE,
     PDU_CONTROL_INSTANT_SIZE,
     PDU_CONTROL_OPCODE_SIZE,
@@ -37,6 +35,7 @@ from bscontroller.linklayer import (
     PDU_DATA_PAYLOAD_TIME_CODED_MAX_US,
     PDU_DATA_PAYLOAD_TIME_MIN_US,
     PDU_HEADER_SIZE,
+    ControlOpcode,
     LlId,
 )
 from tests.qualification import security
@@ -47,23 +46,27 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.connection import (
-    _check_parameter_choice,
-    _check_parameter_pdu,
-    _select_peer_interval,
+    check_parameter_choice,
+    check_parameter_pdu,
+    check_parameter_update,
+    select_peer_interval,
 )
-from tests.qualification.link import ErrorCode, Opcode, _check_parameter_update
+from tests.qualification.packets import (
+    LOWER_CENTRAL_PUBLIC_ADDRESS,
+    LOWER_DATA_ACCESS_ADDRESS,
+    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+    LinkParameters,
+)
 from tests.qualification.peer import (
     establish,
     exchange_features,
     finish_phy_update,
     phy_update_pdu,
 )
-from tests.qualification.tester import (
-    LOWER_CENTRAL_PUBLIC_ADDRESS,
-    LOWER_DATA_ACCESS_ADDRESS,
-    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    LinkParameters,
-)
+from tests.support import PDU_CONTROL_ENC_REQ_SIZE, PDU_CONTROL_ENC_RSP_SIZE
+
+Opcode = ControlOpcode
+ErrorCode = hci.HCI_ErrorCode
 
 # Supported optional procedures exercised by the independent peer role matrix.
 PEER_FEATURES = (
@@ -84,7 +87,7 @@ PEER_FEATURES = (
 # Source Correction: use a legal two-channel map instead of the common single bit.
 COMMON_CHANNEL_MAP = 0x03
 
-# Independent DUT declaration of supported control PDUs.
+# Independent IUT declaration of supported control PDUs.
 SUPPORTED_CONTROLS = frozenset(
     {
         Opcode.LL_CONNECTION_UPDATE_IND,
@@ -289,7 +292,7 @@ def _control_payload(packet):
 
 
 def _disconnected(tester, handle):
-    event = tester.take(
+    event = tester.ut.take(
         lambda item: isinstance(item, hci.HCI_Disconnection_Complete_Event)
     )
     if event is not None:
@@ -298,7 +301,7 @@ def _disconnected(tester, handle):
 
 
 async def _parameter_request(tester, link):
-    event = tester.take(
+    event = tester.ut.take(
         lambda item: isinstance(
             item, hci.HCI_LE_Remote_Connection_Parameter_Request_Event
         )
@@ -308,7 +311,7 @@ async def _parameter_request(tester, link):
     assert event.connection_handle == link.handle
     fields = (event.interval_min, event.interval_max, event.max_latency, event.timeout)
     # Validate the Upper Tester's proposed reply with the independent LL checker.
-    _check_parameter_pdu(
+    check_parameter_pdu(
         bytes([Opcode.LL_CONNECTION_PARAM_RSP])
         + struct.pack(
             '<HHHHBH6H',
@@ -321,7 +324,7 @@ async def _parameter_request(tester, link):
             ),
         )
     )
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Remote_Connection_Parameter_Request_Reply_Command(
             link.handle, *fields, 0, 0
         )
@@ -349,7 +352,7 @@ async def _invalid_observation(tester, link, opcode, payload):
             return None, accepted, disconnected
         if disconnected is not None:
             # Preserve evidence until the full silence period and Ping check.
-            tester.events.append(disconnected)
+            tester.ut.events.append(disconnected)
         if tester.radio.now_us >= deadline:
             assert 'd' in INVALID_LENGTH_CASES[opcode][1], (
                 'required control response absent'
@@ -398,7 +401,7 @@ async def _ping_after_silence(tester, link, opcode):
 
 
 async def _check_version(tester, response):
-    local = await tester.command(hci.HCI_Read_Local_Version_Information_Command())
+    local = await tester.ut.command(hci.HCI_Read_Local_Version_Information_Command())
     assert response == bytes([Opcode.LL_VERSION_IND]) + struct.pack(
         '<BHH', local.lmp_version, local.company_identifier, local.lmp_subversion
     )
@@ -425,11 +428,11 @@ async def _complete_phy_response(tester, link, response):
 async def _complete_parameter_response(tester, link, response, accepted):
     if link.central:
         update = response
-        interval, timeout = _check_parameter_choice(update, accepted)
+        interval, timeout = check_parameter_choice(update, accepted)
         _check_future_instant(link, update)
     else:
-        fields = _check_parameter_pdu(response)
-        interval = _select_peer_interval(*fields[:2], fields[4])
+        fields = check_parameter_pdu(response)
+        interval = select_peer_interval(*fields[:2], fields[4])
         timeout = fields[3]
         update = bytes([Opcode.LL_CONNECTION_UPDATE_IND]) + struct.pack(
             '<BHHHHH',
@@ -441,7 +444,7 @@ async def _complete_parameter_response(tester, link, response, accepted):
             (link.counter + LL_INSTANT_MIN_LISTENING_EVENTS) & LL_EVENT_COUNTER_MASK,
         )
         await link.exchange(update, llid=LlId.CONTROL)
-    await _check_parameter_update(tester, link, update, interval, timeout)
+    await check_parameter_update(tester, link, update, interval, timeout)
 
 
 def _check_future_instant(link, payload):
@@ -473,7 +476,7 @@ async def _complete_encryption_response(tester, link, stimulus, response):
             'does not define the repaired SKD/IV, so the Lower Tester cannot '
             'derive the negotiated session without assuming a padding rule'
         )
-    event = await tester.event(hci.HCI_LE_Long_Term_Key_Request_Event)
+    event = await tester.ut.event(hci.HCI_LE_Long_Term_Key_Request_Event)
     assert event.connection_handle == link.handle
     assert event.random_number == stimulus[1:9]
     assert event.encryption_diversifier == int.from_bytes(stimulus[9:11], 'little')
@@ -504,7 +507,7 @@ async def _complete_normal_control(tester, link, stimulus, response, accepted):
             for time in (rx_time, tx_time)
         )
         while (
-            event := tester.take(
+            event := tester.ut.take(
                 lambda item: isinstance(item, hci.HCI_LE_Data_Length_Change_Event)
             )
         ) is not None:
@@ -592,7 +595,7 @@ async def control_pdus_with_invalid_length(tester, *, central):
             channel map, interval or PHY after interpreting the malformed input.
 
     Coverage Note:
-        Current DUT size checks do not repair malformed control data, so its
+        Current IUT size checks do not repair malformed control data, so its
         normal connected state needs no invented encryption preamble to force c.
         If an IUT does interpret a truncated ENC_REQ, Core does not define its
         repaired SKD/IV. Without those values a session cannot be reconstructed;
@@ -651,7 +654,7 @@ def _check_unknown_response(payload, rejected_opcode):
 
 async def _packet_connection(tester, central):
     if central:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Host_Channel_Classification_Command(
                 COMMON_CHANNEL_MAP.to_bytes(LL_CHANNEL_MAP_SIZE, 'little')
             )
@@ -691,7 +694,7 @@ async def unknown_control_pdus(tester, *, central):
         Connected Central or Peripheral as selected by Table 4.7-1. Use public
         addresses, arbitrary advertising parameters, the common 10-ms interval,
         zero latency, 300-ms timeout and corrected common two-channel map.
-        SUPPORTED_CONTROLS independently declares the DUT's implemented opcodes;
+        SUPPORTED_CONTROLS independently declares the IUT's implemented opcodes;
         it is not obtained from Controller dispatch code.
 
     Test Case Configuration:
@@ -730,7 +733,7 @@ async def unknown_control_pdus(tester, *, central):
         Table 4.7-1, Figure 4.7-1, Steps 1-4; PDF 1170-1171,
         printed 4.7-2..3. Source [3] 2.4.2/2.4.2.8.
         Core 6.3 Vol 6 Part B Table 2.22 and 2.4.2.25-58 define the
-        known-but-unsupported formats independently of this DUT.
+        known-but-unsupported formats independently of this IUT.
     """
     link = await _packet_connection(tester, central)
     for opcode in range(1 << (8 * PDU_CONTROL_OPCODE_SIZE)):
@@ -772,7 +775,7 @@ def _check_role_rejection(payload, rejected_opcode):
 
 
 def _forbidden_controls(link):
-    """Independent role matrix for the DUT's implemented control-PDU features."""
+    """Independent role matrix for the IUT's implemented control-PDU features."""
     parameters = link.parameters
     # Connection Rate fields use 125 µs, ten times the CONNECT_IND count.
     interval = parameters.interval * 10
@@ -970,12 +973,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_packet_handling(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

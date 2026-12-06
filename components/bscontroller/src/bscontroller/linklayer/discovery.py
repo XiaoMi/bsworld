@@ -10,6 +10,8 @@ Role managers own the live records and execute their radio work.
 from __future__ import annotations
 
 import random
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -253,6 +255,21 @@ class Initiating:
     # Vol 6, Part B, 4.4.2.12.2; Vol 4, Part E, 7.8.66).
     pawr_advertising: Advertising | None = None
     pawr_subevent: int = 0
+    # A sent AUX_CONNECT_REQ awaits its AUX_CONNECT_RSP: the initiation is
+    # committed and the Host cannot cancel it.
+    committed: bool = False
+
+    @contextmanager
+    def committing(self) -> Iterator[None]:
+        """Commit the initiation while a sent AUX_CONNECT_REQ awaits its
+        response. This is a commit, not the initiation's lifetime, which
+        ``ScanningManager.current`` checks.
+        """
+        self.committed = True
+        try:
+            yield
+        finally:
+            self.committed = False
 
 
 @dataclass(frozen=True)

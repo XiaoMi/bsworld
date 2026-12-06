@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 from bscontroller.linklayer import (
@@ -47,7 +49,7 @@ from bscontroller.linklayer.channel_selection import channel_selection_2
 from bscontroller.linklayer.pawr import SlotResponse
 from bscontroller.linklayer.scheduler import RadioPriority
 from bscontroller.linklayer.timing import window_widening
-from bscontroller.radio.base import RADIO_SWITCH_TIME_US, Phy
+from bscontroller.radio.base import RADIO_SWITCH_TIME_US, Phy, wait_until_us
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -83,9 +85,11 @@ async def advertise_legacy(advertising: AdvertisingManager, item: Advertising) -
         )
         + payload
     )
+
+    wanted = partial(advertising.event_current, item)
     for bit, channel in enumerate(LL_ADV_PRIMARY_CHANNELS):
         if item.channel_map & (1 << bit):
-            if not advertising.event_is_current(item):
+            if not wanted():
                 return
             # Do not start a high-duty packet that would run past advertising expiry.
             if (
@@ -93,24 +97,25 @@ async def advertise_legacy(advertising: AdvertisingManager, item: Advertising) -
                 and item.deadline_us is not None
                 and radio.now_us + 1 + Phy.LE_1M.airtime_us(len(pdu)) > item.deadline_us
             ):
-                await radio.advance_to_us(item.deadline_us)
+                await wait_until_us(radio, item.deadline_us)
                 break
             end_us = await advertising.transmit(
-                channel, pdu, power_dbm=item.tx_power_dbm
+                channel, pdu, power_dbm=item.tx_power_dbm, wanted=wanted
             )
+            if end_us is None:
+                return
             if item.pdu_type in (
                 AdvertisingPduType.ADV_IND,
                 AdvertisingPduType.ADV_DIRECT_IND,
                 AdvertisingPduType.ADV_SCAN_IND,
             ):
-                if not advertising.event_is_current(item):
-                    return
                 packet = await advertising.receive_response(
                     channel,
                     end_us,
                     search_deadline_us=item.deadline_us if item.high_duty else None,
+                    wanted=wanted,
                 )
-                if not advertising.event_is_current(item):
+                if not wanted():
                     return
                 if packet and await advertising_request(
                     advertising, item, channel, packet
@@ -143,6 +148,7 @@ async def advertising_request(
             + payload,
             start_us=packet.end_us + LL_IFS_US,
             power_dbm=item.tx_power_dbm,
+            wanted=partial(advertising.event_current, item),
         )
         return False
     if item.pdu_type not in (
@@ -176,9 +182,9 @@ async def advertise_extended(
     aux_channel = item.did % LL_DATA_CHANNEL_COUNT
     aux_start = start + primary_offset_us(item)
     anchor_us, counter = item.periodic_next_us, item.periodic_counter
-    if item.pawr is not None:
-        # Point at subevent 0 of an event that has not started: the next
-        # PAwR event's anchor once the current one is under way (2.3.4.6).
+    if item.periodic_enabled:
+        # Announce the first future anchor representable by SyncInfo. The
+        # current periodic event may already be under way when AUX starts.
         while anchor_us - aux_start < PDU_ADV_OFFSET_UNIT_30_US:
             anchor_us += item.periodic_interval * LL_PERIODIC_INTERVAL_UNIT_US
             counter = (counter + 1) & LL_EVENT_COUNTER_MASK
@@ -198,43 +204,55 @@ async def advertise_extended(
         else None
     )
     # All enabled primary channels point to one auxiliary event, not three
-    # independent copies of the advertising data chain.
+    # independent copies of the advertising data chain. Keep the same ADI and
+    # data if the Host updates the set between those transmissions.
+    primary = primary_pdu(
+        item, AuxPtr(aux_channel, aux_start - start, item.secondary_phy)
+    )
+    auxiliary = auxiliary_pdu(item, info)
+    data = b'' if item.mode == AdvertisingMode.SCANNABLE else bytes(item.data)
     for bit, channel in enumerate(LL_ADV_PRIMARY_CHANNELS):
         if not item.channel_map & (1 << bit):
             continue
-        if not advertising.event_is_current(item):
+        if not advertising.event_current(item):
             return
         start = radio.earliest_start_us(channel, item.primary_phy, transmit=True)
         offset = (
             (aux_start - start) // PDU_ADV_OFFSET_UNIT_30_US * PDU_ADV_OFFSET_UNIT_30_US
         )
-        primary = primary_pdu(item, AuxPtr(aux_channel, offset, item.secondary_phy))
-        await advertising.transmit(
+        packet = replace(
+            primary, aux_ptr=AuxPtr(aux_channel, offset, item.secondary_phy)
+        )
+        sent = await advertising.transmit(
             channel,
-            advertising.with_radiative_power(primary).encode(),
+            advertising.with_radiative_power(packet).encode(),
             start_us=start,
             phy=item.primary_phy,
             coding=item.primary_coding.factor(),
             power_dbm=item.tx_power_dbm,
+            wanted=partial(advertising.event_current, item),
         )
+        if sent is None:
+            return
     await transmit_chain(
         advertising,
         aux_channel,
-        auxiliary_pdu(item, info),
-        b'' if item.mode == AdvertisingMode.SCANNABLE else item.data,
+        auxiliary,
+        data,
         aux_start,
         item.secondary_phy,
         coding=item.secondary_coding.factor(),
         advertising_event=item,
         power_dbm=item.tx_power_dbm,
     )
-    if item.mode and advertising.event_is_current(item):
+    if item.mode and advertising.event_current(item):
         packet = await advertising.receive_response(
             aux_channel,
             radio.now_us + 1,
             item.secondary_phy,
+            wanted=partial(advertising.event_current, item),
         )
-        if packet and advertising.event_is_current(item):
+        if packet and advertising.event_current(item):
             await respond_to_aux_request(advertising, item, aux_channel, packet)
 
 
@@ -267,8 +285,9 @@ async def respond_to_aux_request(
     result = accept_advertising_connection(advertising, item, packet)
     if result is None:
         return False
-    # The on-air acknowledgment creates the Peripheral (Core 6.B.4.4.2.7).
-    with advertising.sending_connect_response(result):
+    # The on-air acknowledgment creates the Peripheral (Core 6.B.4.4.2.7),
+    # even if the Host stops the set meanwhile; only a Reset withdraws it.
+    with advertising.committing_connect_response(result) as committed:
         await advertising.transmit(
             channel,
             connect_response(result.self_address, result.peer),
@@ -276,6 +295,7 @@ async def respond_to_aux_request(
             phy=item.secondary_phy,
             coding=item.secondary_coding.factor(),
             power_dbm=item.tx_power_dbm,
+            wanted=committed,
         )
     return True
 
@@ -292,19 +312,23 @@ async def transmit_chain(
     advertising_event: Advertising,
     **parameters,
 ):
+    wanted = partial(advertising.event_current, advertising_event)
     for pdu in fragments(
         advertising.with_radiative_power(first), data, channel, phy, coding=coding
     ):
-        if not advertising.event_is_current(advertising_event):
+        if not wanted():
             return
-        await advertising.transmit(
+        sent = await advertising.transmit(
             channel,
             pdu.encode(),
             start_us=start,
             phy=phy,
             coding=coding,
+            wanted=wanted,
             **parameters,
         )
+        if sent is None:
+            return
         if pdu.aux_ptr:
             start += pdu.aux_ptr.offset_us
 
@@ -347,7 +371,7 @@ async def periodic_transmit(
             crc_init=item.periodic_crc,
             power_dbm=item.tx_power_dbm,
         )
-        if advertising.event_is_current(item):
+        if advertising.event_current(item):
             advertising.periodic_completed(item, transmitted=True)
 
 
@@ -357,7 +381,8 @@ async def subevent_transmit(
     item: Advertising,
     current: Subevent,
     pdu: bytes,
-    transmit: Callable[..., Awaitable[int]],
+    transmit: Callable[..., Awaitable[int | None]],
+    wanted: Callable[[], bool],
 ) -> bool:
     """Transmit AUX_SYNC_SUBEVENT_IND if the shared radio is available."""
     phy = item.secondary_phy
@@ -372,7 +397,7 @@ async def subevent_transmit(
         - RADIO_SWITCH_TIME_US,
     ):
         return False
-    await transmit(
+    sent = await transmit(
         channel,
         pdu,
         start_us=start_us,
@@ -381,8 +406,9 @@ async def subevent_transmit(
         phy=phy,
         coding=coding,
         power_dbm=item.tx_power_dbm,
+        wanted=wanted,
     )
-    return True
+    return sent is not None
 
 
 async def response_receive(
@@ -390,8 +416,10 @@ async def response_receive(
     resource: RadioResourceManager,
     item: Advertising,
     responses: SubeventResponses,
+    wanted: Callable[[], bool],
 ) -> SlotResponse:
-    """Listen in the next requested response slot of a transmitted subevent.
+    """Listen in the next requested response slot of a transmitted subevent,
+    while ``wanted()``.
 
     The responder times the slot from the AUX_SYNC_SUBEVENT_IND it received,
     so the window covers both clocks from that packet (Core Vol 6, Part B,
@@ -416,6 +444,7 @@ async def response_receive(
             access_address=state.rsp_aa,
             crc_init=item.periodic_crc,
             phy=phy,
+            wanted=wanted,
         )
         if packet:
             try:

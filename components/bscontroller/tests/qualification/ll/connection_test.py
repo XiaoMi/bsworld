@@ -43,9 +43,9 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
     LlId,
 )
-from bscontroller.linklayer.timing import LL_CLOCK_JITTER_US, LL_LOCAL_SCA_PPM
 from bscontroller.radio.base import PHY_OCTET_BITS, PHY_TIME_UNITS_PER_SECOND, Phy
 from tests.qualification import privacy as privacy_peer
+from tests.qualification.air_tester import IFS_TOLERANCE_US, follow_auxiliary
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -57,7 +57,6 @@ from tests.qualification.connection import (
     ADV_INTERVAL_US,
     ADVERTISING_OBSERVATION_US,
     ARQ_PAYLOAD,
-    CONNECT_IFS_TOLERANCE_US,
     CONNECTION_HANDLE_MAX,
     CONNECTION_INTERVAL,
     HCI_OBSERVATION_STEP_US,
@@ -67,33 +66,40 @@ from tests.qualification.connection import (
     PARALLEL_ADVERTISING_DATA,
     PEER_EXCHANGE_BUDGET_US,
     SUPERVISION_TIMEOUT,
-    ErrorCode,
-    _advertise_connection,
-    _advertiser_connection_parameters,
-    _check_central_timing,
-    _check_rf_stopped,
-    _completion_events,
-    _connection_complete,
-    _disconnected,
-    _incoming_connection,
-    _initiate,
-    _initiate_auxiliary,
-    _no_creation_events,
-    _no_initiation_complete,
-    _observe_advertising,
-    _observe_disconnection,
-    _receive_central_event,
-    _restore_peer,
-    _sequence_bits,
-    _service_peer,
+    advertise_connection,
+    advertiser_connection_parameters,
+    check_central_timing,
     check_duplicate_advertiser_request,
     check_duplicate_initiator_request,
+    check_rf_stopped,
+    completion_events,
+    connection_complete,
+    data_pdu,
+    disconnected,
+    incoming_connection,
+    initiate,
+    initiate_auxiliary,
+    no_creation_events,
+    no_initiation_complete,
+    observe_advertising,
+    observe_disconnection,
+    pending_connection,
+    receive_central_event,
+    restore_peer,
+    sequence_bits,
+    service_peer,
+    wire_event,
 )
 from tests.qualification.decision import flag_vectors
-from tests.qualification.link import _data_pdu, _pending_connection, _wire_event
-from tests.qualification.peer import PeerLink, establish
-from tests.qualification.tester import (
-    DUT_ADDRESS,
+from tests.qualification.hci_tester import (
+    create_connection,
+    extended_enable,
+    extended_parameters,
+    legacy_parameters,
+)
+from tests.qualification.packets import (
+    IUT_ADDRESS,
+    IXIT_IUT_SCA_PPM,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_DATA_ACCESS_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
@@ -102,16 +108,15 @@ from tests.qualification.tester import (
     adv_pdu,
     aux_pointer,
     check_access_address,
-    create_connection,
     decode_aux,
     decode_extended,
     ext_pdu,
-    extended_enable,
-    extended_parameters,
-    follow_auxiliary,
-    legacy_parameters,
     request_pdu,
+    window_widening,
 )
+from tests.qualification.peer import PeerLink, establish
+
+ErrorCode = hci.HCI_ErrorCode
 
 PROCEDURES = ProcedureMap()
 
@@ -128,7 +133,7 @@ async def _connectable_advertisement(tester, link=None):
             min(deadline, link.anchor - PEER_EXCHANGE_BUDGET_US) if link else deadline
         )
         if until <= tester.radio.now_us:
-            await _service_peer([link])
+            await service_peer([link])
             continue
         primary = await tester.receive(37, duration_us=until - tester.radio.now_us)
         if primary is None:
@@ -153,7 +158,7 @@ async def _connectable_advertisement(tester, link=None):
         )
         assert not packet.pdu[0] & (PDU_ADV_TXADD_MASK | PDU_ADV_RXADD_MASK)
         assert auxiliary == {
-            'address': bytes(DUT_ADDRESS),
+            'address': bytes(IUT_ADDRESS),
             'adi': fields['adi'],
             'data': b'',
         }
@@ -187,11 +192,7 @@ def _accepting_timeout_bound(parameters):
 
     def window(index):
         anchor = first + index * interval
-        widening = (
-            LL_CLOCK_JITTER_US
-            + (anchor * (ppm + LL_LOCAL_SCA_PPM) + PHY_TIME_UNITS_PER_SECOND - 1)
-            // PHY_TIME_UNITS_PER_SECOND
-        )
+        widening = window_widening(anchor, ppm + IXIT_IUT_SCA_PPM)
         return (anchor - widening, anchor + size + widening)
 
     deadline = LL_CONN_ESTABLISHMENT_EVENTS * interval
@@ -204,23 +205,23 @@ def _accepting_timeout_bound(parameters):
 
 
 def _empty_data(packet, expected_sequence=None):
-    """Validate received DATA independently of the DUT's ARQ implementation."""
+    """Validate received DATA independently of the IUT's ARQ implementation."""
     assert packet.valid_crc
     assert len(packet.pdu) == PDU_HEADER_SIZE and packet.pdu[1] == 0
     assert packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTINUATION
     if expected_sequence is not None:
-        assert _sequence_bits(packet) == expected_sequence
+        assert sequence_bits(packet) == expected_sequence
 
 
 async def _initiating_failure(tester, *, bad_crc=False):
     """Distinguish six-event setup failure from supervision after bad-CRC reception."""
-    link, end = await _pending_connection(
+    link, end = await pending_connection(
         tester,
         central=True,
         parameters=LinkParameters(timeout=LL_SUPERVISION_TIMEOUT_MIN),
         advertising_data=b'\xff',
     )
-    _completion_events(tester, link)
+    completion_events(tester, link)
     check_access_address(link.parameters.access_address)
     interval = link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
     deadline = end + (
@@ -234,11 +235,11 @@ async def _initiating_failure(tester, *, bad_crc=False):
     def reply(packet):
         _empty_data(packet, (0, 0))
         link._accept(packet)
-        return _data_pdu(link.sn, link.nesn)
+        return data_pdu(link.sn, link.nesn)
 
     while link.anchor < deadline:
         channel = link.channel
-        packet = await _receive_central_event(link)
+        packet = await receive_central_event(link)
         _empty_data(packet, (0, 0))
         starts.append(packet.start_us)
         if bad_crc:
@@ -256,7 +257,7 @@ async def _initiating_failure(tester, *, bad_crc=False):
             if extra is not None:
                 assert (
                     abs(extra.start_us - link.last_sent_end_us - LL_IFS_US)
-                    <= CONNECT_IFS_TOLERANCE_US
+                    <= IFS_TOLERANCE_US
                 )
                 await tester.transmit(
                     channel,
@@ -265,13 +266,13 @@ async def _initiating_failure(tester, *, bad_crc=False):
                     bad_crc=True,
                     **link.radio_parameters,
                 )
-    _check_central_timing(link.parameters, first_anchor, starts)
+    check_central_timing(link.parameters, first_anchor, starts)
     if not bad_crc:
         expected = min(
             LL_CONN_ESTABLISHMENT_EVENTS, (deadline - 1 - starts[0]) // interval + 1
         )
         assert len(starts) == expected
-    event = await _observe_disconnection(
+    event = await observe_disconnection(
         tester, deadline - HCI_OBSERVATION_STEP_US, deadline + HCI_OBSERVATION_STEP_US
     )
     assert (event.status, event.connection_handle, event.reason) == (
@@ -284,7 +285,7 @@ async def _initiating_failure(tester, *, bad_crc=False):
         ),
     )
     for _ in range(LL_CONN_ESTABLISHMENT_EVENTS):
-        await _check_rf_stopped(link)
+        await check_rf_stopped(link)
 
 
 ACCESS_ADDRESS_BIT_MINIMUM = 3
@@ -293,7 +294,7 @@ ACCESS_ADDRESS_BIT_MINIMUM = 3
 ACCESS_ADDRESS_ROUNDS = 36
 DIRECTED_TIMING_EVENTS = 1000
 
-# LL.TS.p28 Section4.1.5.2: alter the DUT address's high, low or both end octets.
+# LL.TS.p28 Section4.1.5.2: alter the IUT address's high, low or both end octets.
 PEER_ADDRESS_XOR_MASKS = (181419418583040, 90, 98956046500005)
 
 # Tables4.3-12/25 require at least100 measured events; BV-37 requires1000 per CSA.
@@ -301,7 +302,7 @@ TIMING_EVENTS = 100
 
 
 def _check_access_address_set(addresses):
-    """Apply the BV-50 population verdict, independently of the DUT allocator."""
+    """Apply the BV-50 population verdict, independently of the IUT allocator."""
     assert len(addresses) == ACCESS_ADDRESS_ROUNDS, 'wrong Access Address round count'
     assert len(set(addresses)) == len(addresses), 'repeated Access Address'
     for address in addresses:
@@ -316,7 +317,7 @@ def _check_access_address_set(addresses):
 
 
 def _peer_addresses():
-    value = int.from_bytes(bytes(DUT_ADDRESS), 'little')
+    value = int.from_bytes(bytes(IUT_ADDRESS), 'little')
     return (
         LOWER_PERIPHERAL_PUBLIC_ADDRESS,
         *(
@@ -337,7 +338,7 @@ CONTINUED_ADVERTISEMENTS = 5
 
 async def _maintain_until(tester, links, target):
     while links and min(link.anchor for link in links) <= target:
-        await _service_peer(links)
+        await service_peer(links)
     if tester.radio.now_us < target:
         await tester.wait(target - tester.radio.now_us)
 
@@ -355,11 +356,11 @@ async def _outgoing_connection(tester, links):
             and min(link.anchor for link in links) - tester.radio.now_us
             < PEER_EXCHANGE_BUDGET_US
         ):
-            await _service_peer(links)
+            await service_peer(links)
         start = tester.radio.now_us + 100
         end = await tester.transmit(37, adv_pdu(address=peer), start_us=start)
         request = await tester.receive(
-            37, duration_us=LL_IFS_US + Phy.LE_1M.address_us + CONNECT_IFS_TOLERANCE_US
+            37, duration_us=LL_IFS_US + Phy.LE_1M.address_us + IFS_TOLERANCE_US
         )
         if (
             request is not None
@@ -370,11 +371,11 @@ async def _outgoing_connection(tester, links):
                 1:
             ] == request_pdu(
                 AdvertisingPduType.CONNECT_IND,
-                scanner=DUT_ADDRESS,
+                scanner=IUT_ADDRESS,
                 advertiser=peer,
                 data=request.pdu[PDU_ADV_ADDRESSES_END:],
             )
-            assert abs(request.start_us - end - LL_IFS_US) <= CONNECT_IFS_TOLERANCE_US
+            assert abs(request.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
             parameters = LinkParameters.decode(request.pdu[PDU_ADV_ADDRESSES_END:])
             assert (parameters.interval, parameters.latency, parameters.timeout) == (
                 CONNECTION_INTERVAL,
@@ -383,7 +384,9 @@ async def _outgoing_connection(tester, links):
             )
             check_access_address(parameters.access_address)
             link = PeerLink(tester, parameters, request.end_us, central=True)
-            await _connection_complete(tester, link, peer, legacy_only=True)
+            await connection_complete(
+                tester, link, peer, legacy_only=True, serving=tuple(links)
+            )
             assert all(link.handle != other.handle for other in links), (
                 'connection handle reused'
             )
@@ -398,14 +401,14 @@ async def _outgoing_connection(tester, links):
 
 async def _parallel_connections(tester, *, incoming_first=False):
     """Keep initiation and advertising independent through both completion orders."""
-    await tester.masks(le=LEGACY_CONNECTION_EVENT_MASK)
-    await tester.command(
+    await tester.ut.masks(le=LEGACY_CONNECTION_EVENT_MASK)
+    await tester.ut.command(
         create_connection(
             peer_address=LOWER_PERIPHERAL_PUBLIC_ADDRESS,
             peer_address_type=LOWER_PERIPHERAL_PUBLIC_ADDRESS.address_type,
         )
     )
-    await tester.command(
+    await tester.ut.command(
         legacy_parameters(
             advertising_type=(
                 AdvType.ADV_DIRECT_IND if incoming_first else AdvType.ADV_IND
@@ -415,24 +418,24 @@ async def _parallel_connections(tester, *, incoming_first=False):
         )
     )
     if not incoming_first:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Advertising_Data_Command(PARALLEL_ADVERTISING_DATA)
         )
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
-    packet = await _observe_advertising(tester, [], directed=incoming_first)
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    packet = await observe_advertising(tester, [], directed=incoming_first)
     assert packet.pdu[0] & PDU_ADV_CHSEL_MASK
     if incoming_first:
-        first = await _incoming_connection(tester, [], packet)
+        first = await incoming_connection(tester, [], packet)
         second = await _outgoing_connection(tester, [first])
     else:
         first = await _outgoing_connection(tester, [])
         for _ in range(CONTINUED_ADVERTISEMENTS):
-            packet = await _observe_advertising(tester, [first])
-        second = await _incoming_connection(tester, [first], packet)
+            packet = await observe_advertising(tester, [first])
+        second = await incoming_connection(tester, [first], packet, serving=(first,))
     links = [first, second]
     while min(link.counter for link in links) < MAINTAINED_EVENTS:
-        await _service_peer(links)
-        _no_creation_events(tester)
+        await service_peer(links)
+        no_creation_events(tester)
 
 
 # Extended accepting-connection procedures allow at most twenty AUX requests.
@@ -459,7 +462,7 @@ async def _advertising_csa(tester, *, directed=False, csa2=False, extended=False
             if directed
             else Properties.SCANNABLE_ADVERTISING
         )
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_event_properties=properties,
                 primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
@@ -472,11 +475,11 @@ async def _advertising_csa(tester, *, directed=False, csa2=False, extended=False
             if directed
             else 0
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0], [duration], [0])
         )
     else:
-        await tester.command(
+        await tester.ut.command(
             legacy_parameters(
                 advertising_type=(
                     AdvType.ADV_DIRECT_IND if directed else AdvType.ADV_IND
@@ -486,7 +489,7 @@ async def _advertising_csa(tester, *, directed=False, csa2=False, extended=False
                 peer_address=peer,
             )
         )
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     kind = AdvertisingPduType.ADV_DIRECT_IND if directed else AdvertisingPduType.ADV_IND
     starts = {}
     for _ in range(2):
@@ -495,7 +498,7 @@ async def _advertising_csa(tester, *, directed=False, csa2=False, extended=False
             assert advertisement.phy == Phy.LE_1M
             assert advertisement.pdu[0] & PDU_ADV_CHSEL_MASK
             assert not advertisement.pdu[0] & (PDU_ADV_TXADD_MASK | PDU_ADV_RXADD_MASK)
-            assert advertisement.pdu[PDU_HEADER_SIZE:] == bytes(DUT_ADDRESS) + (
+            assert advertisement.pdu[PDU_HEADER_SIZE:] == bytes(IUT_ADDRESS) + (
                 bytes(peer) if directed else b''
             )
             if channel in starts:
@@ -508,7 +511,7 @@ async def _advertising_csa(tester, *, directed=False, csa2=False, extended=False
                     )
                     assert minimum <= elapsed <= minimum + LL_ADV_DELAY_MAX_US
             starts[channel] = advertisement.start_us
-    parameters = _advertiser_connection_parameters()
+    parameters = advertiser_connection_parameters()
     request = request_pdu(
         AdvertisingPduType.CONNECT_IND, scanner=peer, data=parameters.encode()
     )
@@ -519,7 +522,7 @@ async def _advertising_csa(tester, *, directed=False, csa2=False, extended=False
     )
     link = PeerLink(tester, parameters, end, csa2=csa2)
     await _data_events(tester, link, 1, observe_advertising=True)
-    await _connection_complete(tester, link, peer, extended=extended)
+    await connection_complete(tester, link, peer, extended=extended)
     await _data_events(tester, link, CSA_TIMING_EVENTS, observe_advertising=True)
     _no_connection_events(tester)
     await link.disconnect()
@@ -529,7 +532,7 @@ async def _advertising_csa(tester, *, directed=False, csa2=False, extended=False
 async def _data_events(
     tester, link, count, *, observe_advertising=False, advertising_phy=Phy.LE_1M
 ):
-    """Measure every response/anchor; do not infer timing from DUT state."""
+    """Measure every response/anchor; do not infer timing from IUT state."""
     starts = []
     for index in range(count):
         if observe_advertising:
@@ -566,7 +569,6 @@ async def _data_events(
 
 
 async def _central_timing_events(
-    tester,
     link,
     count,
     *,
@@ -580,7 +582,7 @@ async def _central_timing_events(
     replies = 0
     while replies < count:
         channel = link.channel
-        packet = await _receive_central_event(link, window_delay_us=window_delay_us)
+        packet = await receive_central_event(link, window_delay_us=window_delay_us)
         if replies:
             assert bool(packet.pdu[0] & PDU_DATA_NESN_MASK) != bool(link.sn)
         elif silent_until_us:
@@ -590,7 +592,7 @@ async def _central_timing_events(
             await link._send(channel, b'', LlId.CONTINUATION, packet.end_us + LL_IFS_US)
             replies += 1
         starts.append(packet.start_us)
-    _check_central_timing(
+    check_central_timing(
         link.parameters, first_anchor, starts, window_delay_us=window_delay_us
     )
 
@@ -661,7 +663,7 @@ async def _extended_advertisement(
             == AdvertisingMode.CONNECTABLE
         )
         assert not adv.pdu[0] & (PDU_ADV_TXADD_MASK | PDU_ADV_RXADD_MASK)
-        assert fields['address'] == bytes(DUT_ADDRESS)
+        assert fields['address'] == bytes(IUT_ADDRESS)
         if 'adi' in primary_fields:
             assert fields['adi'] == primary_fields['adi']
         assert set(fields) == {'address', 'adi', 'data'} | (
@@ -685,7 +687,7 @@ def _no_connection_events(tester):
                 hci.HCI_Disconnection_Complete_Event,
             ),
         )
-        for event in tester.events
+        for event in tester.ut.events
     ), 'unexpected connection, disconnection, or advertising-termination event'
 
 
@@ -706,7 +708,7 @@ async def _extended_setup(
             )
             if directed:
                 properties |= Properties.DIRECTED_ADVERTISING
-            await tester.command(
+            await tester.ut.command(
                 extended_parameters(
                     advertising_event_properties=properties,
                     primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
@@ -717,14 +719,14 @@ async def _extended_setup(
                 )
             )
             if decision:
-                await tester.command(
+                await tester.ut.command(
                     hci.HCI_LE_Set_Decision_Data_Command(
                         0, 0, DECISION_ADVERTISING_DATA
                     )
                 )
-            await tester.command(extended_enable())
+            await tester.ut.command(extended_enable())
             starts = {}
-            parameters = _advertiser_connection_parameters()
+            parameters = advertiser_connection_parameters()
             attempts = AUXILIARY_SETUP_ATTEMPTS if valid else 1
             for _ in range(attempts):
                 channel, adv = await _extended_advertisement(
@@ -732,7 +734,7 @@ async def _extended_setup(
                 )
                 request = request_pdu(
                     AdvertisingPduType.CONNECT_IND,
-                    advertiser=DUT_ADDRESS if valid else OTHER_PUBLIC,
+                    advertiser=IUT_ADDRESS if valid else OTHER_PUBLIC,
                     scanner=peer,
                     data=parameters.encode(),
                 )
@@ -747,9 +749,7 @@ async def _extended_setup(
                     continue
                 if response is None:
                     continue
-                assert (
-                    abs(response.start_us - end - LL_IFS_US) <= CONNECT_IFS_TOLERANCE_US
-                )
+                assert abs(response.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
                 assert response.valid_crc and response.phy == phy
                 assert len(response.pdu) >= PDU_HEADER_SIZE
                 assert response.pdu[1] == len(response.pdu) - PDU_HEADER_SIZE
@@ -765,7 +765,7 @@ async def _extended_setup(
                 )
                 fields = decode_extended(response.pdu)
                 assert fields == {
-                    'address': bytes(DUT_ADDRESS),
+                    'address': bytes(IUT_ADDRESS),
                     'target': bytes(peer),
                     'data': b'',
                 }
@@ -785,7 +785,7 @@ async def _extended_setup(
                     )
                     + parameters.window_offset * LL_CONN_INTERVAL_UNIT_US
                 )
-                await _connection_complete(tester, link, peer, extended=True)
+                await connection_complete(tester, link, peer, extended=True)
                 await _data_events(
                     tester,
                     link,
@@ -799,7 +799,7 @@ async def _extended_setup(
                 break
             else:
                 assert not valid, 'AUX_CONNECT_RSP absent after twenty requests'
-            await tester.command(extended_enable(0))
+            await tester.ut.command(extended_enable(0))
             if not valid:
                 _no_connection_events(tester)
 
@@ -807,7 +807,7 @@ async def _extended_setup(
 async def _legacy_setup(tester, *, directed=False):
     """Reject a wrong high-duty initiator, then maintain the selected legacy link."""
     if directed:
-        await tester.command(
+        await tester.ut.command(
             legacy_parameters(
                 advertising_type=AdvType.ADV_DIRECT_IND,
                 advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
@@ -815,31 +815,31 @@ async def _legacy_setup(tester, *, directed=False):
                 peer_address=LOWER_CENTRAL_PUBLIC_ADDRESS,
             )
         )
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
         adv = await tester.expect_pdu(37, kind=AdvertisingPduType.ADV_DIRECT_IND)
         await tester.transmit(
             37,
             request_pdu(
                 AdvertisingPduType.CONNECT_IND,
                 scanner=OTHER_PUBLIC,
-                data=_advertiser_connection_parameters().encode(),
+                data=advertiser_connection_parameters().encode(),
             ),
             start_us=adv.end_us + LL_IFS_US,
         )
         await tester.expect_pdu(37, kind=AdvertisingPduType.ADV_DIRECT_IND)
         await tester.wait(LL_ADV_DIRECT_HIGH_DUTY_TIMEOUT_US)
-        event = await tester.event(hci.HCI_LE_Connection_Complete_Event)
+        event = await tester.ut.event(hci.HCI_LE_Connection_Complete_Event)
         assert event.status == ErrorCode.ADVERTISING_TIMEOUT_ERROR
     filtered = not directed
     if filtered:
-        await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-        await tester.command(
+        await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(
                 LOWER_CENTRAL_PUBLIC_ADDRESS.address_type, LOWER_CENTRAL_PUBLIC_ADDRESS
             )
         )
     for channel in LL_ADV_PRIMARY_CHANNELS if not directed else (37,):
-        await tester.command(
+        await tester.ut.command(
             legacy_parameters(
                 advertising_type=(
                     AdvType.ADV_DIRECT_IND if directed else AdvType.ADV_IND
@@ -856,7 +856,7 @@ async def _legacy_setup(tester, *, directed=False):
                 ),
             )
         )
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
         kind = (
             AdvertisingPduType.ADV_DIRECT_IND
             if directed
@@ -877,10 +877,10 @@ async def _legacy_setup(tester, *, directed=False):
                     )
             advertisement = await tester.expect_pdu(channel, kind=kind)
         assert not advertisement.pdu[0] & (PDU_ADV_TXADD_MASK | PDU_ADV_RXADD_MASK)
-        assert advertisement.pdu[PDU_HEADER_SIZE:] == bytes(DUT_ADDRESS) + (
+        assert advertisement.pdu[PDU_HEADER_SIZE:] == bytes(IUT_ADDRESS) + (
             bytes(LOWER_CENTRAL_PUBLIC_ADDRESS) if directed else b''
         )
-        parameters = _advertiser_connection_parameters()
+        parameters = advertiser_connection_parameters()
         end = await tester.transmit(
             channel,
             request_pdu(
@@ -891,11 +891,11 @@ async def _legacy_setup(tester, *, directed=False):
             start_us=advertisement.end_us + LL_IFS_US,
         )
         link = PeerLink(tester, parameters, end)
-        await _connection_complete(tester, link, LOWER_CENTRAL_PUBLIC_ADDRESS)
+        await connection_complete(tester, link, LOWER_CENTRAL_PUBLIC_ADDRESS)
         await _legacy_timing_events(tester, link, directed=directed)
-        _completion_events(tester, link)
+        completion_events(tester, link)
         await link.disconnect()
-        _completion_events(tester, link)
+        completion_events(tester, link)
 
 
 async def _legacy_timing_events(tester, link, *, directed):
@@ -905,7 +905,7 @@ async def _legacy_timing_events(tester, link, *, directed):
     maximum = 10 * required if directed else 900
     responses = 0
     for index in range(maximum):
-        duration = link.anchor - tester.radio.now_us - CONNECT_IFS_TOLERANCE_US
+        duration = link.anchor - tester.radio.now_us - IFS_TOLERANCE_US
         if duration > 0:
             channel = LL_ADV_PRIMARY_CHANNELS[index % len(LL_ADV_PRIMARY_CHANNELS)]
             assert await tester.receive(channel, duration_us=duration) is None
@@ -1074,20 +1074,20 @@ async def accepting_connections_timeout(tester):
         Steps 1-6 and Expected Outcome; common tables on PDF pages 476-477.
         Core Vol 6, Part B, Section 4.5.5 defines connection establishment.
     """
-    parameters = _advertiser_connection_parameters()
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-    await tester.command(
+    parameters = advertiser_connection_parameters()
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(
             LOWER_CENTRAL_PUBLIC_ADDRESS.address_type, LOWER_CENTRAL_PUBLIC_ADDRESS
         )
     )
-    link, end = await _pending_connection(
+    link, end = await pending_connection(
         tester,
         central=False,
         parameters=parameters,
         advertising_filter_policy=ADV_FILTER_ACCEPT_LIST_ONLY,
     )
-    _completion_events(tester, link)
+    completion_events(tester, link)
     earliest = end + _accepting_timeout_bound(parameters)
     latest = (
         end
@@ -1095,7 +1095,7 @@ async def accepting_connections_timeout(tester):
     )
     event = None
     while tester.radio.now_us <= latest + HCI_OBSERVATION_STEP_US:
-        event = _disconnected(tester)
+        event = disconnected(tester)
         if event is not None:
             assert tester.radio.now_us >= earliest
             break
@@ -1109,7 +1109,7 @@ async def accepting_connections_timeout(tester):
         link.handle,
         ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR,
     )
-    _completion_events(tester, link)
+    completion_events(tester, link)
 
 
 # Verify that an advertiser accepts a connection request and stops advertising, but
@@ -1186,15 +1186,15 @@ async def central_missing_peripheral_packets(tester):
         Steps 1-9 and Expected Outcome; common tables on PDF pages 476-477.
         Core Vol 6, Part B, Sections 4.5.5 and 4.5.9 define establishment and ARQ.
     """
-    parameters = _advertiser_connection_parameters(latency=PERIPHERAL_LATENCY)
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-    await tester.command(
+    parameters = advertiser_connection_parameters(latency=PERIPHERAL_LATENCY)
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(
             LOWER_CENTRAL_PUBLIC_ADDRESS.address_type, LOWER_CENTRAL_PUBLIC_ADDRESS
         )
     )
-    link, _ = await _pending_connection(tester, central=False, parameters=parameters)
-    _completion_events(tester, link)
+    link, _ = await pending_connection(tester, central=False, parameters=parameters)
+    completion_events(tester, link)
     responses = 0
     peer_sn = 0
     acknowledgement = 0
@@ -1203,12 +1203,12 @@ async def central_missing_peripheral_packets(tester):
         duration = link.anchor - tester.radio.now_us - 50
         if duration > 0:
             assert await tester.receive(37, duration_us=duration) is None
-        sent = _data_pdu(peer_sn, acknowledgement)
-        packet, _ = await _wire_event(link, lambda _, value=sent: value, required=False)
+        sent = data_pdu(peer_sn, acknowledgement)
+        packet, _ = await wire_event(link, lambda _, value=sent: value, required=False)
         gap += 1
         if packet is not None:
             _empty_data(packet)
-            sn, nesn = _sequence_bits(packet)
+            sn, nesn = sequence_bits(packet)
             assert nesn == peer_sn ^ 1
             peer_sn = nesn
             if index < LATENCY_EVENTS:
@@ -1217,13 +1217,13 @@ async def central_missing_peripheral_packets(tester):
             else:
                 assert gap <= PERIPHERAL_LATENCY + 1
             acknowledgement = 0 if index < LATENCY_EVENTS - 1 else sn ^ 1
-            _restore_peer(link, packet, sent)
+            restore_peer(link, packet, sent)
             gap = 0
         if index == LATENCY_EVENTS - 1:
             assert responses >= MINIMUM_NAK_RESPONSES
         if index >= LATENCY_EVENTS:
             assert gap <= PERIPHERAL_LATENCY
-    _completion_events(tester, link)
+    completion_events(tester, link)
     await link.disconnect()
 
 
@@ -1507,9 +1507,9 @@ async def extended_advertising_legacy_pdus_accepting_connections(tester):
         pages 476-477. Core Vol 6, Part B, Sections 4.4.2.3 and 4.5.8 define
         connection acceptance and Channel Selection Algorithm #2.
     """
-    parameters = _advertiser_connection_parameters()
+    parameters = advertiser_connection_parameters()
     for valid in (True, False):
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_event_properties=(
                     Properties.CONNECTABLE_ADVERTISING
@@ -1519,13 +1519,13 @@ async def extended_advertising_legacy_pdus_accepting_connections(tester):
                 primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
             )
         )
-        await tester.command(extended_enable())
+        await tester.ut.command(extended_enable())
         starts = []
         # One initial request, then five complete intervals for the wrong AdvA.
         for _ in range(1 if valid else 6):
             adv = await tester.expect_pdu(37, kind=AdvertisingPduType.ADV_IND)
             assert adv.phy == Phy.LE_1M and adv.valid_crc
-            assert adv.pdu == adv_pdu(address=DUT_ADDRESS, data=b'', csa2=True)
+            assert adv.pdu == adv_pdu(address=IUT_ADDRESS, data=b'', csa2=True)
             if starts:
                 assert (
                     ADV_INTERVAL_US
@@ -1535,7 +1535,7 @@ async def extended_advertising_legacy_pdus_accepting_connections(tester):
             starts.append(adv.start_us)
             request = request_pdu(
                 AdvertisingPduType.CONNECT_IND,
-                advertiser=DUT_ADDRESS if valid else OTHER_PUBLIC,
+                advertiser=IUT_ADDRESS if valid else OTHER_PUBLIC,
                 scanner=LOWER_CENTRAL_PUBLIC_ADDRESS,
                 data=parameters.encode(),
             )
@@ -1543,7 +1543,7 @@ async def extended_advertising_legacy_pdus_accepting_connections(tester):
             end = await tester.transmit(37, request, start_us=adv.end_us + LL_IFS_US)
             if valid:
                 link = PeerLink(tester, parameters, end, csa2=True)
-                await _connection_complete(
+                await connection_complete(
                     tester, link, LOWER_CENTRAL_PUBLIC_ADDRESS, extended=True
                 )
                 await _data_events(tester, link, 100, observe_advertising=True)
@@ -1554,7 +1554,7 @@ async def extended_advertising_legacy_pdus_accepting_connections(tester):
             _no_connection_events(tester)
         if not valid:
             assert starts[-1] - starts[0] >= 5 * ADV_INTERVAL_US
-        await tester.command(extended_enable(0))
+        await tester.ut.command(extended_enable(0))
         _no_connection_events(tester)
 
 
@@ -2073,12 +2073,12 @@ async def connection_supervision_timeout_during_fail_connection_setup(tester):
         Disconnection Complete Status and Reason.
     """
     peer = LOWER_CENTRAL_PUBLIC_ADDRESS
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-    await tester.command(
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(peer.address_type, peer)
     )
-    parameters = _advertiser_connection_parameters()
-    link, end = await _pending_connection(
+    parameters = advertiser_connection_parameters()
+    link, end = await pending_connection(
         tester,
         central=False,
         parameters=parameters,
@@ -2086,16 +2086,16 @@ async def connection_supervision_timeout_during_fail_connection_setup(tester):
         advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
     )
     assert 0 <= link.handle <= CONNECTION_HANDLE_MAX
-    _completion_events(tester, link)
+    completion_events(tester, link)
     deadline = end + parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     total = replies = 0
     while link.anchor < deadline:
-        duration = link.anchor - tester.radio.now_us - CONNECT_IFS_TOLERANCE_US
+        duration = link.anchor - tester.radio.now_us - IFS_TOLERANCE_US
         if duration > 0:
             channel = LL_ADV_PRIMARY_CHANNELS[total % len(LL_ADV_PRIMARY_CHANNELS)]
             assert await tester.receive(channel, duration_us=duration) is None
-        packet, _ = await _wire_event(
-            link, lambda _: _data_pdu(0, 0), bad_crc=True, required=False
+        packet, _ = await wire_event(
+            link, lambda _: data_pdu(0, 0), bad_crc=True, required=False
         )
         total += 1
         if packet:
@@ -2103,7 +2103,7 @@ async def connection_supervision_timeout_during_fail_connection_setup(tester):
             _empty_data(packet, (0, 0))
             replies += 1
     assert total > 0 and replies * 100 >= total * 95
-    event = await _observe_disconnection(
+    event = await observe_disconnection(
         tester, deadline - HCI_OBSERVATION_STEP_US, deadline + HCI_OBSERVATION_STEP_US
     )
     assert (event.status, event.connection_handle, event.reason) == (
@@ -2111,9 +2111,11 @@ async def connection_supervision_timeout_during_fail_connection_setup(tester):
         link.handle,
         ErrorCode.CONNECTION_TIMEOUT_ERROR,
     )
-    await _check_rf_stopped(link)
+    await check_rf_stopped(link)
     _no_connection_events(tester)
-    assert not any(isinstance(event, hci.HCI_AclDataPacket) for event in tester.events)
+    assert not any(
+        isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
+    )
 
 
 # Verify that a Peripheral establishes a connection after receiving DATA with the
@@ -2289,13 +2291,13 @@ async def reject_connection_request_when_connected_to_the_peer_extended_advertis
         of connection requests from an already connected initiator.
     """
     peer = LOWER_CENTRAL_PUBLIC_ADDRESS
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             advertising_event_properties=Properties.CONNECTABLE_ADVERTISING,
             primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
         )
     )
-    await tester.command(extended_enable())
+    await tester.ut.command(extended_enable())
     channel, advertisement = await _connectable_advertisement(tester)
     parameters = LinkParameters(access_address=LOWER_DATA_ACCESS_ADDRESS)
     end = await tester.transmit(
@@ -2308,7 +2310,7 @@ async def reject_connection_request_when_connected_to_the_peer_extended_advertis
     response = await tester.expect_pdu(
         channel, kind=AdvertisingPduType.AUX_CONNECT_RSP, duration_us=1000
     )
-    assert abs(response.start_us - end - LL_IFS_US) <= CONNECT_IFS_TOLERANCE_US
+    assert abs(response.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
     assert response.phy == Phy.LE_1M
     assert not response.pdu[0] & (PDU_ADV_TXADD_MASK | PDU_ADV_RXADD_MASK)
     assert (
@@ -2316,15 +2318,15 @@ async def reject_connection_request_when_connected_to_the_peer_extended_advertis
         == AdvertisingMode.NONCONNECTABLE_NONSCANNABLE
     )
     assert decode_extended(response.pdu) == {
-        'address': bytes(DUT_ADDRESS),
+        'address': bytes(IUT_ADDRESS),
         'target': bytes(peer),
         'data': b'',
     }
     link = PeerLink(tester, parameters, end, csa2=True)
     link.anchor = end + LL_CONN_AUX_WINDOW_DELAY_UNCODED_US
-    await _connection_complete(tester, link, peer, extended=True)
+    await connection_complete(tester, link, peer, extended=True)
     await _data_events(tester, link, 1, observe_advertising=True)
-    await tester.command(extended_enable())
+    await tester.ut.command(extended_enable(), serving=(link,))
     channel, advertisement = await _connectable_advertisement(tester, link)
     other_parameters = LinkParameters()
     assert other_parameters.access_address != parameters.access_address
@@ -2339,20 +2341,20 @@ async def reject_connection_request_when_connected_to_the_peer_extended_advertis
     assert (
         await tester.receive(
             channel,
-            duration_us=LL_IFS_US + Phy.LE_1M.address_us + CONNECT_IFS_TOLERANCE_US,
+            duration_us=LL_IFS_US + Phy.LE_1M.address_us + IFS_TOLERANCE_US,
         )
         is None
     )
     start_counter = link.counter
     while link.counter - start_counter < MAINTAINED_EVENTS:
-        await _service_peer([link])
-        _no_creation_events(tester)
+        await service_peer([link])
+        no_creation_events(tester)
     await _connectable_advertisement(tester, link)
-    _no_creation_events(tester)
-    await tester.command(extended_enable(0))
+    no_creation_events(tester)
+    await tester.ut.command(extended_enable(0), serving=(link,))
     await link.disconnect()
 
-    _no_creation_events(tester)
+    no_creation_events(tester)
 
 
 # Verify that an extended advertiser rejects an AUX_CONNECT_REQ from an already
@@ -2463,8 +2465,8 @@ async def connection_initiation(tester):
     """
     for channel in LL_ADV_PRIMARY_CHANNELS:
         for peer in _peer_addresses():
-            link = await _initiate(tester, peer, channel=channel, change_address=True)
-            await _central_timing_events(tester, link, TIMING_EVENTS)
+            link = await initiate(tester, peer, channel=channel, change_address=True)
+            await _central_timing_events(link, TIMING_EVENTS)
             _no_connection_events(tester)
             await link.disconnect()
             _no_connection_events(tester)
@@ -2543,10 +2545,10 @@ async def connecting_to_directed_advertising(tester):
         PDF page 520 defines first-window and interval accuracy bounds.
     """
     for csa2 in (False, True):
-        link = await _initiate(
+        link = await initiate(
             tester, LOWER_PERIPHERAL_PUBLIC_ADDRESS, directed=True, csa2=csa2
         )
-        await _central_timing_events(tester, link, DIRECTED_TIMING_EVENTS)
+        await _central_timing_events(link, DIRECTED_TIMING_EVENTS)
         _no_connection_events(tester)
         await link.disconnect()
         _no_connection_events(tester)
@@ -2627,16 +2629,16 @@ async def connection_initiation_missed_replies(tester):
         selected IXIT values; Section 4.3.4 on PDF page 520 defines first-window
         and interval accuracy bounds.
     """
-    link, end = await _pending_connection(
+    link, end = await pending_connection(
         tester,
         central=True,
         parameters=LinkParameters(timeout=LL_SUPERVISION_TIMEOUT_MIN),
     )
-    _completion_events(tester, link)
+    completion_events(tester, link)
     check_access_address(link.parameters.access_address)
     until = end + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US // 2
-    await _central_timing_events(tester, link, RECOVERY_EVENTS, silent_until_us=until)
-    assert _disconnected(tester) is None
+    await _central_timing_events(link, RECOVERY_EVENTS, silent_until_us=until)
+    assert disconnected(tester) is None
     _no_connection_events(tester)
     await link.disconnect()
     _no_connection_events(tester)
@@ -2824,11 +2826,11 @@ async def initiation_device_filtering_undirected(tester, *, directed):
     """
     for address_type in (hci.AddressType.PUBLIC_DEVICE, hci.AddressType.RANDOM_DEVICE):
         peer = hci.Address(bytes(PEER_ADDRESS), address_type)
-        await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-        await tester.command(
+        await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(address_type, peer)
         )
-        await tester.command(
+        await tester.ut.command(
             create_connection(
                 peer_address=peer,
                 peer_address_type=address_type,
@@ -2839,11 +2841,9 @@ async def initiation_device_filtering_undirected(tester, *, directed):
             hci.Address(bytes(peer), 1 - address_type),
             hci.Address('C0:55:66:77:88:99', address_type),
         ):
-            await _advertise_connection(
-                tester, excluded, directed=directed, reject=True
-            )
-        link = await _advertise_connection(tester, peer, directed=directed)
-        await _central_timing_events(tester, link, 1)
+            await advertise_connection(tester, excluded, directed=directed, reject=True)
+        link = await advertise_connection(tester, peer, directed=directed)
+        await _central_timing_events(link, 1)
         _no_connection_events(tester)
         await link.disconnect()
         _no_connection_events(tester)
@@ -2950,9 +2950,8 @@ async def extended_scanning_connection_initiation(tester, *, phy):
         4.5.3 define unanswered-request backoff and PHY-specific window delays.
     """
     for retry in (False, True):
-        link = await _initiate_auxiliary(tester, phy=phy, retry=retry)
+        link = await initiate_auxiliary(tester, phy=phy, retry=retry)
         await _central_timing_events(
-            tester,
             link,
             TIMING_EVENTS,
             window_delay_us=(
@@ -3051,10 +3050,10 @@ async def connection_initiation_channel_selection_algorithm_1(tester, *, directe
         page 520 defines first-window and interval formulas; Section 4.1.6 on
         PDF page 53 permits the selected IXIT timings.
     """
-    link = await _initiate(
+    link = await initiate(
         tester, LOWER_PERIPHERAL_PUBLIC_ADDRESS, directed=directed, csa2=False
     )
-    await _central_timing_events(tester, link, TIMING_EVENTS)
+    await _central_timing_events(link, TIMING_EVENTS)
     _no_connection_events(tester)
     await link.disconnect()
     _no_connection_events(tester)
@@ -3141,10 +3140,10 @@ async def connection_initiation_channel_selection_algorithm_2(tester, *, directe
         page 520 defines first-window and interval formulas; Section 4.1.6 on
         PDF page 53 permits the selected IXIT timings.
     """
-    link = await _initiate(
+    link = await initiate(
         tester, LOWER_PERIPHERAL_PUBLIC_ADDRESS, directed=directed, csa2=True
     )
-    await _central_timing_events(tester, link, TIMING_EVENTS)
+    await _central_timing_events(link, TIMING_EVENTS)
     _no_connection_events(tester)
     await link.disconnect()
     _no_connection_events(tester)
@@ -3206,7 +3205,7 @@ async def connection_initiation_invalid_crc(tester):
         page 52 defines invalid CRC; Core Vol 4, Part E defines Create Connection
         Cancel command completion and cancellation Connection Complete status.
     """
-    await tester.command(
+    await tester.ut.command(
         create_connection(
             peer_address=LOWER_PERIPHERAL_PUBLIC_ADDRESS,
             peer_address_type=hci.AddressType.PUBLIC_DEVICE,
@@ -3226,18 +3225,18 @@ async def connection_initiation_invalid_crc(tester):
             bad_crc=True,
         )
         assert await tester.receive(37, duration_us=1000) is None
-        _no_initiation_complete(tester)
+        no_initiation_complete(tester)
         if advertised > deadline:
             break
         next_event = (
             advertised + ADV_INTERVAL_US + generator.randrange(LL_ADV_DELAY_MAX_US + 1)
         )
         await tester.wait(next_event - tester.radio.now_us)
-    await tester.command(hci.HCI_LE_Create_Connection_Cancel_Command())
-    event = await tester.event(hci.HCI_LE_Connection_Complete_Event)
+    await tester.ut.command(hci.HCI_LE_Create_Connection_Cancel_Command())
+    event = await tester.ut.event(hci.HCI_LE_Connection_Complete_Event)
     assert event.status == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
 
-    _no_initiation_complete(tester)
+    no_initiation_complete(tester)
 
 
 # Verify that invalid-CRC legacy advertising cannot trigger a connection request and
@@ -3396,7 +3395,7 @@ async def connection_initiation_with_valid_access_address(tester):
     """
     addresses = []
     for _ in range(ACCESS_ADDRESS_ROUNDS):
-        link = await _initiate(tester, LOWER_PERIPHERAL_PUBLIC_ADDRESS)
+        link = await initiate(tester, LOWER_PERIPHERAL_PUBLIC_ADDRESS)
         addresses.append(link.parameters.access_address)
         _no_connection_events(tester)
         await link.disconnect()
@@ -3685,24 +3684,26 @@ async def peripheral_asymmetric_connections(tester):
         latency=5,
         timeout=20,
     )
-    capacity = await tester.command(hci.HCI_LE_Read_Buffer_Size_Command())
+    capacity = await tester.ut.command(
+        hci.HCI_LE_Read_Buffer_Size_Command(), serving=(link,)
+    )
     assert capacity.le_acl_data_packet_length and capacity.total_num_le_acl_data_packets
     responses = 0
     for _ in range(30):
         sent_sn = link.sn
         expected_sn = link.nesn
-        packet, _sent = await _wire_event(
+        packet, _sent = await wire_event(
             link,
-            lambda _: _data_pdu(link.sn, link.nesn, ARQ_PAYLOAD, llid=LlId.START),
+            lambda _: data_pdu(link.sn, link.nesn, ARQ_PAYLOAD, llid=LlId.START),
             required=False,
         )
         if packet:
             assert packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTINUATION
             assert len(packet.pdu) == PDU_HEADER_SIZE and packet.pdu[1] == 0
-            assert _sequence_bits(packet) == (expected_sn, sent_sn ^ 1)
+            assert sequence_bits(packet) == (expected_sn, sent_sn ^ 1)
             link._accept(packet)
             responses += 1
-            event = await tester.event(hci.HCI_AclDataPacket)
+            event = await tester.ut.event(hci.HCI_AclDataPacket, serving=(link,))
             assert event.connection_handle == link.handle and event.data == ARQ_PAYLOAD
             assert event.bc_flag == 0 and event.data_total_length == len(ARQ_PAYLOAD)
             assert event.pb_flag == hci.HCI_ACL_PB_FIRST_FLUSHABLE
@@ -3877,7 +3878,7 @@ async def _privacy_initiating_advertisement(
                 if target is not None:
                     assert local != target
             else:
-                assert local == DUT_ADDRESS
+                assert local == IUT_ADDRESS
             parameters = LinkParameters.decode(request.pdu[14:])
             check_access_address(parameters.access_address)
             link = PeerLink(
@@ -3888,7 +3889,7 @@ async def _privacy_initiating_advertisement(
                 if address.is_resolvable
                 else identity
             )
-            event = await _connection_complete(tester, link, reported)
+            event = await connection_complete(tester, link, reported)
             assert event.local_resolvable_private_address == (
                 local if own_type >= 2 else hci.Address.ANY_RANDOM
             )
@@ -3899,7 +3900,7 @@ async def _privacy_initiating_advertisement(
         attempt += 1
         await tester.wait(max(0, start + 20_003 - tester.radio.now_us))
     assert reject, 'no CONNECT_IND in the privacy observation interval'
-    _no_initiation_complete(tester)
+    no_initiation_complete(tester)
     return None
 
 
@@ -3909,7 +3910,9 @@ async def _privacy_initiating_scenario(tester, *, scenario):
     device = scenario in ('device', 'device_directed')
     zero_peer = scenario in ('local_only', 'resolution_disabled')
     disabled = scenario in ('resolution_disabled', 'ignore_disabled')
-    await tester.command(hci.HCI_LE_Set_Resolvable_Private_Address_Timeout_Command(1))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Resolvable_Private_Address_Timeout_Command(1)
+    )
     await privacy_peer.add_peer(
         tester,
         identity=peer,
@@ -3927,15 +3930,15 @@ async def _privacy_initiating_scenario(tester, *, scenario):
                 local_irk=bytes([index]) * 16,
                 enabled=False,
             )
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, other)
             )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, peer)
         )
 
     async def initiate():
-        await tester.command(
+        await tester.ut.command(
             create_connection(
                 own_address_type=own_type,
                 peer_address_type=0,
@@ -3964,7 +3967,7 @@ async def _privacy_initiating_scenario(tester, *, scenario):
     )
     target = (
         (
-            DUT_ADDRESS
+            IUT_ADDRESS
             if own_type == 0
             else privacy_peer.private_address(privacy_peer.LOCAL_IRK)
         )
@@ -3975,7 +3978,7 @@ async def _privacy_initiating_scenario(tester, *, scenario):
         await _privacy_initiating_advertisement(
             tester, address, peer, target=target, own_type=own_type, reject=True
         )
-        await tester.command(hci.HCI_LE_Create_Connection_Cancel_Command())
+        await tester.ut.command(hci.HCI_LE_Create_Connection_Cancel_Command())
         return
     if scenario in ('peer', 'directed_peer'):
         await _privacy_initiating_advertisement(
@@ -3988,7 +3991,7 @@ async def _privacy_initiating_scenario(tester, *, scenario):
         )
     if scenario in ('wrong_target', 'identity_target'):
         bad = (
-            DUT_ADDRESS
+            IUT_ADDRESS
             if scenario == 'identity_target'
             else privacy_peer.private_address(bytes(range(16)))
         )
@@ -4419,9 +4422,8 @@ async def decision_initiation_phys(tester, *, phy):
         Figure 4.3-31; Core Vol 6, Part B, 4.4.4.2, 4.4.3.6 and 4.5.3.
     """
     for retry in (False, True):
-        link = await _initiate_auxiliary(tester, phy=phy, retry=retry, decision=True)
+        link = await initiate_auxiliary(tester, phy=phy, retry=retry, decision=True)
         await _central_timing_events(
-            tester,
             link,
             TIMING_EVENTS,
             window_delay_us=LL_CONN_AUX_WINDOW_DELAY_CODED_US
@@ -4481,7 +4483,7 @@ async def _decision_initiating_observation(
         if request is not None:
             assert expected, 'AUX_CONNECT_REQ sent for a failed decision/policy'
             assert request.pdu[0] & 15 == AdvertisingPduType.CONNECT_IND
-            assert request.pdu[2:14] == bytes(DUT_ADDRESS) + bytes(
+            assert request.pdu[2:14] == bytes(IUT_ADDRESS) + bytes(
                 LOWER_PERIPHERAL_PUBLIC_ADDRESS
             )
             found = True
@@ -4489,8 +4491,8 @@ async def _decision_initiating_observation(
         attempt += 1
         await tester.wait(max(0, start + 20_003 - tester.radio.now_us))
     assert found == expected
-    await tester.command(hci.HCI_LE_Create_Connection_Cancel_Command())
-    event = await tester.event(hci.HCI_LE_Enhanced_Connection_Complete_Event)
+    await tester.ut.command(hci.HCI_LE_Create_Connection_Cancel_Command())
+    event = await tester.ut.event(hci.HCI_LE_Enhanced_Connection_Complete_Event)
     assert event.status != 0
 
 
@@ -4531,10 +4533,10 @@ async def decision_initiation_field_checks(tester):
         ),
         (6, b'\2' + bytes(15), b'\0', True),
     ]:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Decision_Instructions_Command([3], [field], [parameters])
         )
-        await tester.command(
+        await tester.ut.command(
             create_connection(
                 extended=True,
                 initiator_filter_policy=2,
@@ -4600,18 +4602,18 @@ async def decision_initiation_filter_policy(tester):
         (True, 4, True, True),
     ]:
         peer = LOWER_PERIPHERAL_PUBLIC_ADDRESS if listed else PEER_ADDRESS
-        await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-        await tester.command(
+        await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(peer.address_type, peer)
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Decision_Instructions_Command(
                 [3],
                 [20],
                 [bytes.fromhex('ffffffff000000004142434400000000')],
             )
         )
-        await tester.command(
+        await tester.ut.command(
             create_connection(
                 extended=True,
                 initiator_filter_policy=policy,
@@ -4640,12 +4642,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_connection(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

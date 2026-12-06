@@ -152,12 +152,8 @@ async def test_capture_precedes_host_loop_delivery_and_does_not_advance_time(tmp
     delivered = []
     path = tmp_path / 'hci.snoop'
     with BtsnoopWriter(path, lambda: radio.now_us) as snoop:
-        controller = Controller(
-            'test',
-            backend=RadioBackend(radio),
-            host_sink=SimpleNamespace(on_packet=delivered.append),
-            snoop=snoop,
-        )
+        controller = Controller('test', backend=RadioBackend(radio), snoop=snoop)
+        controller.set_packet_sink(SimpleNamespace(on_packet=delivered.append))
         controller.on_packet(bytes.fromhex('01030c00'))
         assert radio.now_us == 123
         assert not delivered

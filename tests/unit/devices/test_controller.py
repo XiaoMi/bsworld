@@ -22,7 +22,7 @@ from bsworld.devices import BSController
 def _controller(tmp_path, address: str | None = None) -> BSController:
     return BSController(
         PhySimulation("sim", log_dir=tmp_path),
-        socket_dir=tmp_path,
+        capture_dir=tmp_path,
         public_address=address,
     )
 

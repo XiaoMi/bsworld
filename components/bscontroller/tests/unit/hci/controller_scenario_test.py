@@ -359,13 +359,13 @@ def test_controller_without_host_sink_drops_events():
         2. Feed a Reset command and drain.
 
     Expected:
-        - No events are produced and the host sink stays ``None``.
+        - No events are produced.
     """
     harness = HciHarness(unmask=False)
-    harness.controller.host = None
+    harness.controller.set_packet_sink(None)
     harness.controller.on_packet(bytes(hci.HCI_Reset_Command()))
     harness._drain()
-    assert not harness.events and harness.controller.host is None
+    assert not harness.events
     harness.close()
 
 
@@ -742,7 +742,7 @@ def assert_defaults(harness):
     )
     assert advertiser.advertising_channel_map == 0x07
     assert not advertiser.enabled and advertiser.advertising_data == b''
-    scan = harness.ll.scan_parameters
+    scan = harness.ll.discovery.scan_parameters
     assert scan.interval_us == scan.window_us == 0x10 * hci.HCI_LE_SCAN_INTERVAL_UNIT_US
     assert harness.ll.default_data_length() == (27, 328)
 
@@ -1087,34 +1087,29 @@ def test_set_random_address_is_disallowed_while_initiating(host):
     assert host.controller.random_address == random
 
 
-def test_public_and_random_address_setters_accept_strings(fresh):
-    """The public and random address setters accept string addresses.
-
-    Purpose: Verify assigning string values to ``public_address`` and
-    ``random_address`` stores them as addresses.
+def test_active_scanning_uses_the_random_address_set_by_the_host(fresh):
+    """Active scanning with a random own address uses LE Set Random Address's.
 
     Steps:
-        1. Assign string public and random addresses on a fresh Controller.
+        1. Set a random address with LE Set Random Address.
+        2. Set active scan parameters with a random own address and enable.
 
     Expected:
-        - Both addresses stringify to the assigned values. Active scanning uses
-          the same random address exposed by the LL.
+        - The Controller, the LL and the scan share that random address.
     """
-    controller = fresh.controller
-    controller.public_address = 'F0:F1:F2:F3:F4:09'
-    controller.random_address = 'C0:F1:F2:F3:F4:09'
-    assert str(controller.public_address).startswith('F0:F1:F2:F3:F4:09')
-    assert str(controller.random_address).startswith('C0:F1:F2:F3:F4:09')
+    random = hci.Address('C0:F1:F2:F3:F4:09')
+    fresh.cmd(hci.HCI_LE_Set_Random_Address_Command(random))
     fresh.cmd(hci.HCI_LE_Set_Scan_Parameters_Command(1, 16, 16, 1, 0))
     fresh.cmd(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
     assert (
         fresh.link.scan.address
         == fresh.link.random_address
-        == controller.random_address
+        == fresh.controller.random_address
+        == random
     )
 
 
-def test_public_address_setter_updates_ll_and_subsequent_scans(fresh):
+def test_public_address_updates_ll_and_subsequent_scans(fresh):
     """HCI and LL share the configured public address across HCI Reset.
 
     Scan parameters may predate the assignment. An active scan keeps its
@@ -1123,13 +1118,13 @@ def test_public_address_setter_updates_ll_and_subsequent_scans(fresh):
     first = hci.Address('F0:F1:F2:F3:F4:09', hci.AddressType.PUBLIC_DEVICE)
     second = hci.Address('F0:F1:F2:F3:F4:0A', hci.AddressType.PUBLIC_DEVICE)
     fresh.cmd(hci.HCI_LE_Set_Scan_Parameters_Command(1, 16, 16, 0, 0))
-    fresh.controller.public_address = str(first).split('/')[0]
+    fresh.ll.set_public_address(first)
     assert fresh.cmd(hci.HCI_Read_BD_ADDR_Command()).bd_addr == first
     assert fresh.link.public_address == first
     fresh.cmd(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
     assert fresh.link.scan.address == first
 
-    fresh.controller.public_address = second
+    fresh.ll.set_public_address(second)
     assert fresh.cmd(hci.HCI_Read_BD_ADDR_Command()).bd_addr == second
     assert fresh.link.public_address == second
     assert fresh.link.scan.address == first

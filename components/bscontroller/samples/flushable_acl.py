@@ -5,16 +5,18 @@
 
 import asyncio
 import struct
-from contextlib import AsyncExitStack
 
 from bumble import hci
 from bumble.att import ATT_CID, ATT_Write_Command
 from bumble.core import UUID
-from bumble.device import ConnectionParametersPreferences
+from bumble.device import Connection, ConnectionParametersPreferences, Device, Peer
 from bumble.gatt import Characteristic, Service
 from bumble.l2cap import L2CAP_PDU
 
 from . import runtime
+
+SERVICE_UUID = UUID('7ACED21C-0212-43B5-90DF-3FE3C195E0DB')
+ATTRIBUTE_UUID = UUID('8B598A1C-805A-4D38-8E21-797F756F1C86')
 
 
 def enqueue_write(queue, handle, attribute_handle, value, *, flushable=False):
@@ -29,50 +31,57 @@ def enqueue_write(queue, handle, attribute_handle, value, *, flushable=False):
     queue.enqueue(hci.HCI_AclDataPacket(handle, boundary, 0, len(pdu), pdu), handle)
 
 
-async def run(devices):
-    central, peripheral = devices['central'], devices['peripheral']
+async def peripheral(device, addresses):
+    """Serve a writable attribute. When the Central disconnects, check that only
+    the writes before and after the expired one arrived, and return them."""
     attribute = Characteristic(
-        UUID('8B598A1C-805A-4D38-8E21-797F756F1C86'),
+        ATTRIBUTE_UUID,
         Characteristic.Properties.WRITE_WITHOUT_RESPONSE,
         Characteristic.Permissions.WRITEABLE,
     )
-    peripheral.add_service(
-        Service(UUID('7ACED21C-0212-43B5-90DF-3FE3C195E0DB'), [attribute])
+    device.add_service(Service(SERVICE_UUID, [attribute]))
+    writes = []
+    attribute.on(attribute.EVENT_WRITE, lambda _, value: writes.append(value))
+    connected = asyncio.get_running_loop().create_future()
+    device.once(Device.EVENT_CONNECTION, connected.set_result)
+    await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC)
+    connection = await connected
+    disconnected = asyncio.Event()
+    connection.once(Connection.EVENT_DISCONNECTION, lambda _: disconnected.set())
+    await disconnected.wait()
+    assert writes == [b'anchor', b'keep'], writes
+    return {'writes': [value.decode() for value in writes]}
+
+
+async def central(device, addresses):
+    """Find the Peripheral's attribute, then send an anchor write, a flushable
+    write that expires and one more. Check that the last two both return their
+    HCI credits."""
+    connection = await device.connect(
+        addresses['peripheral'],
+        own_address_type=hci.OwnAddressType.PUBLIC,
+        connection_parameters_preferences={
+            hci.Phy.LE_1M: ConnectionParametersPreferences(
+                connection_interval_min=40, connection_interval_max=40
+            )
+        },
     )
-    writes = asyncio.Queue()
-
-    def on_write(_, value):
-        writes.put_nowait(value)
-
-    async with AsyncExitStack() as stack:
-        attribute.on(attribute.EVENT_WRITE, on_write)
-        stack.callback(attribute.remove_listener, attribute.EVENT_WRITE, on_write)
-        await peripheral.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC)
-        stack.push_async_callback(peripheral.stop_advertising)
-        connection = await central.connect(
-            peripheral.public_address,
-            own_address_type=hci.OwnAddressType.PUBLIC,
-            connection_parameters_preferences={
-                hci.Phy.LE_1M: ConnectionParametersPreferences(
-                    connection_interval_min=40, connection_interval_max=40
-                )
-            },
-        )
-        stack.push_async_callback(connection.disconnect)
-
+    try:
+        peer = Peer(connection)
+        (service,) = await peer.discover_service(SERVICE_UUID)
+        (attribute,) = await peer.discover_characteristics([ATTRIBUTE_UUID], service)
         handle = connection.handle
-        response = await central.send_sync_command_raw(
+        response = await device.send_sync_command_raw(
             hci.HCI_Command(
                 op_code=hci.HCI_WRITE_AUTOMATIC_FLUSH_TIMEOUT_COMMAND,
                 parameters=struct.pack('<HH', handle, 2),  # 2 × 0.625 ms.
             )
         )
         assert response.parameters[3] == hci.HCI_SUCCESS
-        queue = central.host.get_data_packet_queue(handle)
+        queue = device.host.get_data_packet_queue(handle)
         assert queue is not None
 
         enqueue_write(queue, handle, attribute.handle, b'anchor')
-        assert await writes.get() == b'anchor'
         await queue.drain(handle)
 
         # Send between connection events so the 1.25 ms timeout can elapse.
@@ -81,13 +90,17 @@ async def run(devices):
         completed = queue.completed
         enqueue_write(queue, handle, attribute.handle, b'expire', flushable=True)
         enqueue_write(queue, handle, attribute.handle, b'keep')
-        assert await writes.get() == b'keep'
         await queue.drain(handle)
-        assert queue.completed == completed + 2
-        assert writes.empty()
+        credits = queue.completed - completed
+    finally:
+        await connection.disconnect()
+    assert credits == 2
+    return {'credits_returned': credits}
 
-    return {'expired': 1, 'delivered': 1, 'credits_returned': 2}
+
+def main():
+    runtime.main({'central': central, 'peripheral': peripheral}, __doc__)
 
 
 if __name__ == '__main__':
-    runtime.main(run, ('central', 'peripheral'), __doc__)
+    main()

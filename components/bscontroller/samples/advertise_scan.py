@@ -4,56 +4,77 @@
 """Bumble broadcaster and observer over two BSControllers."""
 
 import asyncio
-from contextlib import AsyncExitStack
 
 from bumble import data_types, hci
 from bumble.core import AdvertisingData
-from bumble.device import AdvertisingType, Device
+from bumble.device import (
+    AdvertisingEventProperties,
+    AdvertisingParameters,
+    AdvertisingSet,
+    Device,
+)
 
 from . import runtime
 
+ADVERTISING_EVENTS = 20
 
-async def run(devices):
-    advertiser, observer = devices['advertiser'], devices['observer']
+
+async def advertiser(device, addresses):
+    """Broadcast the device name in ``ADVERTISING_EVENTS`` non-connectable
+    advertising events. Return when the Controller ends the advertising set
+    after the last event."""
+    advertising_set = await device.create_advertising_set(
+        advertising_parameters=AdvertisingParameters(
+            advertising_event_properties=AdvertisingEventProperties(
+                is_connectable=False, is_legacy=True
+            ),
+            primary_advertising_interval_min=40,
+            primary_advertising_interval_max=60,
+            own_address_type=hci.OwnAddressType.PUBLIC,
+        ),
+        advertising_data=bytes(
+            AdvertisingData([data_types.CompleteLocalName(device.name)])
+        ),
+        auto_start=False,
+    )
+    terminated = asyncio.get_running_loop().create_future()
+    advertising_set.once(AdvertisingSet.EVENT_TERMINATION, terminated.set_result)
+    await advertising_set.start(max_advertising_events=ADVERTISING_EVENTS)
+    status = await terminated
+    await advertising_set.remove()
+    assert status == hci.HCI_LIMIT_REACHED_ERROR
+
+
+async def observer(device, addresses):
+    """Scan passively until an advertisement from the advertiser carries its
+    name."""
     found = asyncio.Event()
 
-    def on_advertisement(report):
+    def on_advertisement(advertisement):
         if (
-            report.address == advertiser.public_address
-            and report.data.get(AdvertisingData.Type.COMPLETE_LOCAL_NAME)
-            == advertiser.name
+            advertisement.address == addresses['advertiser']
+            and advertisement.data.get(AdvertisingData.Type.COMPLETE_LOCAL_NAME)
+            == 'advertiser'
         ):
             found.set()
 
-    async with AsyncExitStack() as stack:
-        observer.on(Device.EVENT_ADVERTISEMENT, on_advertisement)
-        stack.callback(
-            observer.remove_listener, Device.EVENT_ADVERTISEMENT, on_advertisement
-        )
-        await advertiser.start_advertising(
-            AdvertisingType.UNDIRECTED,
-            own_address_type=hci.OwnAddressType.PUBLIC,
-            advertising_data=bytes(
-                AdvertisingData([data_types.CompleteLocalName(advertiser.name)])
-            ),
-            advertising_interval_min=40,
-            advertising_interval_max=60,
-        )
-        stack.push_async_callback(advertiser.stop_advertising)
-        await observer.start_scanning(
-            active=False,
-            own_address_type=hci.OwnAddressType.PUBLIC,
-            scan_interval=60,
-            scan_window=30,
-            scanning_phys=[hci.Phy.LE_1M],
-        )
-        stack.push_async_callback(observer.stop_scanning)
+    device.on(Device.EVENT_ADVERTISEMENT, on_advertisement)
+    await device.start_scanning(
+        active=False,
+        own_address_type=hci.OwnAddressType.PUBLIC,
+        scan_interval=60,
+        scan_window=30,
+        scanning_phys=[hci.Phy.LE_1M],
+    )
+    try:
         await found.wait()
-    return {'advertisements': {advertiser.name: 1}, 'host': 'bumble'}
+    finally:
+        await device.stop_scanning()
+    return {'advertisements': {'advertiser': 1}}
 
 
 def main():
-    runtime.main(run, ('advertiser', 'observer'), __doc__)
+    runtime.main({'advertiser': advertiser, 'observer': observer}, __doc__)
 
 
 if __name__ == '__main__':

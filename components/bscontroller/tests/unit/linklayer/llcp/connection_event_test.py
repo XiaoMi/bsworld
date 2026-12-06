@@ -3,7 +3,7 @@
 
 """Connection event execution and connection lifetime (Core Vol 6, Part B, 4.5).
 
-These scenarios run the real ``Connection.advance_to_us`` event loop on the fake
+These scenarios run the real ``Connection.run_event`` event loop on the fake
 radio: establishment, supervision, T_terminate, missed events, channel selection,
 transmit windows and exchange budgeting. Each test states one rule.
 
@@ -57,10 +57,10 @@ REMOTE = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
 OTHER_PEER = hci.Address('F0:F1:F2:F3:F4:09')
 
 
-def run(dut, target_us, **kwargs):
-    return dut.loop.run_until_complete(
-        dut.connection.advance_to_us(target_us, **kwargs)
-    )
+def run(dut, **kwargs):
+    """Run the connection's next event and return the radio time after it."""
+    dut.loop.run_until_complete(dut.connection.run_event(**kwargs))
+    return dut.radio.now_us
 
 
 def unestablished(dut, role=PERIPHERAL):
@@ -112,7 +112,7 @@ def test_subrated_peripheral_listens_for_instant_ack(peripheral, interval_change
     peripheral.radio.incoming.append(
         Received(packet, -45, anchor, anchor + Phy.LE_1M.airtime_us(len(packet)), True)
     )
-    run(peripheral, anchor)
+    run(peripheral)
     assert not peripheral.radio.incoming, 'the Peripheral skipped event one'
     assert connection.event_index == connection.next_scheduled_event == 2
 
@@ -144,7 +144,7 @@ def test_establishment_failure_is_reported_as_connection_complete(peripheral):
     """
     connection = unestablished(peripheral)
     connection.anchor_us = 200_000
-    assert run(peripheral, 180_000) == 180_000
+    assert run(peripheral) == 180_000
     peripheral.ut_rx(
         hci.HCI_LE_Enhanced_Connection_Complete_Event,
         status=ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR,
@@ -171,7 +171,7 @@ def test_establishment_failure_after_creation_is_a_disconnection(peripheral):
     connection.report_created()
     peripheral.controller.events.clear()
     connection.anchor_us = 200_000
-    run(peripheral, 180_000)
+    run(peripheral)
     peripheral.ut_rx(
         DISCONNECTED,
         status=ErrorCode.SUCCESS,
@@ -198,7 +198,7 @@ def test_creation_is_reported_once(peripheral):
     """
     connection = unestablished(peripheral)
     connection.report_created()
-    snapshot = peripheral.controller.le_procedures.ll.connection_snapshot(
+    snapshot = peripheral.controller.le_procedures.ll.connections.connection_snapshot(
         connection.handle
     )
     assert snapshot.handle == connection.handle
@@ -303,7 +303,7 @@ def test_supervision_timeout_uses_last_valid_rx(peripheral):
     connection = peripheral.connection
     connection.last_rx_us = 80
     connection.anchor_us = 1_100_000
-    assert run(peripheral, 1_000_080) == 1_000_080
+    assert run(peripheral) == 1_000_080
     peripheral.ut_rx(DISCONNECTED, reason=ErrorCode.CONNECTION_TIMEOUT_ERROR)
 
 
@@ -319,8 +319,8 @@ def test_earlier_software_timer_does_not_expire_connection(peripheral, establish
     Steps:
         1. Pick the established connection or build an unestablished one, with the
            matching deadline.
-        2. Wrap advance_to_us so it returns early at 1000 us; run to the deadline.
-        3. Restore advance_to_us and run to the deadline again.
+        2. Wrap the radio idle step so it stops at 1000 us; run the event.
+        3. Restore the idle step and run the event again.
 
     Expected:
         - After the early return the connection is open and still registered.
@@ -329,16 +329,16 @@ def test_earlier_software_timer_does_not_expire_connection(peripheral, establish
     connection = peripheral.connection if established else unestablished(peripheral)
     deadline = 1_000_000 if established else 180_000
     connection.anchor_us = deadline + LL_CONN_INTERVAL_UNIT_US
-    advance = peripheral.radio.advance_to_us
+    advance = peripheral.radio.advance_toward_us
 
     async def timer_boundary(target):
         return await advance(min(target, 1000))
 
-    peripheral.radio.advance_to_us = timer_boundary
-    assert run(peripheral, deadline) == 1000
+    peripheral.radio.advance_toward_us = timer_boundary
+    assert run(peripheral) == 1000
     assert not connection.closed and connection.handle in peripheral.link.connections
-    peripheral.radio.advance_to_us = advance
-    assert run(peripheral, deadline) == deadline
+    peripheral.radio.advance_toward_us = advance
+    assert run(peripheral) == deadline
     assert connection.closed
 
 
@@ -359,7 +359,7 @@ def test_widened_rx_search_stops_at_supervision_deadline(peripheral):
     connection = peripheral.connection
     deadline = connection.supervision_deadline_us
     connection.anchor_us = deadline - 80
-    run(peripheral, connection.anchor_us)
+    run(peripheral)
     assert peripheral.radio.now_us == deadline and connection.closed
 
 
@@ -412,8 +412,8 @@ def test_earlier_software_timer_does_not_expire_termination(peripheral):
 
     Steps:
         1. Call terminate() and record the termination deadline.
-        2. Wrap advance_to_us to return early at 1000 us; run to the deadline.
-        3. Restore advance_to_us and run to the deadline again.
+        2. Wrap the radio idle step so it stops at 1000 us; run the event.
+        3. Restore the idle step and run the event again.
 
     Expected:
         - After the early return the link is not closed.
@@ -423,15 +423,15 @@ def test_earlier_software_timer_does_not_expire_termination(peripheral):
     connection.terminate(REMOTE)
     deadline = connection.termination_deadline_us
     connection.anchor_us = deadline + LL_CONN_INTERVAL_UNIT_US
-    advance = peripheral.radio.advance_to_us
+    advance = peripheral.radio.advance_toward_us
 
     async def timer_boundary(target):
         return await advance(min(target, 1000))
 
-    peripheral.radio.advance_to_us = timer_boundary
-    assert run(peripheral, deadline) == 1000 and not connection.closed
-    peripheral.radio.advance_to_us = advance
-    assert run(peripheral, deadline) == deadline and connection.closed
+    peripheral.radio.advance_toward_us = timer_boundary
+    assert run(peripheral) == 1000 and not connection.closed
+    peripheral.radio.advance_toward_us = advance
+    assert run(peripheral) == deadline and connection.closed
 
 
 @pytest.mark.parametrize('role', ROLES)
@@ -456,12 +456,12 @@ def test_remote_termination_inside_event(iut, role):
     if role == PERIPHERAL:
         start = connection.anchor_us
         dut.radio.incoming.append(Received(packet, -45, start, start + 112, True))
-        run(dut, connection.anchor_us)
+        run(dut)
     else:
         connection.event.queue.clear()
         dut.radio.incoming.append(Received(packet, -45, 1480, 1592, True))
-        run(dut, LL_CONN_INTERVAL_UNIT_US)
-        run(dut, connection.anchor_us)
+        run(dut)
+        run(dut)
     assert connection.closed
     dut.ut_rx(DISCONNECTED, reason=REMOTE)
 
@@ -494,7 +494,7 @@ def test_peripheral_listens_from_widening_and_adopts_anchor(peripheral):
     peripheral.radio.incoming.append(
         Received(b'\x01\x00', -45, received, received + 80, True)
     )
-    run(peripheral, anchor)
+    run(peripheral)
     # The packet start becomes this event's anchor; the reply follows T_IFS.
     assert connection.anchor_us == received + INTERVAL_US
     assert peripheral.radio.sent[-1][0] == received + 80 + 150
@@ -521,7 +521,7 @@ def test_peripheral_clock_correction_moves_only_its_cis(
     peripheral.radio.incoming.append(
         Received(bytes((1, 0)), -45, observed, observed + 80, True)
     )
-    run(peripheral, scheduled)
+    run(peripheral)
     assert connection.last_anchor_rx_us == observed
     assert connection.anchor_us == observed + INTERVAL_US
     assert same_acl.anchor_us == (20_000 if update_window else 20_003)
@@ -550,7 +550,7 @@ def test_peripheral_two_crc_errors_close_the_event(peripheral):
         peripheral.radio.incoming.append(
             Received(b'\x01\x00', -45, start, start + 80, False)
         )
-    run(peripheral, anchor)
+    run(peripheral)
     # One reply after the first CRC error, none after the second.
     assert len(peripheral.radio.sent) == 1
     assert len(peripheral.radio.incoming) == 1
@@ -586,7 +586,7 @@ def test_peripheral_md_continues_the_event(peripheral):
     peripheral.radio.incoming.append(
         Received(b'\x0d\x00', -45, anchor + 500, anchor + 580, True)
     )
-    run(peripheral, anchor)
+    run(peripheral)
     assert len(peripheral.radio.sent) == 2
 
 
@@ -620,7 +620,7 @@ def test_update_receive_window_survives_missed_events(iut, role, monkeypatch):
 
     monkeypatch.setattr(connection, 'receive', miss)
     for _ in range(2):
-        run(dut, connection.anchor_us)
+        run(dut)
         assert connection.update_window and connection.last_rx_us == original_rx
     for anchor, until, start in windows:
         widening = window_widening(anchor - original_rx, PARAMETERS.sca)
@@ -707,7 +707,7 @@ def test_radio_conflict_skips_without_consuming_pending_acl(central):
     """
     connection = central.connection
     connection.enqueue_acl(False, b'keep')
-    run(central, connection.anchor_us + 100, radio_until_us=connection.anchor_us + 100)
+    run(central, radio_until_us=connection.anchor_us + 100)
     assert not central.radio.sent and connection.event_counter == 1
     assert connection.event.queue[-1].payload == b'keep'
 
@@ -728,7 +728,7 @@ def test_busy_radio_at_anchor_skips_central_event(central):
     """
     connection = central.connection
     central.radio.earliest_start_us = lambda *a, **k: connection.anchor_us + 1
-    run(central, connection.anchor_us)
+    run(central)
     assert not central.radio.sent and connection.event_counter == 1
 
 
@@ -809,7 +809,7 @@ def test_closed_during_prepare_ends_event(central):
     connection.anchor_us = deadline + 10
     connection.last_rx_us = deadline
     central.radio.now_us = deadline
-    run(central, deadline + 10)
+    run(central)
     assert connection.closed and not central.radio.sent
 
 
@@ -840,7 +840,7 @@ def test_csa1_uses_live_channel_state(central, channel_map, expected):
     """
     central.set_parameters(channel_map=channel_map)
     for _ in expected:
-        run(central, central.connection.anchor_us)
+        run(central)
     assert [packet[1] for packet in central.radio.sent] == expected
 
 
@@ -862,7 +862,7 @@ def test_csa2_uses_event_counter(central):
     from bscontroller.linklayer.channel_selection import channel_selection_2
 
     central.connection.csa2 = True
-    run(central, central.connection.anchor_us)
+    run(central)
     assert central.radio.sent[0][1] == channel_selection_2(
         0, PARAMETERS.access_address, PARAMETERS.channel_map
     )
@@ -948,11 +948,7 @@ def test_event_without_room_for_exchange_is_skipped(central):
     connection = central.connection
     minimum_exchange_us = connection.first_exchange_us(max_rx=False)
     connection.enqueue_acl(False, bytes(27))
-    run(
-        central,
-        connection.anchor_us,
-        radio_until_us=connection.anchor_us + minimum_exchange_us - 1,
-    )
+    run(central, radio_until_us=connection.anchor_us + minimum_exchange_us - 1)
     assert not central.radio.sent and connection.event_counter == 1
 
 
@@ -990,6 +986,6 @@ def test_central_md_exchange_stops_at_event_end(central):
                 True,
             )
         )
-    run(central, start)
+    run(central)
     assert 1 < len(central.radio.sent) < 20
     assert central.radio.now_us < start + 6 * LL_CONN_INTERVAL_UNIT_US

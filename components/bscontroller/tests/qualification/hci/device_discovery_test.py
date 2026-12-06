@@ -20,28 +20,31 @@ from bscontroller.linklayer import (
 )
 from bscontroller.radio.base import Phy
 from tests.qualification import pawr as pawr_peer
+from tests.qualification.air_tester import (
+    Advertiser,
+    check_scan_stopped,
+    receive_extended,
+)
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
     procedure_cases,
     verify_case,
 )
-from tests.qualification.link import REPORT_DELIVERY_US
-from tests.qualification.periodic import (
-    PeriodicAdvertiser,
-    PeriodicTrain,
-)
-from tests.qualification.tester import (
-    PEER_ADDRESS,
-    LinkParameters,
-    adv_pdu,
+from tests.qualification.discovery import REPORT_DELIVERY_US
+from tests.qualification.hci_tester import (
     create_sync,
     extended_enable,
     extended_parameters,
     le_features,
     legacy_parameters,
-    receive_extended,
     scan_parameters,
+)
+from tests.qualification.packets import PEER_ADDRESS, LinkParameters, adv_pdu
+from tests.qualification.periodic import (
+    PeriodicAdvertiser,
+    PeriodicTrain,
+    terminate_sync,
 )
 
 ErrorCode = hci.HCI_ErrorCode
@@ -84,10 +87,10 @@ def _periodic_parameters(**changes):
 
 async def _configure_periodic_set(tester, *, with_data=False):
     """Create a compatible set in standby for a periodic command procedure."""
-    await tester.command(_advertising_parameters())
-    await tester.command(_periodic_parameters())
+    await tester.ut.command(_advertising_parameters())
+    await tester.ut.command(_periodic_parameters())
     if with_data:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
                 0, Operation.COMPLETE_DATA, random.Random(0).randbytes(1)
             )
@@ -122,11 +125,11 @@ async def advertising_disable(tester):
         HCI.TS.p39.pdf, Section 4.7, HCI/DDI/BV-03-C, Figure 4.27; PDF/printed page 61.
         Source reference [8], Section 7.8.10.
     """
-    await tester.command(legacy_parameters())
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(legacy_parameters())
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     for _ in range(5):
         await tester.expect_pdu(kind=AdvertisingPduType.ADV_IND)
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
     assert await tester.receive(37, duration_us=200_000) is None
 
 
@@ -145,10 +148,10 @@ async def scanning_disable(tester):
           that command completion.
 
     Observation Setup:
-        Establish passive scanning and require reports for five advertisements
-        before disabling. Then send five more advertisements without changing
-        event masks, checking HCI after each transmission and a 1 ms observation
-        period. These counts and durations are local observation choices.
+        Establish passive scanning and require five reports before disabling;
+        the Lower Tester advertises on every primary channel until they arrive,
+        as the IUT scans one channel at a time. After disabling, advertise
+        on all three channels for three scan intervals and check HCI.
 
     Expected Outcome:
         Pass verdict: the disabling command returns Success with matching opcode and one
@@ -159,20 +162,15 @@ async def scanning_disable(tester):
         62-63.
         Source reference [8], Section 7.8.12.
     """
-    await tester.command(scan_parameters())
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
-    for _ in range(5):
-        await tester.transmit(37, adv_pdu(), start_us=tester.radio.now_us + 100)
-        await tester.event(hci.HCI_LE_Advertising_Report_Event)
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
-    tester.events.clear()
-    for _ in range(5):
-        await tester.transmit(37, adv_pdu())
-        await tester.wait(1000)
-        assert not any(
-            isinstance(event, hci.HCI_LE_Advertising_Report_Event)
-            for event in tester.events
-        )
+    await tester.ut.command(scan_parameters())
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+    with Advertiser.legacy(tester, adv_pdu()) as advertiser:
+        for _ in range(5):
+            await tester.ut.event(
+                hci.HCI_LE_Advertising_Report_Event, serving=(advertiser,)
+            )
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+    await check_scan_stopped(tester, tester.ut.last_command_event)
 
 
 async def extended_interval_bounds(tester):
@@ -187,10 +185,10 @@ async def extended_interval_bounds(tester):
         - Send Extended Advertising Parameters with the declared legacy event
           properties, Min = IXIT minimum minus two, Max = IXIT minimum minus one.
         - If the declared maximum is 0xFFFFFF, end with Pass after checking the
-          response. This is the selected branch for this full-range DUT.
+          response. This is the selected branch for this full-range IUT.
         - Otherwise send Min = IXIT maximum plus one; set Max to that same value
           if IXIT maximum is 0xFFFFFE, or to IXIT maximum plus two otherwise.
-          This branch is not applicable to this DUT's declared maximum.
+          This branch is not applicable to this IUT's declared maximum.
 
     Expected Outcome:
         Pass verdict: below-0x20 parameters return Unsupported Feature or Invalid
@@ -209,7 +207,7 @@ async def extended_interval_bounds(tester):
         63-64.
         Source reference [9], Section 7.8.53.
     """
-    await tester.command(
+    await tester.ut.command(
         _advertising_parameters(
             Properties.USE_LEGACY_ADVERTISING_PDUS,
             primary_advertising_interval_min=hci.HCI_LE_ADV_INTERVAL_MIN - 2,
@@ -258,7 +256,7 @@ async def invalid_parameters(tester):
         (hci.HCI_LE_ADV_INTERVAL_MIN - 2, hci.HCI_LE_ADV_INTERVAL_MIN - 1),
         (hci.HCI_LE_ADV_INTERVAL_MAX + 1, hci.HCI_LE_ADV_INTERVAL_MAX + 2),
     ):
-        await tester.command(
+        await tester.ut.command(
             legacy_parameters(
                 advertising_type=AdvType.ADV_NONCONN_IND,
                 advertising_interval_min=minimum,
@@ -276,17 +274,17 @@ async def periodic_interval_bounds(tester):
 
     Initial Condition:
         Periodic advertising is disabled and a valid default extended set exists.
-        This DUT declares the supported periodic range 0x0006 through 0xFFFF.
+        This IUT declares the supported periodic range 0x0006 through 0xFFFF.
 
     Test Steps:
         The source describes an unnumbered procedure:
         - Send Set Periodic Advertising Parameters with Min = IXIT minimum
           minus two and Max = IXIT minimum minus one.
         - If the declared maximum is 0xFFFF, end with Pass after checking the
-          response. This is the selected branch for this full-range DUT.
+          response. This is the selected branch for this full-range IUT.
         - Otherwise send Min = IXIT maximum plus one; set Max to that same value
           if IXIT maximum is 0xFFFE, or to IXIT maximum plus two otherwise.
-          This branch is not applicable to this DUT's declared maximum.
+          This branch is not applicable to this IUT's declared maximum.
 
     Observation Setup:
         Configure the default extended set before the source procedure to
@@ -308,9 +306,9 @@ async def periodic_interval_bounds(tester):
         PDF/printed pages 65-67, Figure 4.30.
         Source reference [9], Section 7.8.61.
     """
-    await tester.command(_advertising_parameters())
+    await tester.ut.command(_advertising_parameters())
     assert LL_PERIODIC_INTERVAL_MAX == 0xFFFF
-    await tester.command(
+    await tester.ut.command(
         _periodic_parameters(
             periodic_advertising_interval_min=LL_PERIODIC_INTERVAL_MIN - 2,
             periodic_advertising_interval_max=LL_PERIODIC_INTERVAL_MIN - 1,
@@ -377,102 +375,156 @@ async def duplicate_periodic_sync(tester):
         PDF/printed pages 69-71.
         Source reference [12], Section 7.8.67.
     """
-    await tester.command(scan_parameters(extended=True))
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(scan_parameters(extended=True))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     now = tester.radio.now_us
-    trains = [
-        PeriodicTrain(
-            now + offset, access_address=0x9A328370 ^ index, crc_init=0x123456 ^ index
+    sids = (3, 4, 3)
+    # The test announces the trains; each periodic train, once started, runs on.
+    advertisers = [
+        PeriodicAdvertiser(
+            PeriodicTrain(
+                now + offset,
+                access_address=0x9A328370 ^ index,
+                crc_init=0x123456 ^ index,
+            ),
+            0,
+            0,
+            sid=sids[index],
+            address=PEER_ADDRESS,
+            advertising=False,
         )
         for index, offset in enumerate((40_000, 70_000, 100_000))
     ]
-    sids = (3, 4, 3)
+    trains = [advertiser.train for advertiser in advertisers]
 
-    async def announce(indices, *, observe=False):
+    async def announce(indices):
+        """Announce the trains of ``indices`` once on each primary channel."""
         for index in indices:
-            while tester.take(
-                lambda event: isinstance(
-                    event, hci.HCI_LE_Extended_Advertising_Report_Event
-                )
-            ):
-                pass
             for channel in LL_ADV_PRIMARY_CHANNELS:
                 await trains[index].announce(
                     tester, sid=sids[index], primary_channel=channel
                 )
-            if observe:
-                event = await tester.event(hci.HCI_LE_Extended_Advertising_Report_Event)
-                assert event.reports
-                for report in event.reports:
-                    assert report.address == PEER_ADDRESS
-                    assert report.address_type == PEER_ADDRESS.address_type
-                    assert report.advertising_sid == sids[index]
-                    assert (
-                        report.periodic_advertising_interval == trains[index].interval
-                    )
 
-    # Establish the source precondition before any Create Sync command.
-    await announce(range(3), observe=True)
-    handles = []
-    for index, sid in enumerate(sids):
-        allowed = (
-            (ErrorCode.SUCCESS,)
-            if index == 0
-            else (ErrorCode.SUCCESS, ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR)
+    def announcing(indices):
+        """Announce the trains of ``indices`` each advertising event while
+        the Upper Tester waits: one announcement can meet the IUT's radio
+        busy with a synchronized train."""
+
+        async def advertise(channel, start_us):
+            for index in indices:
+                await trains[index].announce(
+                    tester, sid=sids[index], primary_channel=channel, start=start_us
+                )
+                start_us = None
+
+        duration_us = sum(trains[index].announcement_us() for index in indices)
+        return Advertiser(tester, advertise, duration_us=duration_us)
+
+    async def observe(index):
+        """Announce train ``index`` until the IUT reports it; check the report."""
+
+        def reported(event):
+            return isinstance(event, ExtendedReport) and all(
+                report.advertising_sid == sids[index] for report in event.reports
+            )
+
+        while tester.ut.take(lambda event: isinstance(event, ExtendedReport)):
+            pass
+        with announcing((index,)) as announcer:
+            event = await tester.ut.expect(reported, serving=(*advertisers, announcer))
+        assert event.reports
+        for report in event.reports:
+            assert report.address == PEER_ADDRESS
+            assert report.address_type == PEER_ADDRESS.address_type
+            assert report.periodic_advertising_interval == trains[index].interval
+
+    # Each train's data names it: the first and third share their identity.
+    data = [bytes([sid, index]) for index, sid in enumerate(sids)]
+
+    async def synchronized(sid, candidates, *, serving):
+        """The handle of Sync Established, and the train it reports."""
+        event = await tester.ut.event(
+            hci.HCI_LE_Periodic_Advertising_Sync_Established_Event, serving=serving
         )
-        result = await tester.command(
-            create_sync(advertising_sid=sid, sync_timeout=200), allowed
-        )
-        if result.status == ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR:
-            pytest.skip('Inconclusive: insufficient periodic synchronization capacity')
-        await announce(range(3) if index < 2 else (1, 2))
-        await trains[index].transmit(tester, bytes([sid]))
-        event = await tester.event(
-            hci.HCI_LE_Periodic_Advertising_Sync_Established_Event
-        )
-        if index and event.status == ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR:
+        if event.status == ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR and sid != 3:
             pytest.skip('Inconclusive: insufficient periodic synchronization capacity')
         assert event.status == ErrorCode.SUCCESS and event.advertising_sid == sid
         assert event.advertiser_address == PEER_ADDRESS
-        handles.append(event.sync_handle)
-        report = await tester.event(hci.HCI_LE_Periodic_Advertising_Report_Event)
-        assert report.sync_handle == event.sync_handle and report.data == bytes([sid])
-        if index == 0:
-            await tester.command(
-                create_sync(advertising_sid=3, sync_timeout=200),
-                ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR,
-            )
-        if index == 1:
-            assert handles[0] != handles[1]
-            # Stop train zero. Send the other trains in chronological order.
-            await announce((1, 2))
-            for active in sorted((1, 2), key=lambda item: trains[item].anchor):
-                await trains[active].transmit(tester, bytes([sids[active]]))
-                if active == 1:
-                    report = await tester.event(
-                        hci.HCI_LE_Periodic_Advertising_Report_Event
-                    )
-                    assert report.sync_handle == handles[1]
-                    assert report.data == bytes([sids[1]])
-            await tester.command(
-                create_sync(advertising_sid=3, sync_timeout=200),
-                (
-                    ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR,
-                    ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR,
-                ),
-            )
-            await tester.command(
-                hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handles[0])
-            )
-    assert handles[1] != handles[2]
-    for index in sorted((1, 2), key=lambda item: trains[item].anchor):
-        await trains[index].transmit(tester, bytes([index]))
-        report = await tester.event(hci.HCI_LE_Periodic_Advertising_Report_Event)
-        assert report.sync_handle == handles[index] and report.data == bytes([index])
-    for handle in handles[1:]:
-        await tester.command(
-            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle)
+        report = await tester.ut.expect(
+            lambda item: isinstance(item, hci.HCI_LE_Periodic_Advertising_Report_Event)
+            and item.sync_handle == event.sync_handle,
+            serving=serving,
         )
+        index = report.data[1]
+        assert index in candidates and report.data == data[index]
+        return event.sync_handle, index
+
+    # Establish the source precondition: three running trains, each announced.
+    for index in sorted(range(3), key=lambda item: trains[item].anchor):
+        await advertisers[index].transmit(tester, data[index])
+    for index in range(3):
+        await observe(index)
+
+    # Steps 1-3: the IUT takes the first SyncInfo with this identity it
+    # receives, from the first or the third train.
+    await tester.ut.command(
+        create_sync(advertising_sid=3, sync_timeout=200), serving=(*advertisers,)
+    )
+    with announcing(range(3)) as announcer:
+        first_handle, first = await synchronized(
+            3, (0, 2), serving=(*advertisers, announcer)
+        )
+    third = 2 - first
+    # Steps 4-5.
+    await tester.ut.command(
+        create_sync(advertising_sid=3, sync_timeout=200),
+        ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR,
+        serving=(*advertisers,),
+    )
+    # Steps 6-8.
+    result = await tester.ut.command(
+        create_sync(advertising_sid=4, sync_timeout=200),
+        (ErrorCode.SUCCESS, ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR),
+        serving=(*advertisers,),
+    )
+    if result.status == ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR:
+        pytest.skip('Inconclusive: insufficient periodic synchronization capacity')
+    with announcing(range(3)) as announcer:
+        second_handle, _ = await synchronized(
+            4, (1,), serving=(*advertisers, announcer)
+        )
+    assert second_handle != first_handle
+    # Step 9: stop the synchronized train of the first identity.
+    advertisers[first].stop()
+    running = (advertisers[1], advertisers[third])
+    await announce((1, third))
+    # Steps 10-13.
+    await tester.ut.command(
+        create_sync(advertising_sid=3, sync_timeout=200),
+        (
+            ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR,
+            ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR,
+        ),
+        serving=running,
+    )
+    await terminate_sync(tester, first_handle, serving=running)
+    # Steps 14-16: the other train now has the requested identity.
+    result = await tester.ut.command(
+        create_sync(advertising_sid=3, sync_timeout=200),
+        (ErrorCode.SUCCESS, ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR),
+        serving=running,
+    )
+    if result.status == ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR:
+        pytest.skip('Inconclusive: insufficient periodic synchronization capacity')
+    with announcing((1, third)) as announcer:
+        third_handle, _ = await synchronized(3, (third,), serving=(*running, announcer))
+    assert third_handle != second_handle
+    for index, handle in ((1, second_handle), (third, third_handle)):
+        await advertisers[index].reports(
+            tester, data[index], handle=handle, serving=running
+        )
+    for handle in (second_handle, third_handle):
+        await terminate_sync(tester, handle, serving=running)
 
 
 async def periodic_advertiser_list_identity(tester):
@@ -533,8 +585,8 @@ async def periodic_advertiser_list_identity(tester):
         hci.HCI_LE_Periodic_Advertising_Sync_Established_Event,
         hci.HCI_LE_Periodic_Advertising_Sync_Established_V2_Event,
     )
-    await tester.command(scan_parameters(extended=True))
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(scan_parameters(extended=True))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     base = tester.radio.now_us + 100_000
     advertisers = [
         PeriodicAdvertiser(
@@ -551,20 +603,27 @@ async def periodic_advertiser_list_identity(tester):
         for index, (interval, offset) in enumerate(((16, 0), (20, 2000), (24, 5000)))
     ]
     for advertiser in advertisers:
-        for channel in LL_ADV_PRIMARY_CHANNELS:
-            await advertiser.train.announce(tester, primary_channel=channel)
-        event = await tester.event(hci.HCI_LE_Extended_Advertising_Report_Event)
+
+        def reported(event, train=advertiser.train):
+            return isinstance(event, ExtendedReport) and all(
+                report.periodic_advertising_interval == train.interval
+                for report in event.reports
+            )
+
+        # The IUT scans one channel at a time: announce until it reports.
+        with advertiser.train.announcing(tester) as announcer:
+            event = await tester.ut.expect(reported, serving=(announcer,))
         assert event.reports
         for report in event.reports:
             assert report.address == PEER_ADDRESS
             assert report.address_type == PEER_ADDRESS.address_type
             assert report.advertising_sid == advertiser.sid
             assert report.periodic_advertising_interval == advertiser.train.interval
-        while tester.take(lambda item: isinstance(item, type(event))) is not None:
+        while tester.ut.take(lambda item: isinstance(item, type(event))) is not None:
             pass
 
     for sid in (3, 4):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Periodic_Advertiser_List_Command(
                 PEER_ADDRESS.address_type, PEER_ADDRESS, sid
             )
@@ -581,7 +640,7 @@ async def periodic_advertiser_list_identity(tester):
         while tester.radio.now_us < deadline:
             await transmit_next()
             if (
-                event := tester.take(lambda item: isinstance(item, events))
+                event := tester.ut.take(lambda item: isinstance(item, events))
             ) is not None:
                 assert type(event) is events[0]
                 assert event.status == ErrorCode.SUCCESS
@@ -591,7 +650,7 @@ async def periodic_advertiser_list_identity(tester):
         raise AssertionError('no synchronization within the selected tester budget')
 
     await tester.wait(generator.randrange(2000))
-    await tester.command(create_sync(options=1, sync_timeout=1000))
+    await tester.ut.command(create_sync(options=1, sync_timeout=1000))
     first = await synchronized()
     assert first.advertising_sid == 3
     selected = next(
@@ -600,13 +659,15 @@ async def periodic_advertiser_list_identity(tester):
         if advertiser.train.interval == first.periodic_advertising_interval
     )
     active.remove(selected)
-    await tester.command(create_sync(options=1, sync_timeout=1000))
+    await tester.ut.command(
+        create_sync(options=1, sync_timeout=1000), serving=(*advertisers,)
+    )
     until = tester.radio.now_us + 3_000_000
     while tester.radio.now_us < until:
         await transmit_next()
-        assert tester.take(lambda item: isinstance(item, events)) is None
+        assert tester.ut.take(lambda item: isinstance(item, events)) is None
         assert (
-            tester.take(
+            tester.ut.take(
                 lambda item: isinstance(
                     item, hci.HCI_LE_Periodic_Advertising_Sync_Lost_Event
                 )
@@ -620,10 +681,11 @@ async def periodic_advertiser_list_identity(tester):
     assert second.periodic_advertising_interval == advertisers[changed].train.interval
     assert second.sync_handle != first.sync_handle
     for handle in (first.sync_handle, second.sync_handle):
-        await tester.command(
-            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle)
-        )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+        await terminate_sync(tester, handle, serving=(*advertisers,))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0),
+        serving=(*advertisers,),
+    )
 
 
 async def unsupported_scan_phys(tester):
@@ -645,7 +707,7 @@ async def unsupported_scan_phys(tester):
         Pass verdict: every unsupported selection returns 0x11, matching opcode and one
         credit; supported PHYs are excluded from the negative vectors.
         The source explicitly passes without stimuli if all eight PHY bits
-        are supported. That branch does not apply to this DUT's 1M/Coded mask.
+        are supported. That branch does not apply to this IUT's 1M/Coded mask.
 
     Reference:
         HCI.TS.p39.pdf, Section 4.7, HCI/DDI/BI-05-C, Figure 4.33; PDF/printed page 72.
@@ -655,7 +717,7 @@ async def unsupported_scan_phys(tester):
     for bit in range(8):
         if supported & (1 << bit):
             continue
-        await tester.command(
+        await tester.ut.command(
             scan_parameters(extended=True, scanning_phys=1 << bit),
             ErrorCode.UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE_ERROR,
         )
@@ -697,13 +759,13 @@ async def invalid_extended_advertising_enable(tester):
         HCI/DDI/BI-12-C; PDF/printed pages 74-75, steps 1-4, Figure 4.35.
         Source reference [9], Section 7.8.56.
     """
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             advertising_event_properties=Properties.SCANNABLE_ADVERTISING
         )
     )
-    await tester.command(extended_enable(), ErrorCode.COMMAND_DISALLOWED_ERROR)
-    await tester.command(
+    await tester.ut.command(extended_enable(), ErrorCode.COMMAND_DISALLOWED_ERROR)
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [], [], []),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
     )
@@ -736,16 +798,16 @@ async def invalid_periodic_advertising_enable(tester):
         HCI/DDI/BI-13-C; PDF/printed page 75, steps 1-4.
         Source reference [9], Section 7.8.63.
     """
-    await tester.command(extended_parameters())
-    await tester.command(
+    await tester.ut.command(extended_parameters())
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command(0, 40, 40, 0)
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
             0, Operation.FIRST_FRAGMENT, b'test'
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
     )
@@ -779,23 +841,23 @@ async def periodic_fragments_while_enabled(tester):
         HCI/DDI/BI-14-C; PDF/printed pages 75-76, Table 4.15.
         Source reference [13], Section 7.8.62.
     """
-    await tester.command(extended_parameters())
-    await tester.command(
+    await tester.ut.command(extended_parameters())
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command(0, 40, 40, 0)
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
             0, Operation.COMPLETE_DATA, b'test'
         )
     )
-    await tester.command(extended_enable())
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(extended_enable())
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
     for operation in (
         Operation.INTERMEDIATE_FRAGMENT,
         Operation.FIRST_FRAGMENT,
         Operation.LAST_FRAGMENT,
     ):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Periodic_Advertising_Data_Command(0, operation, b'test'),
             ErrorCode.COMMAND_DISALLOWED_ERROR,
         )
@@ -839,8 +901,8 @@ async def incompatible_parameters_during_periodic_advertising(tester, *, propert
         Source reference [12], Section 7.8.53; Figure 4.36.
     """
     await _configure_periodic_set(tester, with_data=True)
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-    await tester.command(
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(
         _advertising_parameters(properties), ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR
     )
 
@@ -874,8 +936,8 @@ async def incompatible_periodic_parameters(tester, *, properties):
         HCI/DDI/BI-26-C through HCI/DDI/BI-36-C; PDF/printed pages 78-79.
         Source reference [12], Section 7.8.61; Figure 4.37.
     """
-    await tester.command(_advertising_parameters(properties))
-    await tester.command(
+    await tester.ut.command(_advertising_parameters(properties))
+    await tester.ut.command(
         _periodic_parameters(), ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR
     )
 
@@ -916,8 +978,8 @@ async def incompatible_periodic_enable(tester, *, properties):
         Source reference [13], Section 7.8.63; Figure 4.38.
     """
     await _configure_periodic_set(tester)
-    await tester.command(_advertising_parameters(properties))
-    await tester.command(
+    await tester.ut.command(_advertising_parameters(properties))
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
     )
@@ -953,17 +1015,17 @@ async def default_extended_scan_enable(tester):
         PDF/printed pages 82-83, steps 1-4, Figure 4.39.
         Source reference [9], Section 7.8.65.
     """
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0),
         (ErrorCode.SUCCESS, ErrorCode.COMMAND_DISALLOWED_ERROR),
     )
     if result.status == ErrorCode.COMMAND_DISALLOWED_ERROR:
         return
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(extended=True, scan_intervals=[16], scan_windows=[16]),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 async def periodic_enable_before_parameters(tester):
@@ -1006,12 +1068,12 @@ async def periodic_enable_before_parameters(tester):
         PDF/printed pages 83-84, Figure 4.40 and alternatives 3A/3B.
         Source reference [13], Section 7.8.63.
     """
-    await tester.command(_advertising_parameters())
-    result = await tester.command(
+    await tester.ut.command(_advertising_parameters())
+    result = await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0),
         (ErrorCode.COMMAND_DISALLOWED_ERROR, ErrorCode.SUCCESS),
     )
-    await tester.command(
+    await tester.ut.command(
         _periodic_parameters(),
         (
             ErrorCode.SUCCESS
@@ -1020,7 +1082,9 @@ async def periodic_enable_before_parameters(tester):
         ),
     )
     if result.status == ErrorCode.SUCCESS:
-        await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
+        await tester.ut.command(
+            hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0)
+        )
 
 
 async def create_sync_reporting_disabled(tester):
@@ -1076,8 +1140,8 @@ async def create_sync_reporting_disabled(tester):
     assert await le_features(tester) & (
         hci.LeFeatureMask.PERIODIC_ADVERTISING_ADI_SUPPORT
     ), 'this source requires Periodic Advertising ADI Support'
-    await tester.command(scan_parameters(extended=True))
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(scan_parameters(extended=True))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     train = PeriodicTrain(tester.radio.now_us + PERIODIC_TRAIN_DELAY_US)
     advertiser = PeriodicAdvertiser(
         train,
@@ -1100,34 +1164,40 @@ async def create_sync_reporting_disabled(tester):
         await tester.wait(REPORT_DELIVERY_US)
 
     for options in (0x02, 0x03, 0x06, 0x07):
-        while tester.take(lambda event: isinstance(event, ExtendedReport)):
+        while tester.ut.take(lambda event: isinstance(event, ExtendedReport)):
             pass
         await transmit()
-        (report,) = (await tester.event(ExtendedReport)).reports
+        (report,) = (
+            await tester.ut.event(ExtendedReport, serving=(advertiser,))
+        ).reports
         assert report.address == PEER_ADDRESS
         assert report.address_type == PEER_ADDRESS.address_type
         assert report.advertising_sid == advertiser.sid
         assert report.periodic_advertising_interval == train.interval
         use_list = bool(options & SyncOptions.USE_PERIODIC_ADVERTISER_LIST)
         if use_list:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Add_Device_To_Periodic_Advertiser_List_Command(
                     report.address_type, report.address, report.advertising_sid
-                )
+                ),
+                serving=(advertiser,),
             )
-        await tester.command(
+        await tester.ut.command(
             create_sync(
                 options=options,
                 advertising_sid=report.advertising_sid,
                 advertiser_address_type=report.address_type,
                 advertiser_address=report.address,
                 sync_timeout=timeout,
-            )
+            ),
+            serving=(advertiser,),
         )
         established = None
         for _ in range(LL_PERIODIC_SYNC_ESTABLISHMENT_EVENTS):
             await transmit()
-            established = tester.take(lambda event: isinstance(event, SyncEstablished))
+            established = tester.ut.take(
+                lambda event: isinstance(event, SyncEstablished)
+            )
             if established is not None:
                 break
         assert established is not None, 'periodic synchronization was not established'
@@ -1139,17 +1209,20 @@ async def create_sync_reporting_disabled(tester):
         for _ in range(3):
             await transmit()
             assert not any(
-                isinstance(event, (PeriodicReport, SyncLost)) for event in tester.events
+                isinstance(event, (PeriodicReport, SyncLost))
+                for event in tester.ut.events
             ), 'reporting-disabled synchronization reported or lost the train'
-        await tester.command(
-            hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(
-                established.sync_handle
-            )
-        )
+        await terminate_sync(tester, established.sync_handle, serving=(advertiser,))
         if use_list:
-            await tester.command(hci.HCI_LE_Clear_Periodic_Advertiser_List_Command())
+            await tester.ut.command(
+                hci.HCI_LE_Clear_Periodic_Advertiser_List_Command(),
+                serving=(advertiser,),
+            )
     advertiser.advertising = False
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0),
+        serving=(advertiser,),
+    )
 
 
 async def periodic_disable_with_adi_support(tester):
@@ -1198,14 +1271,14 @@ async def periodic_disable_with_adi_support(tester):
     assert await le_features(tester) & (
         hci.LeFeatureMask.PERIODIC_ADVERTISING_ADI_SUPPORT
     ), 'this source requires Periodic Advertising ADI Support'
-    await tester.command(_advertising_parameters())
-    await tester.command(
+    await tester.ut.command(_advertising_parameters())
+    await tester.ut.command(
         _periodic_parameters(
             periodic_advertising_interval_min=80, periodic_advertising_interval_max=80
         )
     )
     data = random.Random(0).randbytes(31)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
             0, Operation.COMPLETE_DATA, data
         )
@@ -1226,16 +1299,16 @@ async def periodic_disable_with_adi_support(tester):
         _, _, fields = await receive_extended(tester)
         assert 'sync' not in fields, 'AUX_ADV_IND still points to a periodic train'
 
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-    await tester.command(extended_enable())
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(extended_enable())
     train = await observe()
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
     await absent(train)
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
     train = await observe()
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0b10, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0b10, 0))
     await absent(train)
-    await tester.command(extended_enable(0))
+    await tester.ut.command(extended_enable(0))
 
 
 async def interval_too_short(tester, *, phy=Phy.LE_1M):
@@ -1304,12 +1377,12 @@ async def interval_too_short(tester, *, phy=Phy.LE_1M):
     """
     coded = phy == Phy.LE_CODED
     size = 500 if coded else 755
-    capacity = await tester.command(
+    capacity = await tester.ut.command(
         hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
     )
     if capacity.max_advertising_data_length < size:
         pytest.skip(f'Inconclusive: periodic PHY variant requires {size} data octets')
-    await tester.command(
+    await tester.ut.command(
         _advertising_parameters(
             primary_advertising_interval_min=160,
             primary_advertising_interval_max=160,
@@ -1317,7 +1390,7 @@ async def interval_too_short(tester, *, phy=Phy.LE_1M):
             secondary_advertising_phy=phy,
         )
     )
-    await tester.command(
+    await tester.ut.command(
         _periodic_parameters(
             periodic_advertising_interval_min=80, periodic_advertising_interval_max=80
         )
@@ -1337,37 +1410,37 @@ async def interval_too_short(tester, *, phy=Phy.LE_1M):
             (Operation.LAST_FRAGMENT, data[750:]),
         )
     for operation, fragment in chunks:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Periodic_Advertising_Data_Command(0, operation, fragment)
         )
-    await tester.command(extended_enable())
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(extended_enable())
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
     _, packet, fields = await receive_extended(tester, phy=phy, primary_phy=phy)
     train = PeriodicTrain.from_advertisement(packet, fields)
     assert train.interval == 80
     for _ in range(3):
         assert await train.receive(tester) == data
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
-    await tester.command(
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
+    await tester.ut.command(
         _periodic_parameters(
             periodic_advertising_interval_min=LL_PERIODIC_INTERVAL_MIN,
             periodic_advertising_interval_max=LL_PERIODIC_INTERVAL_MIN,
         ),
         ErrorCode.PACKET_TOO_LONG_ERROR,
     )
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
     _, packet, fields = await receive_extended(tester, phy=phy, primary_phy=phy)
     train = PeriodicTrain.from_advertisement(packet, fields)
     assert train.interval == 80 and await train.receive(tester) == data
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
-    await tester.command(extended_enable(0))
+    await tester.ut.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
+    await tester.ut.command(extended_enable(0))
 
 
 async def periodic_packet_too_long(tester):
     """Reject Set Periodic Advertising Data Command when Advertising Data Too Long.
 
     Initial Condition:
-        Standby; this DUT declares at least 755 data octets and a supported
+        Standby; this IUT declares at least 755 data octets and a supported
         minimum periodic interval of 0x0006 (7.5 ms).
 
     Test Steps:
@@ -1405,13 +1478,13 @@ async def periodic_packet_too_long(tester):
         PDF/printed pages 93-96, steps 1-11 and Figure 4.46.
         Source reference [12], Section 7.8.62.
     """
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
     )
     if result.max_advertising_data_length < 755:
         pytest.skip('Inconclusive: HCI/DDI/BI-52-C requires capacity >=755 octets')
-    await tester.command(_advertising_parameters())
-    await tester.command(
+    await tester.ut.command(_advertising_parameters())
+    await tester.ut.command(
         _periodic_parameters(
             periodic_advertising_interval_min=LL_PERIODIC_INTERVAL_MIN,
             periodic_advertising_interval_max=LL_PERIODIC_INTERVAL_MIN,
@@ -1424,7 +1497,7 @@ async def periodic_packet_too_long(tester):
         (Operation.INTERMEDIATE_FRAGMENT, 250),
         (Operation.LAST_FRAGMENT, 5),
     ):
-        result = await tester.command(
+        result = await tester.ut.command(
             hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
                 0, operation, bytes(generator.randint(1, 254) for _ in range(size))
             ),
@@ -1478,15 +1551,15 @@ async def incompatible_periodic_enable_with_advertising(tester, *, properties):
         Source reference [12], Section 7.8.63; Figure 4.47.
     """
     await _configure_periodic_set(tester, with_data=True)
-    await tester.command(_advertising_parameters(properties))
+    await tester.ut.command(_advertising_parameters(properties))
     if properties & Properties.SCANNABLE_ADVERTISING:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Scan_Response_Data_Command(
                 0, Operation.COMPLETE_DATA, 0, random.Random(0).randbytes(1)
             )
         )
-    await tester.command(extended_enable())
-    await tester.command(
+    await tester.ut.command(extended_enable())
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
     )
@@ -1520,7 +1593,7 @@ async def coded_packet_too_long(tester):
         PDF/printed pages 98-100, steps 1-6 and Figure 4.48.
         Source reference [12], Sections 7.8.53 and 7.8.54.
     """
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
     )
     if result.max_advertising_data_length < 251:
@@ -1529,7 +1602,7 @@ async def coded_packet_too_long(tester):
         'primary_advertising_phy': hci.Phy.LE_CODED,
         'secondary_advertising_phy': hci.Phy.LE_CODED,
     }
-    await tester.command(
+    await tester.ut.command(
         _advertising_parameters(
             primary_advertising_interval_min=48,
             primary_advertising_interval_max=48,
@@ -1537,7 +1610,7 @@ async def coded_packet_too_long(tester):
         )
     )
     generator = random.Random(0)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Data_Command(
             0,
             Operation.COMPLETE_DATA,
@@ -1545,7 +1618,7 @@ async def coded_packet_too_long(tester):
             bytes(generator.randint(1, 255) for _ in range(251)),
         )
     )
-    await tester.command(
+    await tester.ut.command(
         _advertising_parameters(
             primary_advertising_interval_min=32,
             primary_advertising_interval_max=32,
@@ -1608,9 +1681,11 @@ async def oversized_data(tester, *, response=False, phy=hci.Phy.LE_1M):
         Figure 4.49. Source reference [12], Sections 7.8.54 and 7.8.55.
     """
     capacity = (
-        await tester.command(hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
+        )
     ).max_advertising_data_length
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             advertising_event_properties=(
                 Properties.SCANNABLE_ADVERTISING if response else 0
@@ -1630,7 +1705,7 @@ async def oversized_data(tester, *, response=False, phy=hci.Phy.LE_1M):
     generator = random.Random(0)
     for index in range(7):
         fragment = generator.randbytes(min(size, remaining))
-        await tester.command(
+        await tester.ut.command(
             command(
                 0,
                 (
@@ -1644,12 +1719,12 @@ async def oversized_data(tester, *, response=False, phy=hci.Phy.LE_1M):
         )
         remaining -= len(fragment)
     assert remaining == 0
-    result = await tester.command(
+    result = await tester.ut.command(
         command(0, Operation.INTERMEDIATE_FRAGMENT, 0, generator.randbytes(2)),
         (ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR, ErrorCode.SUCCESS),
     )
     if result.status == ErrorCode.SUCCESS:
-        await tester.command(
+        await tester.ut.command(
             command(0, Operation.LAST_FRAGMENT, 0, generator.randbytes(1)),
             ErrorCode.MEMORY_CAPACITY_EXCEEDED_ERROR,
         )
@@ -1688,7 +1763,7 @@ async def invalid_decision_advertising_parameters(tester):
         Properties.INCLUDE_ADVA_IN_DECISION_PDUS,
         Properties.INCLUDE_ADI_IN_DECISION_PDUS,
     ):
-        await tester.command(
+        await tester.ut.command(
             _advertising_parameters(properties),
             ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
         )
@@ -1730,40 +1805,18 @@ async def periodic_data_before_parameters(tester):
         PDF/printed pages 103-104, alternative 3A, steps 1-4.
         Source reference [12], Section 7.8.62; Table 4.23 and Figure 4.50.
     """
-    await tester.command(_advertising_parameters())
-    await tester.command(
+    await tester.ut.command(_advertising_parameters())
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Data_Command(
             0, Operation.COMPLETE_DATA, 0, b'\x02\x01\x06'
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Periodic_Advertising_Data_Command(
             0, Operation.COMPLETE_DATA, random.Random(0).randbytes(1)
         ),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
     )
-
-
-PERIODIC_INCOMPATIBLE_PROPERTIES = (
-    Properties.ANONYMOUS_ADVERTISING,
-    Properties.ANONYMOUS_ADVERTISING | Properties.DIRECTED_ADVERTISING,
-    Properties.USE_LEGACY_ADVERTISING_PDUS
-    | Properties.CONNECTABLE_ADVERTISING
-    | Properties.SCANNABLE_ADVERTISING,
-    Properties.USE_LEGACY_ADVERTISING_PDUS
-    | Properties.CONNECTABLE_ADVERTISING
-    | Properties.DIRECTED_ADVERTISING,
-    Properties.USE_LEGACY_ADVERTISING_PDUS
-    | Properties.CONNECTABLE_ADVERTISING
-    | Properties.DIRECTED_ADVERTISING
-    | Properties.HIGH_DUTY_CYCLE_DIRECTED_CONNECTABLE_ADVERTISING,
-    Properties.USE_LEGACY_ADVERTISING_PDUS | Properties.SCANNABLE_ADVERTISING,
-    Properties.USE_LEGACY_ADVERTISING_PDUS,
-    Properties.CONNECTABLE_ADVERTISING,
-    Properties.CONNECTABLE_ADVERTISING | Properties.DIRECTED_ADVERTISING,
-    Properties.SCANNABLE_ADVERTISING,
-    Properties.SCANNABLE_ADVERTISING | Properties.DIRECTED_ADVERTISING,
-)
 
 
 async def enable_without_random_address(tester, *, operation, own_types):
@@ -1793,7 +1846,7 @@ async def enable_without_random_address(tester, *, operation, own_types):
         Table 4.14, Figure 4.34; Core Vol 4, Part E, 7.8.9/11/56/65.
     """
     for own_type in own_types:
-        await tester.command(hci.HCI_Reset_Command())
+        await tester.ut.command(hci.HCI_Reset_Command())
         if operation == 'legacy_advertising':
             configure = legacy_parameters(own_address_type=own_type)
             enable = hci.HCI_LE_Set_Advertising_Enable_Command(1)
@@ -1808,8 +1861,8 @@ async def enable_without_random_address(tester, *, operation, own_types):
                 if extended
                 else hci.HCI_LE_Set_Scan_Enable_Command(1, 0)
             )
-        await tester.command(configure)
-        await tester.command(enable, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR)
+        await tester.ut.command(configure)
+        await tester.ut.command(enable, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR)
 
 
 async def pawr_data_without_periodic_configuration(tester):
@@ -1828,8 +1881,8 @@ async def pawr_data_without_periodic_configuration(tester):
     Reference:
         HCI.TS.p39, 4.7.8 alternative 3B, HCI/DDI/BI-71-C, Table 4.23.
     """
-    await tester.command(extended_parameters())
-    await tester.command(pawr_peer.SET_DATA(0, [0], [0], [1], [b'x']), 0x0C)
+    await tester.ut.command(extended_parameters())
+    await tester.ut.command(pawr_peer.SET_DATA(0, [0], [0], [1], [b'x']), 0x0C)
 
 
 async def pawr_indication_too_long(tester):
@@ -1854,11 +1907,11 @@ async def pawr_indication_too_long(tester):
     generator = random.Random(0)
     for count in (1, 0):
         await pawr_peer.next_request(tester)
-        await tester.command(
+        await tester.ut.command(
             pawr_peer.SET_DATA(0, [0], [0], [count], [generator.randbytes(127)]), 0x45
         )
     await pawr_peer.next_request(tester)
-    await tester.command(
+    await tester.ut.command(
         pawr_peer.SET_DATA(0, [0], [0], [1], [generator.randbytes(126)])
     )
     await pawr_peer.stop_advertising(tester)
@@ -1884,10 +1937,20 @@ async def pawr_response_too_long(tester):
     """
     train, handle = await pawr_peer.scanner(tester)
     data = random.Random(0).randbytes(127)
-    await tester.command(pawr_peer.SET_RESPONSE(handle, 0, 0, 0, 0, data), 0x45)
-    await tester.command(pawr_peer.SET_RESPONSE(handle, 0, 0, 0, 0, data[:126]))
-    # Commands are processed in 1-ms grants; the peer's receive must already
-    # be active before the Controller starts its response.
+    # The Host has the response delay to answer: the Upper Tester submits
+    # both commands on the report of the next event's subevent 0.
+    responses = await pawr_peer.respond(
+        tester,
+        handle,
+        0,
+        [
+            (0, data, ErrorCode.PACKET_TOO_LONG_ERROR),
+            (0, data[:126], ErrorCode.SUCCESS),
+        ],
+        indication=b'indication',
+    )
+    train.next_free_event(tester)
+    await pawr_peer.transmit_indication(tester, train)
     start = train.anchor + train.pawr[2] * 1250
     packet = await tester.receive(
         train.channel,
@@ -1897,10 +1960,11 @@ async def pawr_response_too_long(tester):
         crc_init=train.crc_init,
     )
     assert packet is not None and packet.valid_crc
-    from tests.qualification.tester import decode_extended
+    from tests.qualification.packets import decode_extended
 
     assert decode_extended(packet.pdu)['data'] == data[:126]
-    await tester.command(hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(handle))
+    await tester.ut.finish(responses)
+    await terminate_sync(tester, handle)
 
 
 PROCEDURES = ProcedureMap()
@@ -2691,18 +2755,16 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES, radio_cases=RADIO_CASES),
 )
 async def test_device_discovery_commands(
-    hci_dut, identifier, description, procedure, parameters, marks
+    hci_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(hci_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(hci_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(
@@ -2712,6 +2774,6 @@ async def test_device_discovery_commands(
     ),
 )
 async def test_device_discovery_radio(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

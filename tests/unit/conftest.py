@@ -16,7 +16,7 @@
 from pathlib import Path
 
 import pytest
-from tests.unit.helpers import SpawnRecorder, make_env
+from tests.unit.helpers import make_env
 
 from bsworld.env import Env
 
@@ -24,8 +24,3 @@ from bsworld.env import Env
 @pytest.fixture
 def unit_env(tmp_path: Path) -> Env:
     return make_env(tmp_path)
-
-
-@pytest.fixture
-def spawn_recorder() -> SpawnRecorder:
-    return SpawnRecorder()

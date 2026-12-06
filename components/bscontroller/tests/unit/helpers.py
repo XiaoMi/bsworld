@@ -3,6 +3,7 @@
 
 """Deterministic RF doubles and controller setup for implementation tests."""
 
+import asyncio
 from collections import deque
 from dataclasses import replace
 from itertools import pairwise
@@ -59,11 +60,16 @@ class FakeRadio:
             self.now_us, channel, phy, transmit=transmit
         )
 
-    async def advance_to_us(self, target):
+    async def advance_toward_us(self, target):
         self.now_us = target
         return target
 
-    async def transmit(self, channel, pdu, *, start_us=None, **parameters):
+    async def settle(self):
+        await asyncio.sleep(0)
+
+    async def transmit(self, channel, pdu, *, start_us=None, wanted=None, **parameters):
+        if wanted is not None and not wanted():
+            return None
         phy = Phy(parameters.get('phy', Phy.LE_1M))
         ready = self.earliest_start_us(channel, phy, transmit=True)
         start_us = ready if start_us is None else start_us
@@ -79,14 +85,16 @@ class FakeRadio:
         self.switch.complete(channel, phy, transmit=True, end_us=self.now_us + 1)
         return self.now_us + 1
 
-    async def receive(self, channel, until_us, **parameters):
+    async def receive(self, channel, until_us, *, wanted=None, **parameters):
+        if wanted is not None and not wanted():
+            return None
         phy = Phy(parameters.get('phy', Phy.LE_1M))
         start = max(
             parameters.get('start_us') or self.now_us + 1,
             self.earliest_start_us(channel, phy, transmit=False),
         )
         if start >= until_us:
-            await self.advance_to_us(until_us)
+            await self.advance_toward_us(until_us)
             return None
         if self.incoming:
             packet = self.incoming.popleft()

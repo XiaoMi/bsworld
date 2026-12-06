@@ -10,8 +10,8 @@ import pytest
 
 from bscontroller.linklayer import LL_CONN_INTERVAL_UNIT_US, LL_SCA_500_PPM
 from bscontroller.linklayer.cis_parameters import event_anchor
+from bscontroller.linklayer.connections import connection_window
 from bscontroller.linklayer.features import LeFeatureMask
-from bscontroller.linklayer.roles import connection_window
 from tests.unit.linklayer.llcp.harness import (
     ErrorCode,
     Opcode,

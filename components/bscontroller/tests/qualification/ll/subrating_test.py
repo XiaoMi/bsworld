@@ -29,15 +29,15 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
+from tests.qualification.packets import (
+    LOWER_CENTRAL_PUBLIC_ADDRESS,
+    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+)
 from tests.qualification.peer import (
     PeerLink,
     establish,
     exchange_features,
     received_acl,
-)
-from tests.qualification.tester import (
-    LOWER_CENTRAL_PUBLIC_ADDRESS,
-    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
 )
 
 Opcode = ControlOpcode
@@ -201,7 +201,9 @@ class SubratingPeer(PeerLink):
 async def connect(
     tester, *, central, host=True, exchange=True, interval=8, timeout=500, csa2=False
 ):
-    await tester.command(hci.HCI_LE_Set_Host_Feature_Command(HOST_FEATURE, int(host)))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Host_Feature_Command(HOST_FEATURE, int(host))
+    )
     link = await establish(
         tester,
         central=central,
@@ -230,9 +232,13 @@ def request_pdu(minimum, maximum, latency, continuation, timeout):
     )
 
 
-async def wait_control(link, opcode, *, factor=1, forbidden=(), **options):
-    for _ in range(8 * factor):
+async def wait_control(link, opcode, *, factor=1, forbidden=(), after_us=0, **options):
+    """Serve events until the IUT sends ``opcode``: within eight subrated
+    events from ``after_us``, when the IUT takes the Host's request."""
+    events = 0
+    while events < 8 * factor:
         counter = link.counter
+        events += link.anchor >= after_us
         packet = await link.exchange(required=False, **options)
         payload = control_payload(packet)
         assert not payload or payload[0] not in forbidden
@@ -241,22 +247,59 @@ async def wait_control(link, opcode, *, factor=1, forbidden=(), **options):
     raise AssertionError(f'{opcode.name} was not received')
 
 
-def queue_data(tester, link, data):
-    tester.send(
-        bytes(
-            hci.HCI_AclDataPacket(
-                link.handle, hci.HCI_ACL_PB_FIRST_NON_FLUSHABLE, 0, len(data), data
-            )
-        )
+def acl_packet(link, data):
+    return hci.HCI_AclDataPacket(
+        link.handle, hci.HCI_ACL_PB_FIRST_NON_FLUSHABLE, 0, len(data), data
     )
 
 
+def queue_data(tester, link, data):
+    tester.ut.send(bytes(acl_packet(link, data)))
+
+
+async def plan_pattern_data(tester, link, rate):
+    """Have the Upper Tester queue the data of each data event of
+    ``CONTINUATION_PATTERN`` half an interval before that event.
+
+    The data must reach the IUT between the event before and its own; the
+    Upper Tester's HCI has no bounded latency. The pattern starts at the
+    first regular anchor the plan can still reach; returns as the Lower
+    Tester reaches it.
+    """
+    interval_us = link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
+    lead_us = interval_us // 2
+    counter, anchor = link.counter, link.anchor
+    while not rate.regular(counter) or anchor - lead_us <= tester.ut.handoff_us:
+        counter = (counter + 1) & LL_EVENT_COUNTER_MASK
+        anchor += interval_us
+    plan = [
+        (
+            anchor + index * interval_us - lead_us,
+            acl_packet(link, index.to_bytes(2, 'little')),
+        )
+        for index, kind in enumerate(CONTINUATION_PATTERN)
+        if kind
+    ]
+    tester.ut.perform(send_on_time, plan, at_us=plan[0][0])
+    while link.counter != counter:
+        assert link.anchor < anchor, 'the pattern start passed'
+        await link.exchange(required=False)
+
+
+async def send_on_time(ut, plan):
+    """Upper Tester steps: send each packet of ``plan``, ``(time_us, packet)``, at
+    its time."""
+    for time_us, packet in plan:
+        await ut.sleep_until(time_us)
+        ut.send(packet)
+
+
 def no_event(tester, event_type=SubrateChange):
-    assert not any(isinstance(event, event_type) for event in tester.events)
+    assert not any(isinstance(event, event_type) for event in tester.ut.events)
 
 
 async def subrate_event(tester, link, rate=None, status=ErrorCode.SUCCESS):
-    event = await tester.event(SubrateChange)
+    event = await tester.ut.event(SubrateChange, serving=(link,))
     assert event.connection_handle == link.handle and event.status == status
     if rate is not None:
         assert (
@@ -270,9 +313,19 @@ async def subrate_event(tester, link, rate=None, status=ErrorCode.SUCCESS):
 async def central_request(
     tester, link, values, *, old=Subrate(1), withhold=False, same_allowed=False
 ):
-    await tester.command(hci.HCI_LE_Subrate_Request_Command(link.handle, *values))
-    for _ in range(8 * old.factor):
+    # The Lower Tester serves the link while the IUT takes the request.
+    request = tester.ut.issue(hci.HCI_LE_Subrate_Request_Command(link.handle, *values))
+    events = 0
+    active = None  # last event of this subrated cycle with a non-empty PDU
+    while events < 8 * old.factor:
+        events += link.anchor >= request.at_us
         counter = link.counter
+        if old.regular(counter):
+            active = None
+        continuing = (
+            active is not None
+            and (counter - active) & LL_EVENT_COUNTER_MASK <= old.continuation
+        )
         packet = await link.exchange(
             required=False,
             withhold_indication=withhold,
@@ -280,7 +333,10 @@ async def central_request(
         )
         payload = control_payload(packet)
         if payload and payload[0] == Opcode.LL_SUBRATE_IND:
-            assert old.regular(counter)
+            # Besides the old subrated events, the Central may transmit on old
+            # continuation events (Core Vol 6, Part B, §4.5.1), as it does
+            # when it takes queued Host data first.
+            assert old.regular(counter) or continuing
             rate = Subrate.read(payload)
             minimum, maximum, latency, continuation, timeout = values
             assert minimum <= rate.factor <= maximum
@@ -288,10 +344,14 @@ async def central_request(
             assert rate.continuation == min(continuation, rate.factor - 1)
             assert rate.timeout == timeout
             assert rate.base >> 14 == counter >> 14
+            await tester.ut.finish(request, serving=(link,))
             return rate
+        if packet is not None and packet.pdu[1]:
+            active = counter
         if same_allowed and any(
-            isinstance(event, SubrateChange) for event in tester.events
+            isinstance(event, SubrateChange) for event in tester.ut.events
         ):
+            await tester.ut.finish(request, serving=(link,))
             return old
     raise AssertionError('LL_SUBRATE_IND was not received')
 
@@ -340,13 +400,15 @@ async def check_slots(link, rate, count, *, latency=0, host_data=False, empty=Fa
 
 async def disconnect(tester, link, rate=Subrate(1)):
     reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
-    await tester.command(hci.HCI_Disconnect_Command(link.handle, reason))
+    await tester.ut.command(
+        hci.HCI_Disconnect_Command(link.handle, reason), serving=(link,)
+    )
     _, payload = await wait_control(link, Opcode.LL_TERMINATE_IND, factor=rate.factor)
     assert payload == bytes([Opcode.LL_TERMINATE_IND, reason])
     if not link.central:
         await to_regular(link, rate)
         await link.exchange(required=False)
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await tester.ut.event(hci.HCI_Disconnection_Complete_Event)
     assert event.connection_handle == link.handle
     assert event.reason == ErrorCode.CONNECTION_TERMINATED_BY_LOCAL_HOST_ERROR
 
@@ -378,7 +440,7 @@ async def apply_interval(tester, link, rate, payload, *, completion):
     )
     assert packet is not None, 'missing event at connection update Instant'
     if completion:
-        event = await tester.event(ConnectionUpdate)
+        event = await tester.ut.event(ConnectionUpdate, serving=(link,))
         assert (
             event.status == ErrorCode.SUCCESS and event.connection_handle == link.handle
         )
@@ -397,10 +459,11 @@ async def apply_interval(tester, link, rate, payload, *, completion):
 
 async def central_interval(tester, link, rate, interval, timeout):
     unchanged = (interval, timeout) == (link.parameters.interval, rate.timeout)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Connection_Update_Command(
             link.handle, interval, interval, rate.latency, timeout, 0, 0
-        )
+        ),
+        serving=(link,),
     )
     for _ in range(8 * rate.factor):
         packet = await link.exchange(required=False)
@@ -413,9 +476,9 @@ async def central_interval(tester, link, rate, interval, timeout):
             )
             return await apply_interval(tester, link, rate, payload, completion=True)
         if unchanged and any(
-            isinstance(event, ConnectionUpdate) for event in tester.events
+            isinstance(event, ConnectionUpdate) for event in tester.ut.events
         ):
-            event = await tester.event(ConnectionUpdate)
+            event = await tester.ut.event(ConnectionUpdate, serving=(link,))
             assert (
                 event.status == ErrorCode.SUCCESS
                 and event.connection_handle == link.handle
@@ -464,7 +527,7 @@ async def central_host_request(tester):
     Reference:
         LL.TS.p28, pages 4.3-387 through 4.3-390, Figure 4.3-194, Table 4.3-64.
     """
-    await tester.command(hci.HCI_LE_Modify_Sleep_Clock_Accuracy_Command(0))
+    await tester.ut.command(hci.HCI_LE_Modify_Sleep_Clock_Accuracy_Command(0))
     link = await connect(tester, central=True, timeout=3200)
     await link.control(
         Opcode.LL_CLOCK_ACCURACY_RSP, bytes([Opcode.LL_CLOCK_ACCURACY_REQ, 7])
@@ -509,7 +572,7 @@ async def central_peer_request(tester):
     Reference:
         LL.TS.p28, pages 4.3-390 through 4.3-392, Figure 4.3-195.
     """
-    await tester.command(hci.HCI_LE_Set_Default_Subrate_Command(1, 500, 0, 0, 2000))
+    await tester.ut.command(hci.HCI_LE_Set_Default_Subrate_Command(1, 500, 0, 0, 2000))
     link = await connect(tester, central=True)
     queue_data(tester, link, b'\x01\x02')
     await link.exchange(request_pdu(2, 4, 0, 0, 2000), llid=LlId.CONTROL)
@@ -595,7 +658,9 @@ async def central_feature_exchange(tester, *, peer_supports):
     """
     link = await connect(tester, central=True, exchange=False)
     values = (3, 5, 1, 2, 500)
-    await tester.command(hci.HCI_LE_Subrate_Request_Command(link.handle, *values))
+    await tester.ut.command(
+        hci.HCI_LE_Subrate_Request_Command(link.handle, *values), serving=(link,)
+    )
     _, request = await wait_control(
         link, Opcode.LL_FEATURE_REQ, forbidden=(Opcode.LL_SUBRATE_IND,)
     )
@@ -656,7 +721,7 @@ async def central_defaults(tester):
         (5, 12, 7, 3, 15, 2),
     )
     for local_min, local_max, local_cont, peer_min, peer_max, peer_cont in rounds:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Default_Subrate_Command(
                 local_min, local_max, 1, local_cont, 400
             )
@@ -835,7 +900,7 @@ async def counter_wrap(tester, *, central):
 
     Expected Outcome:
         The regular-event phase is continuous across the wrap. Active
-        events carry empty data PDUs; unused events carry no DUT traffic.
+        events carry empty data PDUs; unused events carry no IUT traffic.
 
     Reference:
         LL.TS.p28, pages 4.3-245 through 4.3-247 and 4.3-406 through
@@ -937,12 +1002,15 @@ async def peripheral_invalid_updates(tester):
         assert len(payload) == 3 and payload[1] == Opcode.LL_SUBRATE_IND
         no_event(tester)
     assert await check_slots(link, Subrate(1), 20, latency=2) >= 18
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Connection_Update_Command(link.handle, 0x10, 0x08, 0, 500, 0, 0),
         (ErrorCode.SUCCESS, ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR),
+        serving=(link,),
     )
     if result.status == ErrorCode.SUCCESS:
-        assert (await tester.event(ConnectionUpdate)).status != ErrorCode.SUCCESS
+        assert (
+            await tester.ut.event(ConnectionUpdate, serving=(link,))
+        ).status != ErrorCode.SUCCESS
     await disconnect(tester, link)
 
 
@@ -1030,12 +1098,15 @@ async def peripheral_host_request(tester):
     )
     for index, (minimum, maximum, latency) in enumerate(rounds):
         queue_data(tester, link, b'\x01\x02')
-        await tester.command(
+        request = tester.ut.issue(
             hci.HCI_LE_Subrate_Request_Command(
                 link.handle, minimum, maximum, latency, 0, 500
             )
         )
-        _, payload = await wait_control(link, Opcode.LL_SUBRATE_REQ, factor=rate.factor)
+        _, payload = await wait_control(
+            link, Opcode.LL_SUBRATE_REQ, factor=rate.factor, after_us=request.at_us
+        )
+        await tester.ut.finish(request, serving=(link,))
         req_min, req_max, req_latency, req_cont, req_timeout = struct.unpack(
             '<HHHHH', payload[1:]
         )
@@ -1074,7 +1145,9 @@ async def continuation_data(tester, *, central, receiving):
         LL/CON/CEN/BV-145-C and LL/CON/PER/BV-143-C: IUT receives the data.
 
     Test Steps:
-        1. Establish the subrate and align to a subrated anchor.
+        1. Establish the subrate and align to a subrated anchor. For send
+           tests the Upper Tester queues each data event's ACL data half an
+           interval before that event.
         2. Execute all four Table 4.3-47 patterns. For receive tests the
            Lower Tester injects a non-empty packet with bad CRC at n+9.
         3. Check data bytes and ensure silence in the unused events.
@@ -1099,11 +1172,12 @@ async def continuation_data(tester, *, central, receiving):
         rate = await set_peripheral_rate(
             tester, link, Subrate(6, link.counter, continuation=3)
         )
-    await to_regular(link, rate)
+    if receiving:
+        await to_regular(link, rate)
+    else:
+        await plan_pattern_data(tester, link, rate)
     for index, kind in enumerate(CONTINUATION_PATTERN):
         data = index.to_bytes(2, 'little')
-        if kind and not receiving:
-            queue_data(tester, link, data)
         bad_crc = receiving and index == 9
         packet = await link.exchange(
             data if receiving and (kind or bad_crc) else b'',
@@ -1118,13 +1192,14 @@ async def continuation_data(tester, *, central, receiving):
                 await received_acl(tester, link, data, False)
             elif bad_crc:
                 assert not any(
-                    isinstance(event, hci.HCI_AclDataPacket) for event in tester.events
+                    isinstance(event, hci.HCI_AclDataPacket)
+                    for event in tester.ut.events
                 )
         elif packet is not None:
             assert packet.pdu[PDU_HEADER_SIZE:] == (data if kind else b''), index
     if receiving:
         assert not any(
-            isinstance(event, hci.HCI_AclDataPacket) for event in tester.events
+            isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
         )
     await disconnect(tester, link, rate)
 
@@ -1161,7 +1236,9 @@ async def peripheral_active_receive(tester):
         else:
             assert packet is not None
             await received_acl(tester, link, data, False)
-    assert not any(isinstance(event, hci.HCI_AclDataPacket) for event in tester.events)
+    assert not any(
+        isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
+    )
     await disconnect(tester, link, rate)
 
 
@@ -1302,12 +1379,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_subrating(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

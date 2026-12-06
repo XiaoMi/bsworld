@@ -35,10 +35,8 @@ def negotiate(dut, spacing, space_us):
 
 
 def advance(dut, **kwargs):
-    connection = dut.connection
-    return dut.loop.run_until_complete(
-        connection.advance_to_us(connection.anchor_us, **kwargs)
-    )
+    dut.loop.run_until_complete(dut.connection.run_event(**kwargs))
+    return dut.radio.now_us
 
 
 def receive_at(dut, start_us, header, payload=b''):

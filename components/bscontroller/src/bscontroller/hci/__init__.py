@@ -1,7 +1,7 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""HCI packet codecs, command handling, and Host transport.
+"""HCI packet codecs, command handling, and H4 framing.
 
 Commands, events, and ACL and ISO data packets are classes in this module.
 ``bytes(packet)`` serializes a packet to H4, for example

@@ -18,7 +18,7 @@ from tests.qualification.cases import (
 from tests.qualification.peer import establish, host_send
 from tests.support import L2CAP_LE_U_DYNAMIC_CID_RANGE_START
 
-# The configured DUT declares eight 251-octet HCI ACL buffers.
+# The configured IUT declares eight 251-octet HCI ACL buffers.
 EXPECTED_HCI_ACL_LENGTH = PDU_DATA_PAYLOAD_SIZE_MAX
 EXPECTED_HCI_ACL_BUFFERS = 8
 L2CAP_BASIC_HEADER_SIZE = struct.calcsize('<HH')
@@ -44,7 +44,7 @@ async def buffer_size(tester):
           delivery and one completed-packet response.
 
     Observation Setup:
-        Check both capacity fields against this DUT's declared configuration.
+        Check both capacity fields against this IUT's declared configuration.
         Reassemble each packet's RF fragments and verify exact contents, LL
         boundary flags, acknowledgement and one HCI completion credit.
         Disconnect after all five pairs; teardown is not a source step.
@@ -59,7 +59,7 @@ async def buffer_size(tester):
         HCI/CFC/BV-02-C, Figure 4.12 and L2CAP note; PDF/printed pages 42-43.
         Source reference [8], Section 7.8.2.
     """
-    result = await tester.command(hci.HCI_LE_Read_Buffer_Size_Command())
+    result = await tester.ut.command(hci.HCI_LE_Read_Buffer_Size_Command())
     length = result.le_acl_data_packet_length
     assert length == EXPECTED_HCI_ACL_LENGTH
     assert result.total_num_le_acl_data_packets == EXPECTED_HCI_ACL_BUFFERS
@@ -87,12 +87,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_controller_flow_control(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

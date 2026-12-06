@@ -2,19 +2,19 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Thread-owned Controllers and H4 sockets, with optional in-process HCI handoff."""
+"""Thread-owned Controllers, each with its Host in the same thread."""
 
 from __future__ import annotations
 
 import asyncio
-import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
-from contextlib import AsyncExitStack, ExitStack
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
-from threading import Event, Thread
+from threading import Event, Lock, Thread
+from typing import Any, TypeVar
 
 from bs2g4phy import PhyEndpoint
 
@@ -22,67 +22,59 @@ from bscontroller.config import ConfigSource, ControllerConfig
 from bscontroller.hci.backend import RadioBackend
 from bscontroller.hci.controller import Controller
 from bscontroller.hci.snoop import BtsnoopWriter
-from bscontroller.hci.transport import H4Server
 from bscontroller.radio.babblesim import BabbleSimRadio
 from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND, AirPacket
 from bscontroller.radio.capture import PcapngWriter
 from bscontroller.runtime.capture import EllisysCapture
-from bscontroller.runtime.event_loop import DEFAULT_MAX_STEP_US, ControllerEventLoop
+from bscontroller.runtime.event_loop import ControllerEventLoop
+from bscontroller.runtime.host import HostPort
+from bscontroller.runtime.remote import RemoteCalls
 
-
-class _ControllerOutput:
-    def __init__(self, worker):
-        self.worker = worker
-
-    def on_packet(self, packet: bytes) -> None:
-        if self.worker.sink is not None:
-            self.worker._host_loop.call_soon_threadsafe(
-                self.worker.sink.on_packet, packet
-            )
-
+T = TypeVar('T')
 
 # Wall-clock watchdog for terminating the worker thread.
 RADIO_WORKER_JOIN_TIMEOUT_SECONDS = 5.0
+# The default inbox poll period: how often the Controller reads the messages
+# of other threads. Only those messages wait for it.
+DEFAULT_INBOX_POLL_US = 100_000
 
 
-class RadioControllerWorker:
+class RadioController:
     """An HCI source/sink whose Controller is constructed and used in one thread.
 
-    Exported as ``bscontroller.RadioController``. Construct it inside a running
-    asyncio event loop; that loop receives in-process Host output and
-    ``terminated``.
+    Starting and closing it happens on wall time and blocks; the Controller
+    itself runs in its thread on the simulation time of its radio.
 
-    Socket mode owns H4 reads and writes in the Controller loop. Without a socket,
-    in-process Host input is consumed between radio steps through a packet queue.
+    The Host runs in this Controller's thread: start it with ``call()`` and
+    connect it through ``host_port()``. Other threads reach that Host only
+    through ``post()`` and ``call()``: their messages wait in an inbox that
+    the Controller reads once per inbox poll period.
+    A Host in another process can still be served from this thread, for
+    example by a coroutine that bridges a socket to ``host_port()``.
 
     Parameters:
         name: Controller name used in logs and to select the ``controllers``
             entry of a configuration mapping or file.
         public_address: Public address in ``AA:BB:CC:DD:EE:FF`` format. Give
             each Controller that uses its public address a distinct one.
-        max_step_us: Positive maximum idle clock step in microseconds
-            (BSClock ``DEFAULT_MAX_STEP_US``, 1,000 µs); otherwise ``ValueError``.
+        inbox_poll_us: Positive inbox poll period in microseconds, how often
+            the Controller reads the messages of other threads; it bounds
+            their latency. Defaults to ``DEFAULT_INBOX_POLL_US``.
         hci_snoop_file: Path for an HCI BTSnoop capture, or ``None``.
         rf_pcap_file: Path for this Controller's radio PCAPNG capture, or ``None``.
         ellisys_capture: Shared ``EllisysCapture`` for simulation-wide TX records.
-        hci_socket: Unix-socket path for one external H4 Host. ``None`` selects
-            an in-process Host, see ``set_packet_sink()`` and ``on_packet()``.
         config: A ``ControllerConfig``, a ``{defaults, controllers}`` mapping,
             a JSON file path, or ``None`` for the built-in defaults; see
             ``ControllerConfig.resolve``.
-        tx_filter: Optional ``Callable[[bytes], bytes]`` that replaces each
-            outgoing PDU before CRC generation, radio transmission and capture.
 
-    ``terminated`` is a future on the constructing loop that completes when the
-    worker thread exits, including on failure. Await ``close()`` to join the
-    thread and raise any worker error.
+    ``close()`` joins the thread and raises any worker error.
 
     ``RadioSession`` normally reserves endpoints and starts the workers. For a
     caller-managed topology, reserve endpoints with ``simulation.add_device()``
-    before entering the ``PhySimulation`` context, ``await start(endpoint)``
-    for each Controller, connect the other participants, then
-    ``await simulation.synchronize()``. Close the Controllers before leaving the
-    PHY context.
+    before entering the ``PhySimulation`` context, ``start(endpoint)`` each
+    Controller, connect the other participants, then
+    ``simulation.synchronize()``. Close the Controllers before leaving the PHY
+    context.
     """
 
     def __init__(
@@ -90,71 +82,93 @@ class RadioControllerWorker:
         name: str,
         public_address: str = '00:00:00:00:00:00',
         *,
-        max_step_us: int = DEFAULT_MAX_STEP_US,
+        inbox_poll_us: int = DEFAULT_INBOX_POLL_US,
         hci_snoop_file: Path | None = None,
         rf_pcap_file: Path | None = None,
         ellisys_capture: EllisysCapture | None = None,
-        hci_socket: Path | None = None,
         config: ConfigSource = None,
-        tx_filter: Callable[[bytes], bytes] | None = None,
     ):
-        if max_step_us <= 0:
-            raise ValueError('max_step_us must be positive')
+        if type(inbox_poll_us) is not int or inbox_poll_us <= 0:
+            raise ValueError('inbox_poll_us must be a positive integer')
         self.name = name
         # Mappings and files select their ``controllers`` entry by this name.
         self.config = ControllerConfig.resolve(config, name)
         self.public_address = public_address
-        self.max_step_us = max_step_us
+        self.inbox_poll_us = inbox_poll_us
         self.hci_snoop_file = hci_snoop_file
         self.rf_pcap_file = rf_pcap_file
         self.ellisys_capture = ellisys_capture
-        self.tx_filter = tx_filter
-        self.hci_socket = Path(hci_socket) if hci_socket is not None else None
-        self.sink = None
-        self._input: SimpleQueue[bytes] | None = (
-            SimpleQueue() if self.hci_socket is None else None
-        )
         self._ready: Future[None] = Future()
         self._result: Future[None] = Future()
         self._stopping = Event()
+        self._post_lock = Lock()
         self._thread: Thread | None = None
         self._loop: ControllerEventLoop | None = None
         self._task: asyncio.Task | None = None
-        self._host_loop = asyncio.get_running_loop()
-        self.terminated: asyncio.Future[None] = self._host_loop.create_future()
+        self._host_port: asyncio.Future[HostPort] | None = None
+        self._inbox: SimpleQueue[tuple[Callable[..., object], tuple[Any, ...]]] = (
+            SimpleQueue()
+        )
+        self._calls = RemoteCalls(self.post)
 
-    def set_packet_sink(self, sink) -> None:
-        """Attach an in-process Host before ``start()``.
+    async def host_port(self) -> HostPort:
+        """Return the HCI attachment port on the Controller's loop."""
+        if self._host_port is None or asyncio.get_running_loop() is not self._loop:
+            raise RuntimeError("await host_port() on the Controller's loop")
+        return await asyncio.shield(self._host_port)
 
-        The Controller delivers each outgoing H4 packet, including its type
-        byte, through ``sink.on_packet(packet)`` on the constructing event loop.
-        Socket Controllers raise ``RuntimeError``.
+    def call(
+        self, function: Callable[..., Awaitable[T]], *args: Any
+    ) -> asyncio.Future[T]:
+        """Run ``await function(*args)`` on the Controller's loop.
+
+        Call it from another thread's running loop; await the returned future
+        for the result or exception. The coroutine starts when the Controller
+        next reads its inbox. Cancelling the future cancels the coroutine; if
+        the Controller stops first, the future raises ``RuntimeError``.
         """
-        if self.hci_socket is not None:
-            raise RuntimeError('socket Controllers use their H4 endpoint')
-        if self._thread is not None:
-            raise RuntimeError('attach the Host before starting the Controller')
-        self.sink = sink
+        return asyncio.wrap_future(self._calls.start(partial(function, *args)))
 
-    def on_packet(self, packet: bytes) -> None:
-        """Queue one complete H4 packet from an in-process Host.
+    def post(self, function: Callable[..., object], *args: Any) -> None:
+        """Queue ``function(*args)`` for the Controller's loop, without waiting.
 
-        The worker handles queued packets between radio steps once its radio
-        has synchronized with the PHY. Socket Controllers raise ``RuntimeError``;
-        send their packets over the socket.
+        The Controller reads its inbox once per inbox poll period, so the call
+        runs at most ``inbox_poll_us`` later in simulation time, in posting
+        order.
+        A callback exception goes to the Controller loop's exception handler.
+        Posting before startup or after shutdown starts raises ``RuntimeError``.
         """
-        if self._input is None:
-            raise RuntimeError(
-                'socket Controllers receive HCI through their H4 endpoint'
-            )
-        self._input.put(bytes(packet))
+        with self._post_lock:
+            if self._thread is None:
+                raise RuntimeError('the Controller is not started')
+            if self._stopping.is_set():
+                raise RuntimeError('the Controller stopped')
+            self._inbox.put((function, args))
 
-    async def start(self, endpoint: PhyEndpoint) -> None:
+    def _read_inbox(self) -> None:
+        while True:
+            try:
+                function, args = self._inbox.get_nowait()
+            except Empty:
+                return
+            try:
+                function(*args)
+            except (Exception, asyncio.CancelledError) as error:
+                asyncio.get_running_loop().call_exception_handler(
+                    {'message': 'Controller inbox callback failed', 'exception': error}
+                )
+
+    async def _poll_inbox(self) -> None:
+        # The poll timer also bounds each wait, so none outlasts the period.
+        while True:
+            await asyncio.sleep(self.inbox_poll_us / PHY_TIME_UNITS_PER_SECOND)
+            self._read_inbox()
+
+    def start(self, endpoint: PhyEndpoint) -> None:
         """Start the worker thread once on a reserved PHY endpoint.
 
-        Returns when the Unix socket is listening, or, for an in-process Host,
-        when the radio has connected to the PHY. A second call raises
-        ``RuntimeError``.
+        Blocks until the radio has connected to the PHY and the loop exists. A
+        second call raises ``RuntimeError``.
         """
         if self._thread is not None:
             raise RuntimeError('Controller worker is already started')
@@ -162,171 +176,155 @@ class RadioControllerWorker:
             target=self._run, args=(endpoint,), name=f'radio:{self.name}'
         )
         self._thread.start()
-        # Shield the cross-thread Future so cancellation cannot race set_result().
-        await asyncio.shield(asyncio.wrap_future(self._ready))
+        self._ready.result()
 
     def _run(self, endpoint: PhyEndpoint) -> None:
+        radio: BabbleSimRadio | None = None
+        failure: BaseException | None = None
+        stopped = RuntimeError(f'Controller {self.name} stopped')
         try:
-            if sys.version_info < (3, 11):
-                raise RuntimeError('radio workers require Python 3.11 or newer')
-            with asyncio.Runner(
-                loop_factory=partial(ControllerEventLoop, self.max_step_us)
-            ) as runner:
+            radio = BabbleSimRadio(blocking=True)
+            radio.connect(endpoint, stop=self._stopping)
+            with (
+                ExitStack() as resources,
+                asyncio.Runner(
+                    loop_factory=partial(
+                        ControllerEventLoop, radio.clock, self.inbox_poll_us
+                    )
+                ) as runner,
+            ):
                 loop = runner.get_loop()
                 assert isinstance(loop, ControllerEventLoop)
                 self._loop = loop
-                runner.run(self._drive(endpoint))
-        except asyncio.CancelledError:
+                self._host_port = loop.create_future()
+                radio.attach_loop(loop)
+                # The session must start every participant before the PHY can
+                # acknowledge this worker's startup barrier.
+                self._ready.set_result(None)
+                try:
+                    if self._stopping.is_set():
+                        raise asyncio.CancelledError
+                    radio.synchronize(stop=self._stopping)
+                    runner.run(self._drive(radio, resources))
+                except (asyncio.CancelledError, InterruptedError):
+                    raise
+                except BaseException as error:
+                    self._calls.stop(error)
+                    raise
+                finally:
+                    with self._post_lock:
+                        self._stopping.set()
+                    self._calls.stop(stopped)
+                    loop.finish()
+        except (asyncio.CancelledError, InterruptedError):
             self._ready.cancel()
-            self._result.set_result(None)
         except BaseException as error:  # noqa: BLE001 - report thread failure to owner.
             if not self._ready.done():
                 self._ready.set_exception(error)
-            self._result.set_exception(error)
-        else:
-            self._result.set_result(None)
+            failure = error
         finally:
-            self._host_loop.call_soon_threadsafe(self._terminate)
-
-    def _terminate(self) -> None:
-        if not self.terminated.done():
-            self.terminated.set_result(None)
-
-    def _handle_input(self, controller: Controller) -> None:
-        assert self._input is not None
-        while True:
-            try:
-                packet = self._input.get_nowait()
-            except Empty:
-                return
-            controller.on_packet(packet)
-
-    async def _receive_hci(self, controller: Controller) -> None:
-        while True:
-            await asyncio.sleep(self.max_step_us / PHY_TIME_UNITS_PER_SECOND)
-            self._handle_input(controller)
-
-    async def _advance_radio(
-        self, radio: BabbleSimRadio, backend: RadioBackend
-    ) -> None:
-        try:
-            while True:
-                await backend.link.advance_to_us(radio.now_us + self.max_step_us)
-        finally:
-            # An interrupted PHY request can already have closed the connection.
-            self._loop.unbind_clock()
-
-    async def _drive(self, radio_endpoint: PhyEndpoint) -> None:
-        loop = self._loop
-        assert loop is not None
-        self._task = asyncio.current_task()
-        radio = BabbleSimRadio()
-        radio.tx_filter = self.tx_filter
-        with ExitStack() as resources:
-            resources.callback(radio.close)
-            pcap = None
-            if self.rf_pcap_file is not None:
-                self.rf_pcap_file.parent.mkdir(parents=True, exist_ok=True)
-                pcap = PcapngWriter(
-                    resources.enter_context(self.rf_pcap_file.open('wb'))
-                )
-
-            def record_air_packet(packet: AirPacket) -> None:
-                if self.ellisys_capture is not None and packet.rssi is None:
-                    self.ellisys_capture.record_tx(packet)
-                if pcap is not None:
-                    pcap.write(packet)
-
-            if pcap is not None or self.ellisys_capture is not None:
-                radio.on_air_packet = record_air_packet
-            snoop = (
-                resources.enter_context(
-                    BtsnoopWriter(self.hci_snoop_file, lambda: radio.now_us)
-                )
-                if self.hci_snoop_file is not None
-                else None
-            )
-            backend = RadioBackend(radio)
-            controller = Controller(
-                self.name,
-                backend=backend,
-                public_address=self.public_address,
-                host_sink=_ControllerOutput(self) if self.hci_socket is None else None,
-                snoop=snoop,
-                config=self.config,
-            )
-            async with AsyncExitStack() as endpoints:
-                if self._stopping.is_set():
-                    raise asyncio.CancelledError
-                endpoints.callback(loop.unbind_clock)
-                endpoint = None
-                radio_ready = asyncio.Event()
-                if self.hci_socket is not None:
-                    endpoint = await endpoints.enter_async_context(
-                        H4Server(controller, self.hci_socket, ready=radio_ready)
-                    )
-                    # Listen before PHY connection: external Hosts must be able
-                    # to start and register while this worker is connecting.
-                    self._ready.set_result(None)
-                await radio.connect(radio_endpoint)
-                if endpoint is None:
-                    # The session must start every participant before the
-                    # PHY can acknowledge this worker's startup barrier.
-                    self._ready.set_result(None)
-                await radio.synchronize()
-                # Enable HCI handling only after binding the simulation clock.
-                radio.bind_loop(loop)
-                radio_ready.set()
-                async with asyncio.TaskGroup() as tasks:
-                    if endpoint is not None:
-                        radio_task = tasks.create_task(
-                            self._advance_radio(radio, backend)
-                        )
-                        try:
-                            await endpoint.finished
-                        finally:
-                            loop.unbind_clock()
-                            radio_task.cancel()
+            with self._post_lock:
+                self._stopping.set()
+            self._calls.stop(failure or stopped)
+            if radio is not None:
+                try:
+                    radio.close()
+                except BaseException as error:
+                    if failure is None:
+                        failure = error
                     else:
-                        input_task = tasks.create_task(self._receive_hci(controller))
-                        try:
-                            while True:
-                                # The input task wakes an idle radio loop. Drain
-                                # queued commands before choosing the next RF operation.
-                                self._handle_input(controller)
-                                await backend.link.advance_to_us(
-                                    radio.now_us + self.max_step_us
-                                )
-                        finally:
-                            loop.unbind_clock()
-                            input_task.cancel()
+                        failure.add_note(f'closing the radio also failed: {error!r}')
+            if failure is None:
+                self._result.set_result(None)
+            else:
+                self._result.set_exception(failure)
+
+    async def _drive(self, radio: BabbleSimRadio, resources: ExitStack) -> None:
+        self._task = asyncio.current_task()
+        pcap = None
+        if self.rf_pcap_file is not None:
+            self.rf_pcap_file.parent.mkdir(parents=True, exist_ok=True)
+            pcap = PcapngWriter(resources.enter_context(self.rf_pcap_file.open('wb')))
+
+        def record_air_packet(packet: AirPacket) -> None:
+            if self.ellisys_capture is not None and packet.rssi is None:
+                self.ellisys_capture.record_tx(packet)
+            if pcap is not None:
+                pcap.write(packet)
+
+        if pcap is not None or self.ellisys_capture is not None:
+            radio.on_air_packet = record_air_packet
+        snoop = (
+            resources.enter_context(
+                BtsnoopWriter(self.hci_snoop_file, lambda: radio.now_us)
+            )
+            if self.hci_snoop_file is not None
+            else None
+        )
+        backend = RadioBackend(radio)
+        controller = Controller(
+            self.name,
+            backend=backend,
+            public_address=self.public_address,
+            snoop=snoop,
+            config=self.config,
+        )
+        if self._stopping.is_set():
+            raise asyncio.CancelledError
+        assert self._host_port is not None
+        port = HostPort(controller)
+        self._host_port.set_result(port)
+        # Take the messages queued before the first grant. Later, the poll
+        # task reads them, pausing the radio's work at its timer; the radio
+        # work does not depend on the period.
+        self._read_inbox()
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                poll = tasks.create_task(self._poll_inbox())
+                try:
+                    await backend.run()
+                finally:
+                    poll.cancel()
+        finally:
+            port._close()
 
     def _cancel_drive(self) -> None:
-        self._loop.unbind_clock()
-        self._task.cancel()
+        if self._task is not None:
+            self._task.cancel()
 
-    async def close(self) -> None:
-        """Stop the worker and release its radio, HCI and capture resources.
+    def stop(self) -> None:
+        """Ask the worker to stop at its next PHY request, without waiting.
 
-        Propagates any worker failure. Raises ``TimeoutError`` if the thread
-        does not stop within ``RADIO_WORKER_JOIN_TIMEOUT_SECONDS`` (5 s).
+        The PHY request in flight finishes first: a TX or RX that the PHY
+        pauses then ends at once, which the device must answer before it
+        disconnects. So stop every Controller, then release PHY time, for
+        example by closing the Host clock, then ``close()`` them.
         """
         if self._thread is None:
-            self._terminate()
             return
-        self._stopping.set()
-        if (
-            self._loop is not None
-            and self._task is not None
-            and self._thread.is_alive()
-        ):
-            try:
-                self._loop.call_soon_threadsafe(self._cancel_drive)
-                self._loop.interrupt()
-            except RuntimeError:
-                if not self._loop.is_closed():
-                    raise
-        await asyncio.to_thread(self._thread.join, RADIO_WORKER_JOIN_TIMEOUT_SECONDS)
+        with self._post_lock:
+            self._stopping.set()
+        loop = self._loop
+        if loop is None or not self._thread.is_alive():
+            return
+        try:
+            loop.call_soon_threadsafe(self._cancel_drive)
+        except RuntimeError:
+            if not loop.is_closed():
+                raise
+
+    def close(self) -> None:
+        """Stop the worker and release its radio, HCI and capture resources.
+
+        Blocks on wall time and propagates any worker failure. Raises
+        ``TimeoutError`` if the thread does not stop within
+        ``RADIO_WORKER_JOIN_TIMEOUT_SECONDS`` (5 s), for example while the PHY
+        does not answer its request.
+        """
+        if self._thread is None:
+            return
+        self.stop()
+        self._thread.join(RADIO_WORKER_JOIN_TIMEOUT_SECONDS)
         if self._thread.is_alive():
             raise TimeoutError(f'Controller thread did not stop: {self.name}')
         self._result.result()

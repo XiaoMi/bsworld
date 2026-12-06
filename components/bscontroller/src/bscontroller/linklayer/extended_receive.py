@@ -23,13 +23,13 @@ from bscontroller.radio.base import Phy
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
-    from bscontroller.linklayer.resource import RadioResourceManager
+    from bscontroller.linklayer.resource import RadioGrant
     from bscontroller.radio.base import Radio, Received
 
 
 async def follow_auxiliary(
     radio: Radio,
-    resource: RadioResourceManager,
+    grant: RadioGrant,
     packet: Received,
     ext: ExtendedPdu,
     **parameters,
@@ -48,14 +48,16 @@ async def follow_auxiliary(
     if start + unit <= packet.end_us + LL_MAFS_US:
         return None
     until = start + widening + unit + phy.address_us
-    if until <= radio.now_us or not resource.fits_radio(until):
+    if until <= radio.now_us or not grant.fits(until):
         return None
     received = await radio.receive(
         aux.channel,
         until,
         start_us=max(radio.now_us + 1, start - widening),
-        deadline_us=resource.deadline_us,
+        deadline_us=grant.deadline_us,
         phy=phy,
+        # Within a scan event, new radio work ends the search too.
+        interrupt_at_us=grant.interrupt_at_us,
         **parameters,
     )
     return (
@@ -75,14 +77,15 @@ class ChainFragment:
 
 async def receive_chain(
     radio: Radio,
-    resource: RadioResourceManager,
+    grant: RadioGrant,
     packet: Received,
     first: ExtendedPdu,
     *,
-    is_current: Callable[[], bool],
+    wanted: Callable[[], bool],
     **parameters,
 ) -> AsyncIterator[ChainFragment]:
-    """Yield received fragments followed by a complete or truncated report.
+    """Yield received fragments followed by a complete or truncated report;
+    the chain is followed only while ``wanted()``.
 
     See Bluetooth Core 6.3, Vol 6, Part B, 2.3.1.8 and Vol 4, Part E, 7.7.65.13.
     """
@@ -100,12 +103,12 @@ async def receive_chain(
                 data, DataStatus.INCOMPLETE, packet.rssi, current.tx_power
             )
             data = b''
-        if not is_current():
+        if not wanted():
             break
         received = await follow_auxiliary(
-            radio, resource, packet, current, **parameters
+            radio, grant, packet, current, wanted=wanted, **parameters
         )
-        if received is None or not is_current():
+        if received is None or not wanted():
             break
         try:
             ext = ExtendedPdu.decode(received.pdu)
@@ -135,19 +138,17 @@ async def receive_chain(
 
 async def collect_chain(
     radio: Radio,
-    resource: RadioResourceManager,
+    grant: RadioGrant,
     packet: Received,
     first: ExtendedPdu,
     *,
-    is_current: Callable[[], bool],
+    wanted: Callable[[], bool],
     primary_tx_power: int | None = None,
 ) -> ChainFragment:
     """Assemble an extended advertising report (Core Vol 4, Part E, 7.7.65.13)."""
     data = []
     tx_power = first.tx_power if first.tx_power is not None else primary_tx_power
-    async for fragment in receive_chain(
-        radio, resource, packet, first, is_current=is_current
-    ):
+    async for fragment in receive_chain(radio, grant, packet, first, wanted=wanted):
         data.append(fragment.data)
         if fragment.tx_power is not None:
             tx_power = fragment.tx_power

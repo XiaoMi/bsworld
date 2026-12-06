@@ -48,21 +48,16 @@ def test_log_uses_a_custom_tag(capsys) -> None:
     assert "[mydev] started" in out
 
 
-def test_warn_and_err_write_to_stderr_and_sinks(capsys, tmp_path) -> None:
+def test_warn_writes_to_stderr_and_sinks(capsys, tmp_path) -> None:
     log_path = tmp_path / "bsworld.log"
     log_mod.open_log_file(log_path)
 
     log_mod.warn("careful")
-    log_mod.err("broken")
     log_mod.close_log_file()
 
-    captured = capsys.readouterr()
-    assert "careful" in captured.err
-    assert "broken" in captured.err
+    assert "careful" in capsys.readouterr().err
     # Tee'd lines are plain (no ANSI) regardless of terminal wrapping.
-    content = log_path.read_text()
-    assert "[WARN] careful" in content
-    assert "[ERROR] broken" in content
+    assert "[WARN] careful" in log_path.read_text()
 
 
 def test_tee_without_sinks_does_not_raise(capsys) -> None:
@@ -85,9 +80,3 @@ def test_wrap_adds_ansi_only_when_enabled(monkeypatch) -> None:
     assert log_mod._wrap("31", "x") == "\033[31mx\033[0m"
     monkeypatch.setattr(log_mod.sys, "stderr", io.StringIO())
     assert log_mod._wrap("31", "x") == "x"
-
-
-def test_err_reports_without_exiting_the_interpreter(capsys) -> None:
-    # Setup failures raise BSWorldSetupError; logging never terminates pytest.
-    log_mod.err("fatal thing")
-    assert "fatal thing" in capsys.readouterr().err

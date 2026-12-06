@@ -4,6 +4,7 @@
 
 """Bluetooth LE radio interface, independent of HCI and the simulator."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Protocol
@@ -117,12 +118,12 @@ class Phy(IntEnum):
 
 @dataclass(frozen=True)
 class Received:
-    """Packet bounds are half-open; now_us remains the actual PHY grant time.
+    """A received frame.
 
-    ``pdu`` excludes the CRC, ``rssi`` is in dBm, ``start_us`` and ``end_us``
-    bound the frame from the preamble, ``valid_crc`` reports the CRC check with
-    the requested CRCInit, and ``coding`` is 2 or 8 on ``LE_CODED`` and 0
-    otherwise.
+    ``pdu`` excludes the CRC and ``rssi`` is in dBm. ``start_us`` and ``end_us``
+    bound the frame from the preamble, half-open. ``valid_crc`` reports the CRC
+    check with the requested CRCInit, and ``coding`` is 2 or 8 on ``LE_CODED``
+    and 0 otherwise.
     """
 
     pdu: bytes
@@ -169,8 +170,17 @@ class Radio(Protocol):
         """Earliest start for this channel, PHY and TX/RX direction."""
         ...
 
-    async def advance_to_us(self, target_us: int) -> int:
-        """Advance toward an absolute time and return the granted time."""
+    async def advance_toward_us(self, target_us: int) -> int:
+        """Advance toward an absolute time and return the granted time.
+
+        When the target is in the future, the grant must advance time without
+        passing the target. It can stop at the Controller's next timer,
+        so the work due then runs first; see ``wait_until_us``.
+        """
+        ...
+
+    async def settle(self) -> None:
+        """Let the work due at the current time run, such as Host input."""
         ...
 
     async def transmit(
@@ -184,12 +194,15 @@ class Radio(Protocol):
         phy: Phy = Phy.LE_1M,
         coding: int = PHY_CODED_S8_FACTOR,
         power_dbm: int = 0,
-    ) -> int:
+        wanted: Callable[[], bool] | None = None,
+    ) -> int | None:
         """Send ``pdu`` (before CRC) and return the exclusive frame end time.
 
         ``start_us`` is an absolute start time; ``None`` uses the earliest
         start. ``coding`` is the LE Coded factor (2 or 8) and ``power_dbm`` the
-        TX power in dBm.
+        TX power in dBm. ``wanted`` is as for ``receive``: once the work due
+        before the start has run, a false ``wanted()`` returns None without
+        sending, and at a pause it ends the frame there and returns None.
         """
         ...
 
@@ -204,13 +217,54 @@ class Radio(Protocol):
         crc_init: int = PDU_ADV_CRC_INIT,
         accept_bad_crc: bool = False,
         phy: Phy = Phy.LE_1M,
+        wanted: Callable[[], bool] | None = None,
+        interrupt_at_us: Callable[[], int | None] | None = None,
     ) -> Received | None:
         """Bound address search by ``until_us`` and reception by ``deadline_us``.
 
         Returns ``None`` when no frame is received. ``accept_bad_crc`` also
         returns a matching frame whose CRC failed, with ``valid_crc=False``.
+        If ``wanted()`` is false once the work due before the start has run,
+        the radio returns None without receiving. If it turns false at a
+        pause, the reception ends there and returns None. At the same points,
+        ``interrupt_at_us`` may shorten the reception to an absolute radio
+        deadline; None keeps the current deadline.
         """
         ...
+
+
+class DueWorkLoop(Protocol):
+    """An event loop that runs its due work while the radio waits.
+
+    ``ControllerEventLoop`` implements it.
+    """
+
+    @property
+    def clock(self) -> object:
+        """The clock the loop runs on."""
+        ...
+
+    async def run_due_before_us(self, time_us: int) -> int | None:
+        """Run the work due before ``time_us`` and return the next timer's
+        deadline, or None without a timer."""
+        ...
+
+
+async def wait_until_us(radio: Radio, target_us: int) -> int:
+    """Pass ``radio``'s time up to ``target_us``, which an action is due at.
+
+    ``advance_toward_us`` may stop early for the Controller's work, such as
+    Host input; that work runs at its own time, and the wait goes on.
+    """
+    now = radio.now_us
+    while now < target_us:
+        granted = await radio.advance_toward_us(target_us)
+        if not now < granted <= target_us or radio.now_us != granted:
+            raise RuntimeError(
+                f'invalid radio grant {granted} us for wait {now}..{target_us} us'
+            )
+        now = granted
+    return now
 
 
 @dataclass

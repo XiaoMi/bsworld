@@ -8,13 +8,8 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from bscontroller import hci
 from bscontroller.linklayer import LL_IFS_US, AdvertisingPduType
 from bscontroller.radio.base import Phy
-from tests.qualification.tester import (
-    PEER_ADDRESS,
-    adv_pdu,
-    aux_pointer,
-    ext_pdu,
-    scan_parameters,
-)
+from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.packets import PEER_ADDRESS, adv_pdu, aux_pointer, ext_pdu
 
 PEER_IRK = bytes.fromhex('00112233445566778899aabbccddeeff')
 LOCAL_IRK = bytes.fromhex('ffeeddccbbaa99887766554433221100')
@@ -42,25 +37,30 @@ async def add_peer(
     local_irk=LOCAL_IRK,
     device=False,
     enabled=True,
+    serving=(),
 ):
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Resolving_List_Command(
             identity.address_type,
             identity,
             peer_irk,
             local_irk,
-        )
+        ),
+        serving=serving,
     )
     if device:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Privacy_Mode_Command(
                 identity.address_type,
                 identity,
                 1,
-            )
+            ),
+            serving=serving,
         )
     if enabled:
-        await tester.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(1))
+        await tester.ut.command(
+            hci.HCI_LE_Set_Address_Resolution_Enable_Command(1), serving=serving
+        )
 
 
 async def scanning(tester, *, active=False, extended=False, policy=0, own_type=0):
@@ -73,7 +73,7 @@ async def scanning(tester, *, active=False, extended=False, policy=0, own_type=0
             'le_scan_window': 16,
         }
     )
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=extended,
             scanning_filter_policy=policy,
@@ -84,18 +84,19 @@ async def scanning(tester, *, active=False, extended=False, policy=0, own_type=0
     await scan_enable(tester, True, extended=extended)
 
 
-async def scan_enable(tester, enable, *, extended=False):
-    await tester.command(
+async def scan_enable(tester, enable, *, extended=False, serving=()):
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Scan_Enable_Command(int(enable), 0, 0, 0)
         if extended
-        else hci.HCI_LE_Set_Scan_Enable_Command(int(enable), 0)
+        else hci.HCI_LE_Set_Scan_Enable_Command(int(enable), 0),
+        serving=serving,
     )
 
 
 def reports(tester):
     found = []
     while (
-        event := tester.take(
+        event := tester.ut.take(
             lambda value: isinstance(
                 value,
                 (

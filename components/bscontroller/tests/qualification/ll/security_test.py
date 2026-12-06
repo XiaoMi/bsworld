@@ -3,6 +3,7 @@
 
 """LL.TS.p28, Section 4.8."""
 
+import csv
 import random
 
 import pytest
@@ -16,7 +17,6 @@ from bscontroller.linklayer import (
     LL_IFS_US,
     LL_RESPONSE_TIMEOUT_US,
     LL_SUPERVISION_TIMEOUT_UNIT_US,
-    PDU_CONTROL_ENC_RSP_SIZE,
     PDU_CONTROL_FEATURE_SET_SIZE,
     PDU_CONTROL_FEATURE_SIZE,
     PDU_CONTROL_VERSION_SIZE,
@@ -26,9 +26,11 @@ from bscontroller.linklayer import (
     PDU_DATA_SN_MASK,
     PDU_HEADER_SIZE,
     AdvertisingPduType,
+    ControlOpcode,
     LlId,
 )
 from tests.qualification import privacy as privacy_peer
+from tests.qualification.air_tester import follow_auxiliary
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -39,8 +41,19 @@ from tests.qualification.connection import (
     check_duplicate_advertiser_request,
     check_duplicate_initiator_request,
 )
-from tests.qualification.link import (
-    check_connection_silent,
+from tests.qualification.hci_tester import (
+    extended_enable,
+    extended_parameters,
+    legacy_parameters,
+)
+from tests.qualification.packets import (
+    IUT_ADDRESS,
+    LOWER_CENTRAL_PUBLIC_ADDRESS,
+    PEER_ADDRESS,
+    LinkParameters,
+    airtime_us,
+    decode_extended,
+    request_pdu,
 )
 from tests.qualification.peer import (
     PeerLink,
@@ -52,8 +65,6 @@ from tests.qualification.security import (
     MODE_SETUP_DATA_SIZE,
     MODE_SETUP_TOTAL_OCTETS,
     ROOT,
-    ErrorCode,
-    Opcode,
     aes,
     begin_encryption,
     establish_security_link,
@@ -61,23 +72,15 @@ from tests.qualification.security import (
     expect_no_encryption_result,
     finish_encryption,
 )
-from tests.qualification.tester import (
-    DUT_ADDRESS,
-    LOWER_CENTRAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
-    LinkParameters,
-    decode_extended,
-    extended_enable,
-    extended_parameters,
-    follow_auxiliary,
-    legacy_parameters,
-    request_pdu,
-)
 from tests.support import (
     AUTHENTICATED_PAYLOAD_TIMEOUT_DEFAULT,
     AUTHENTICATED_PAYLOAD_TIMEOUT_UNIT_US,
     CONTROLLER_COMPANY_IDENTIFIER,
+    PDU_CONTROL_ENC_RSP_SIZE,
 )
+
+Opcode = ControlOpcode
+ErrorCode = hci.HCI_ErrorCode
 
 # Receiving Encrypted Data sends 1000 independent ten-octet LL start PDUs.
 RECEIVE_PACKET_COUNT = 1000
@@ -106,11 +109,34 @@ async def _encrypted_link(tester, central):
     return link
 
 
+def check_connection_silent(
+    tester, access_address, start_us, end_us, *, allowed_control=None
+):
+    """Check all channels, except any control response explicitly allowed by source."""
+    assert tester.radio.now_us >= end_us, 'RF silence observation is incomplete'
+    with (tester.phy_results / 'd_2G4_00.Tx.csv').open() as capture:
+        for packet in csv.DictReader(capture):
+            if (
+                start_us <= int(packet['start_time']) <= end_us
+                and int(packet['phy_address'], 16) == access_address
+            ):
+                raw = bytes.fromhex(packet['packet'])
+                if allowed_control and len(raw) >= PDU_HEADER_SIZE:
+                    payload = raw[PDU_HEADER_SIZE : PDU_HEADER_SIZE + raw[1]]
+                    if (
+                        raw[0] & PDU_DATA_LLID_MASK == LlId.CONTROL
+                        and payload
+                        and len(payload) == raw[1] == allowed_control.get(payload[0])
+                    ):
+                        continue
+                raise AssertionError('IUT transmitted after connection termination')
+
+
 async def _mic_failure(tester, *, central, header_error):
     """Corrupt authentication with a valid CRC, then check full-timeout RF silence."""
     link = await _encrypted_link(tester, central)
     await peer_send(tester, link, b'valid prior data')
-    await host_send(tester, link, b'valid DUT data')
+    await host_send(tester, link, b'valid IUT data')
     channel = link.channel
     if central:
         packet = await tester.expect_pdu(
@@ -127,17 +153,21 @@ async def _mic_failure(tester, *, central, header_error):
     corrupted = _corrupted_authenticated_data(link, header_error=header_error)
     await tester.transmit(channel, corrupted, start_us=start, **link.radio_parameters)
     fault_end = tester.radio.now_us + 1
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await tester.ut.event(hci.HCI_Disconnection_Complete_Event, serving=(link,))
     assert (
         event.status == ErrorCode.SUCCESS
         and event.connection_handle == link.handle
         and event.reason == ErrorCode.CONNECTION_TERMINATED_DUE_TO_MIC_FAILURE_ERROR
     )
-    assert not any(isinstance(event, hci.HCI_AclDataPacket) for event in tester.events)
+    assert not any(
+        isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
+    )
     until = fault_end + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     await _repeat_corrupted_data(tester, link, corrupted, until)
     check_connection_silent(tester, link.parameters.access_address, fault_end, until)
-    assert not any(isinstance(event, hci.HCI_AclDataPacket) for event in tester.events)
+    assert not any(
+        isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
+    )
 
 
 def _corrupted_authenticated_data(link, *, header_error):
@@ -156,7 +186,7 @@ async def _repeat_corrupted_data(tester, link, corrupted, until):
     """Retain event phase, including delayed Host notification and counter wrap."""
     interval = link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
     reply_offset = (
-        link.rx_phy.airtime_us(PDU_HEADER_SIZE) + LL_IFS_US if link.central else 0
+        airtime_us(link.rx_phy, PDU_HEADER_SIZE) + LL_IFS_US if link.central else 0
     )
     while link.anchor < until:
         if link.anchor <= tester.radio.now_us:
@@ -200,7 +230,7 @@ async def _mode_setup(tester, *, central):
 def _no_disconnect(tester, link=None):
     assert not any(
         isinstance(event, hci.HCI_Disconnection_Complete_Event)
-        for event in tester.events
+        for event in tester.ut.events
     )
     if link is not None:
         assert not link.termination_received, 'IUT sent LL_TERMINATE_IND'
@@ -211,8 +241,8 @@ async def _overlapping(tester, *, features=False, version_exchanged=False):
     link = await establish_security_link(tester, True)
     peer_features = int(hci.LeFeatureMask.LE_ENCRYPTION)
     if features:
-        declared = await tester.command(
-            hci.HCI_LE_Read_Local_Supported_Features_Command()
+        declared = await tester.ut.command(
+            hci.HCI_LE_Read_Local_Supported_Features_Command(), serving=(link,)
         )
         if not int.from_bytes(declared.le_features, 'little') & (
             hci.LeFeatureMask.PERIPHERAL_INITIATED_FEATURE_EXCHANGE
@@ -220,7 +250,9 @@ async def _overlapping(tester, *, features=False, version_exchanged=False):
             pytest.skip('IUT does not declare the required Peripheral Feature Exchange')
         version_response = None
     else:
-        version = await tester.command(hci.HCI_Read_Local_Version_Information_Command())
+        version = await tester.ut.command(
+            hci.HCI_Read_Local_Version_Information_Command(), serving=(link,)
+        )
         version_response = (
             bytes([Opcode.LL_VERSION_IND, version.lmp_version])
             + version.company_identifier.to_bytes(2, 'little')
@@ -296,10 +328,11 @@ def _check_overlapping_responses(controls, opcode, completed_us, *, ignored=Fals
 
 async def _pause(tester, link, *, send_data=False):
     if link.central:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Enable_Encryption_Command(
                 link.handle, link.rand, link.ediv, link.ltk
-            )
+            ),
+            serving=(link,),
         )
         assert await link.control(Opcode.LL_PAUSE_ENC_REQ) == bytes(
             [Opcode.LL_PAUSE_ENC_REQ]
@@ -339,7 +372,7 @@ async def _pause_procedure(tester, *, central, send_data=False):
     queued_before = len(link.received_data)
     if send_data and (not central):
         await tester.wait(0)
-        tester.send(
+        tester.ut.send(
             bytes(
                 hci.HCI_AclDataPacket(
                     link.handle, hci.HCI_ACL_PB_FIRST_NON_FLUSHABLE, 0, 1, b'\xff'
@@ -367,12 +400,28 @@ async def _pause_procedure(tester, *, central, send_data=False):
             assert packet.pdu[PDU_HEADER_SIZE:] == b'\xff'
             assert link.rx_enabled
             await link.exchange()
-            event = await tester.event(hci.HCI_Number_Of_Completed_Packets_Event)
+            event = await tester.ut.event(
+                hci.HCI_Number_Of_Completed_Packets_Event, serving=(link,)
+            )
             assert event.connection_handles == [link.handle]
             assert event.num_completed_packets == [1]
     _no_disconnect(tester, link)
     expect_no_encryption_result(tester)
     await link.disconnect()
+
+
+async def _authenticated_timeout_setup(ut, handle, timeout, mask):
+    """Upper Tester steps: the Host writes the authenticated payload timeout, unless
+    ``timeout`` is None, reads it back and unmasks its expiry event; return
+    the write's and the read's parameters."""
+    written = None
+    if timeout is not None:
+        written = await ut.command(
+            hci.HCI_Write_Authenticated_Payload_Timeout_Command(handle, timeout)
+        )
+    read = await ut.command(hci.HCI_Read_Authenticated_Payload_Timeout_Command(handle))
+    await ut.command(hci.HCI_Set_Event_Mask_Page_2_Command(mask.to_bytes(8, 'little')))
+    return written, read
 
 
 async def _ping(tester, *, central, mode):
@@ -388,25 +437,24 @@ async def _ping(tester, *, central, mode):
         await link.disconnect()
         return
     timeout = AUTHENTICATED_PAYLOAD_TIMEOUT_DEFAULT
+    written = None
     if mode in ('modified', 'expire'):
-        timeout = AUTHENTICATED_TIMEOUT_IXIT
-        result = await tester.command(
-            hci.HCI_Write_Authenticated_Payload_Timeout_Command(link.handle, timeout)
-        )
-        assert result.connection_handle == link.handle
-    result = await tester.command(
-        hci.HCI_Read_Authenticated_Payload_Timeout_Command(link.handle)
-    )
-    assert (
-        result.connection_handle == link.handle
-        and result.authenticated_payload_timeout == timeout
-    )
+        timeout = written = AUTHENTICATED_TIMEOUT_IXIT
     mask = 1 << (
         hci.HCI_AUTHENTICATED_PAYLOAD_TIMEOUT_EXPIRED_EVENT
         - hci.HCI_EVENT_MASK_PAGE_2_CODE_BASE
     )
-    await tester.command(
-        hci.HCI_Set_Event_Mask_Page_2_Command(mask.to_bytes(8, 'little'))
+    # A write restarts the IUT's timer: the Host's steps run back to back on
+    # the IUT, so the baseline DATA below follows the write closely.
+    write, result = await tester.ut.finish(
+        tester.ut.perform(_authenticated_timeout_setup, link.handle, written, mask),
+        serving=(link,),
+    )
+    if write is not None:
+        assert write.connection_handle == link.handle
+    assert (
+        result.connection_handle == link.handle
+        and result.authenticated_payload_timeout == timeout
     )
     timeout_us = timeout * AUTHENTICATED_PAYLOAD_TIMEOUT_UNIT_US
     if central and mode == 'unknown':
@@ -465,7 +513,7 @@ async def _ping(tester, *, central, mode):
 def _no_authentication_expiry(tester):
     assert not any(
         isinstance(event, hci.HCI_Authenticated_Payload_Timeout_Expired_Event)
-        for event in tester.events
+        for event in tester.ut.events
     ), 'authenticated payload timeout reported before its condition was met'
 
 
@@ -481,7 +529,9 @@ async def _observe_authentication_expiry(tester, link, deadline):
     await tester.wait(deadline - 1 - tester.radio.now_us)
     _no_authentication_expiry(tester)
     await tester.wait(1)
-    event = await tester.event(hci.HCI_Authenticated_Payload_Timeout_Expired_Event)
+    event = await tester.ut.event(
+        hci.HCI_Authenticated_Payload_Timeout_Expired_Event, serving=(link,)
+    )
     assert event.connection_handle == link.handle
     _no_disconnect(tester)
     # Boundary observation deliberately omitted RF events; retain the original phase
@@ -499,7 +549,9 @@ async def _reject(tester, *, central, extended):
     await exchange_security_features(link, ping=False, extended_reject=extended)
     if not central and not extended:
         plaintext = (2).to_bytes(16, 'little')
-        result = await tester.command(hci.HCI_LE_Encrypt_Command(ROOT, plaintext))
+        result = await tester.ut.command(
+            hci.HCI_LE_Encrypt_Command(ROOT, plaintext), serving=(link,)
+        )
         assert result.encrypted_data == aes(ROOT, plaintext)
     await begin_encryption(tester, link)
     reason = (
@@ -522,15 +574,16 @@ async def _reject(tester, *, central, extended):
             )
             expect_no_encryption_result(tester)
         await link.exchange(payload, llid=LlId.CONTROL)
-        event = await tester.event(hci.HCI_Encryption_Change_Event)
+        event = await tester.ut.event(hci.HCI_Encryption_Change_Event, serving=(link,))
         assert (
             event.status == reason
             and event.connection_handle == link.handle
             and (not event.encryption_enabled)
         )
     else:
-        result = await tester.command(
-            hci.HCI_LE_Long_Term_Key_Request_Negative_Reply_Command(link.handle)
+        result = await tester.ut.command(
+            hci.HCI_LE_Long_Term_Key_Request_Negative_Reply_Command(link.handle),
+            serving=(link,),
         )
         assert result.connection_handle == link.handle
         await _receive_encryption_rejection(link, extended=extended)
@@ -569,8 +622,12 @@ async def _security_timeout(tester, *, central, stage, data=False):
         await _peripheral_missing_start_response(tester)
         return
     link = await establish_security_link(tester, central)
-    earliest_reset = tester.radio.now_us
     await begin_encryption(tester, link)
+    # The Controller took LE Enable Encryption, and so queued LL_ENC_REQ no
+    # earlier, at the IUT time of its Command Status.
+    started = tester.ut.last_command_event
+    assert started.command_opcode == hci.HCI_LE_ENABLE_ENCRYPTION_COMMAND
+    earliest_reset = started.time_us
     latest_reset = link.last_received.start_us
     if stage != 'response':
         await link.exchange(
@@ -602,10 +659,12 @@ async def _peripheral_missing_start_response(tester):
         tester, False, random_address=True, random_peer=False
     )
     await begin_encryption(tester, link)
-    earliest_reset = tester.radio.now_us
-    result = await tester.command(
+    run = tester.ut.issue(
         hci.HCI_LE_Long_Term_Key_Request_Reply_Command(link.handle, link.ltk)
     )
+    result = await tester.ut.finish(run, serving=(link,))
+    # The IUT queues LL_START_ENC_REQ no earlier than its Host sends the reply.
+    earliest_reset = run.at_us
     assert result.connection_handle == link.handle
     assert await link.control(Opcode.LL_START_ENC_REQ) == bytes(
         [Opcode.LL_START_ENC_REQ]
@@ -649,7 +708,7 @@ async def _observe_security_timeout(tester, link, earliest_reset, latest_reset):
     if tester.radio.now_us < end:
         await tester.wait(end - tester.radio.now_us)
     check_connection_silent(tester, link.parameters.access_address, latest_expiry, end)
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await tester.ut.event(hci.HCI_Disconnection_Complete_Event, serving=(link,))
     assert (
         event.status == ErrorCode.SUCCESS
         and event.connection_handle == link.handle
@@ -661,7 +720,9 @@ async def _unexpected(tester, *, data=False, refresh=False):
     """Send ENC_RSP then the forbidden PDU in the same Central connection event."""
     link = await establish_security_link(tester, True)
     if data:
-        version = await tester.command(hci.HCI_Read_Local_Version_Information_Command())
+        version = await tester.ut.command(
+            hci.HCI_Read_Local_Version_Information_Command(), serving=(link,)
+        )
         if version.lmp_version < hci.SpecificationVersion.BLUETOOTH_CORE_5_0:
             pytest.skip(
                 'Legacy pre-5.0 MIC-failure termination path is not implemented'
@@ -723,7 +784,7 @@ async def _unexpected(tester, *, data=False, refresh=False):
         acknowledgement.end_us + LL_IFS_US,
     )
     fault_end = tester.radio.now_us + 1
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await tester.ut.event(hci.HCI_Disconnection_Complete_Event, serving=(link,))
     assert (
         event.status == ErrorCode.SUCCESS
         and event.connection_handle == link.handle
@@ -733,7 +794,9 @@ async def _unexpected(tester, *, data=False, refresh=False):
     check_connection_silent(
         tester, link.parameters.access_address, fault_end, tester.radio.now_us
     )
-    assert not any(isinstance(event, hci.HCI_AclDataPacket) for event in tester.events)
+    assert not any(
+        isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
+    )
 
 
 async def _peripheral_unexpected_start_pdu(tester, *, data):
@@ -785,7 +848,7 @@ async def _peripheral_unexpected_start_pdu(tester, *, data):
         response.end_us + LL_IFS_US,
     )
     fault_end = tester.radio.now_us + 1
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await tester.ut.event(hci.HCI_Disconnection_Complete_Event, serving=(link,))
     assert (
         event.status == ErrorCode.SUCCESS
         and event.connection_handle == link.handle
@@ -799,7 +862,9 @@ async def _peripheral_unexpected_start_pdu(tester, *, data):
         tester.radio.now_us,
         allowed_control={Opcode.LL_ENC_RSP: PDU_CONTROL_ENC_RSP_SIZE},
     )
-    assert not any(isinstance(event, hci.HCI_AclDataPacket) for event in tester.events)
+    assert not any(
+        isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
+    )
 
 
 async def peripheral_encryption_mode_setup(tester):
@@ -1049,7 +1114,9 @@ async def peripheral_receiving_encrypted_data(tester):
         packet = await link.exchange(data, llid=LlId.START, check_ack=True)
         assert packet.pdu[PDU_HEADER_SIZE:] == b''
         await received_acl(tester, link, data, continuation=False)
-    assert not any(isinstance(event, hci.HCI_AclDataPacket) for event in tester.events)
+    assert not any(
+        isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
+    )
     _no_disconnect(tester)
     await link.disconnect()
 
@@ -2576,7 +2643,7 @@ async def _privacy_advertising_parameters(
     policy=3,
 ):
     if extended:
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 own_address_type=own_type,
                 peer_address_type=peer.address_type,
@@ -2587,7 +2654,7 @@ async def _privacy_advertising_parameters(
             )
         )
     else:
-        await tester.command(
+        await tester.ut.command(
             legacy_parameters(
                 own_address_type=own_type,
                 peer_address_type=peer.address_type,
@@ -2605,11 +2672,14 @@ async def _privacy_advertising_parameters(
         )
 
 
-async def _privacy_advertising_enable(tester, enable=True, *, extended=False):
-    await tester.command(
+async def _privacy_advertising_enable(
+    tester, enable=True, *, extended=False, serving=()
+):
+    await tester.ut.command(
         extended_enable(int(enable))
         if extended
-        else hci.HCI_LE_Set_Advertising_Enable_Command(int(enable))
+        else hci.HCI_LE_Set_Advertising_Enable_Command(int(enable)),
+        serving=serving,
     )
 
 
@@ -2657,7 +2727,7 @@ def _no_privacy_connection(tester):
             ),
         )
         and event.status == 0
-        for event in tester.events
+        for event in tester.ut.events
     )
 
 
@@ -2698,7 +2768,7 @@ async def _privacy_incoming_connection(
     if local_irk:
         privacy_peer.check_private_address(address, privacy_peer.LOCAL_IRK)
     else:
-        assert address == (privacy_peer.FALLBACK if own_type & 1 else DUT_ADDRESS)
+        assert address == (privacy_peer.FALLBACK if own_type & 1 else IUT_ADDRESS)
     if use_target:
         assert target is not None
         wire_peer = target
@@ -2731,8 +2801,12 @@ async def _privacy_incoming_connection(
     if not expect:
         assert await link.exchange(required=False) is None
         _no_privacy_connection(tester)
-        return None, address, target
-    event = await tester.event(hci.HCI_LE_Enhanced_Connection_Complete_Event)
+        # The IUT ignored the CONNECT_IND: the Lower Tester's link lives on
+        # until its supervision ends it, so the caller serves it meanwhile.
+        return link, address, target
+    event = await tester.ut.event(
+        hci.HCI_LE_Enhanced_Connection_Complete_Event, serving=(link,)
+    )
     assert event.status == 0 and event.role == hci.Role.PERIPHERAL
     assert event.peer_address == peer
     expected_peer_type = (
@@ -2747,12 +2821,16 @@ async def _privacy_incoming_connection(
     )
     link.handle = event.connection_handle
     if extended:
-        selection = await tester.event(hci.HCI_LE_Channel_Selection_Algorithm_Event)
+        selection = await tester.ut.event(
+            hci.HCI_LE_Channel_Selection_Algorithm_Event, serving=(link,)
+        )
         assert (
             selection.connection_handle == link.handle
             and selection.channel_selection_algorithm == 1
         )
-        stopped = await tester.event(hci.HCI_LE_Advertising_Set_Terminated_Event)
+        stopped = await tester.ut.event(
+            hci.HCI_LE_Advertising_Set_Terminated_Event, serving=(link,)
+        )
         assert stopped.status == 0 and stopped.connection_handle == link.handle
     await link.exchange()
     return link, address, target
@@ -2789,11 +2867,11 @@ async def privacy_nonconnectable_advertising(tester, *, resolvable=False):
     peer = LOWER_CENTRAL_PUBLIC_ADDRESS
     if resolvable:
         await privacy_peer.add_peer(tester, identity=peer, peer_irk=bytes(16))
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Resolvable_Private_Address_Timeout_V2_Command(1, 2)
         )
     else:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK)
         )
     await _privacy_advertising_parameters(
@@ -2847,7 +2925,9 @@ async def privacy_scannable_nonresolvable(tester):
         LL.TS.p28, SEC/ADV/BV-04-C, PDF pages 1189-1191, Figure 4.8-3;
         Core Vol 6, Part B, 4.4.2.5.
     """
-    await tester.command(hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK)
+    )
     await _privacy_advertising_parameters(
         tester, peer=LOWER_CENTRAL_PUBLIC_ADDRESS, own_type=1, scannable=True, policy=0
     )
@@ -2893,8 +2973,10 @@ async def privacy_scannable_rpa_timeout(tester):
     """
     peer = LOWER_CENTRAL_PUBLIC_ADDRESS
     await privacy_peer.add_peer(tester, identity=peer)
-    await tester.command(hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, peer))
-    await tester.command(
+    await tester.ut.command(
+        hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, peer)
+    )
+    await tester.ut.command(
         hci.HCI_LE_Set_Resolvable_Private_Address_Timeout_V2_Command(1, 2)
     )
     await _privacy_advertising_parameters(tester, peer=peer, scannable=True, policy=1)
@@ -2913,7 +2995,7 @@ async def privacy_scannable_rpa_timeout(tester):
     else:
         raise AssertionError('scannable advertiser did not renew its RPA')
     await _privacy_advertising_enable(tester, False)
-    await tester.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(0))
+    await tester.ut.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(0))
     await _privacy_advertising_enable(tester)
     for _ in range(20):
         _, packet, address, _ = await _privacy_advertisement(tester, scannable=True)
@@ -2966,7 +3048,9 @@ async def privacy_scannable_identity_policy(
     """
     peer = LOWER_CENTRAL_PUBLIC_ADDRESS
     await privacy_peer.add_peer(tester, identity=peer, device=device, enabled=enabled)
-    await tester.command(hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, peer))
+    await tester.ut.command(
+        hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, peer)
+    )
     await _privacy_advertising_parameters(
         tester, peer=peer, scannable=True, policy=policy
     )
@@ -2998,9 +3082,11 @@ async def _privacy_advertiser_scenario(tester, *, scenario, extended=False):
     identity_request = not peer_key or device or ignored and not unknown
     own_type = 1 if scenario == 'none' else 2
     config_peer = hci.Address('C0:11:22:33:44:66') if unknown else peer
-    await tester.command(hci.HCI_LE_Set_Resolvable_Private_Address_Timeout_Command(1))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Resolvable_Private_Address_Timeout_Command(1)
+    )
     if scenario == 'none':
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK)
         )
     else:
@@ -3013,7 +3099,7 @@ async def _privacy_advertiser_scenario(tester, *, scenario, extended=False):
             local_irk=privacy_peer.LOCAL_IRK if local_key else bytes(16),
             device=device,
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(peer.address_type, peer)
         )
     await _privacy_advertising_parameters(
@@ -3046,16 +3132,20 @@ async def _privacy_advertiser_scenario(tester, *, scenario, extended=False):
         target_key=bytes(range(16)) if unknown else privacy_peer.PEER_IRK,
     )
     if ignored:
+        attempts = [link]
         if scenario == 'unknown':
             for _ in range(9):
-                await _privacy_incoming_connection(
+                attempt, _, _ = await _privacy_incoming_connection(
                     tester,
                     peer=peer,
                     wire_peer=wire_peer,
                     local_irk=local_key,
                     expect=False,
                 )
-        await _privacy_advertising_enable(tester, False, extended=extended)
+                attempts.append(attempt)
+        await _privacy_advertising_enable(
+            tester, False, extended=extended, serving=attempts
+        )
         return
     # Device privacy's source requires maintaining the ACL for at least RPA timeout.
     if scenario == 'device':
@@ -3063,11 +3153,12 @@ async def _privacy_advertiser_scenario(tester, *, scenario, extended=False):
             await link.exchange()
     await link.disconnect(local=True)
     if scenario in ('mutual', 'directed'):
-        await tester.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(0))
+        await tester.ut.command(hci.HCI_LE_Set_Address_Resolution_Enable_Command(0))
         if scenario == 'mutual':
             await _privacy_advertising_enable(tester, extended=extended)
+            attempts = []
             for _ in range(20):
-                await _privacy_incoming_connection(
+                attempt, _, _ = await _privacy_incoming_connection(
                     tester,
                     peer=peer,
                     wire_peer=wire_peer,
@@ -3075,12 +3166,16 @@ async def _privacy_advertiser_scenario(tester, *, scenario, extended=False):
                     local_irk=True,
                     expect=False,
                 )
-            await _privacy_advertising_enable(tester, False, extended=extended)
+                attempts.append(attempt)
+            await _privacy_advertising_enable(
+                tester, False, extended=extended, serving=attempts
+            )
         else:
             # High-duty advertising has a fresh lifetime for each source round.
+            attempts = []
             for index in range(20):
-                await _privacy_advertising_enable(tester)
-                await _privacy_incoming_connection(
+                await _privacy_advertising_enable(tester, serving=attempts)
+                attempt, _, _ = await _privacy_incoming_connection(
                     tester,
                     peer=peer,
                     wire_peer=privacy_peer.private_address(
@@ -3090,8 +3185,11 @@ async def _privacy_advertiser_scenario(tester, *, scenario, extended=False):
                     local_irk=True,
                     expect=False,
                 )
+                attempts.append(attempt)
                 await tester.wait(1_280_001)
-                event = await tester.event(hci.HCI_LE_Connection_Complete_Event)
+                event = await tester.ut.event(
+                    hci.HCI_LE_Connection_Complete_Event, serving=attempts
+                )
                 assert event.status == ErrorCode.ADVERTISING_TIMEOUT_ERROR
     if scenario in ('directed_local', 'directed_peer'):
         # Establish the source's "new RPA has been generated" condition by
@@ -3135,7 +3233,7 @@ async def privacy_connectable_nonresolvable(tester):
         PEER_ADDRESS,
         hci.Address('01:AA:BB:CC:DD:EE'),
     ):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK)
         )
         await _privacy_advertising_parameters(tester, peer=peer, own_type=1, policy=0)
@@ -3623,7 +3721,9 @@ async def privacy_random_address_scanning(tester, *, encrypt):
     """
     irk = aes(ROOT, (1).to_bytes(16, 'little'))
     address = privacy_peer.private_address(irk)
-    await tester.command(hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Random_Address_Command(privacy_peer.FALLBACK)
+    )
     await privacy_peer.scanning(tester, active=True, own_type=1)
     reports, requests = await privacy_peer.observe_advertising(
         tester,
@@ -3640,13 +3740,13 @@ async def privacy_random_address_scanning(tester, *, encrypt):
     )
     assert any(report.event_type == 4 for report in reports)
     assert all(report.address == address for report in reports)
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Random_Address_Command(PEER_ADDRESS),
         ErrorCode.COMMAND_DISALLOWED_ERROR,
     )
     await privacy_peer.scan_enable(tester, False)
     if encrypt:
-        result = await tester.command(
+        result = await tester.ut.command(
             hci.HCI_LE_Encrypt_Command(irk, bytes(address)[3:] + bytes(13))
         )
         assert result.encrypted_data[:3] == bytes(address)[:3]
@@ -4460,10 +4560,9 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
-async def test_security(air_dut, identifier, description, procedure, parameters, marks):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+async def test_security(air_iut, identifier, description, procedure, parameters, marks):
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

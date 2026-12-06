@@ -50,6 +50,12 @@ from bscontroller.radio.base import (
     PHY_TIME_UNITS_PER_SECOND,
     Phy,
 )
+from tests.qualification.air_tester import (
+    IFS_TOLERANCE_US,
+    chain,
+    follow_auxiliary,
+    receive_extended,
+)
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -57,29 +63,28 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.discovery import (
-    RESPONSE_IFS_TOLERANCE_US,
-    ErrorCode,
     Operation,
-    _nonconnectable_extended_packet,
+    nonconnectable_extended_packet,
 )
-from tests.qualification.peer import PeerLink
-from tests.qualification.tester import (
-    DUT_ADDRESS,
+from tests.qualification.hci_tester import (
+    extended_enable,
+    extended_parameters,
+    legacy_parameters,
+    set_extended_data,
+)
+from tests.qualification.packets import (
+    IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_DATA_ACCESS_ADDRESS,
     LinkParameters,
-    chain,
     decode_aux,
     decode_extended,
-    extended_enable,
-    extended_parameters,
-    follow_auxiliary,
-    legacy_parameters,
-    receive_extended,
     request_pdu,
-    set_extended_data,
 )
+from tests.qualification.peer import PeerLink
 from tests.support import AD_COMPLETE_LOCAL_NAME
+
+ErrorCode = hci.HCI_ErrorCode
 
 PROCEDURES = ProcedureMap()
 
@@ -123,7 +128,7 @@ def advertising_interval_limits(interval_us):
 
 def public_peer_addresses():
     """Default public address and the three XOR vectors from Section 4.1.5.2."""
-    iut = int.from_bytes(bytes(DUT_ADDRESS), 'little')
+    iut = int.from_bytes(bytes(IUT_ADDRESS), 'little')
     return (LOWER_CENTRAL_PUBLIC_ADDRESS,) + tuple(
         hci.Address((iut ^ mask).to_bytes(6, 'little'), hci.AddressType.PUBLIC_DEVICE)
         for mask in (181419418583040, 90, 98956046500005)
@@ -133,7 +138,7 @@ def public_peer_addresses():
 def _check_advertisement(packet, data):
     assert packet.phy == Phy.LE_1M
     assert not packet.pdu[0] & PDU_ADV_TXADD_MASK
-    assert packet.pdu[PDU_ADV_ADDRESS_OFFSET:] == bytes(DUT_ADDRESS) + data
+    assert packet.pdu[PDU_ADV_ADDRESS_OFFSET:] == bytes(IUT_ADDRESS) + data
 
 
 def _check_advertising_update(previous, observed, did, expected):
@@ -196,13 +201,13 @@ async def _data_rounds(tester, kind):
         AdvertisingPduType.ADV_NONCONN_IND: AdvType.ADV_NONCONN_IND,
         AdvertisingPduType.ADV_SCAN_IND: AdvType.ADV_SCAN_IND,
     }
-    await tester.command(legacy_parameters(advertising_type=types[kind]))
+    await tester.ut.command(legacy_parameters(advertising_type=types[kind]))
     for length in (1, 0, PDU_ADV_LEGACY_DATA_SIZE_MAX, 0):
         data = bytes([length]) + bytes(length - 1) if length else b''
-        await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(data))
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(data))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
         await _observe_intervals(tester, 37, kind, data, 50)
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 async def _scan_response(tester, channel, kind, scanner, data):
@@ -218,21 +223,21 @@ async def _scan_response(tester, channel, kind, scanner, data):
         assert response.valid_crc
         assert response.pdu[0] & PDU_ADV_TYPE_MASK == AdvertisingPduType.SCAN_RSP
         assert response.pdu[1] == len(response.pdu) - PDU_HEADER_SIZE
-        assert abs(response.start_us - end - LL_IFS_US) <= RESPONSE_IFS_TOLERANCE_US
+        assert abs(response.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
         _check_advertisement(response, data)
     return response
 
 
 async def _scan_response_rounds(tester, *, scannable):
     kind = AdvertisingPduType.ADV_SCAN_IND if scannable else AdvertisingPduType.ADV_IND
-    await tester.command(
+    await tester.ut.command(
         legacy_parameters(
             advertising_type=AdvType.ADV_SCAN_IND if scannable else AdvType.ADV_IND,
             advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     peers = public_peer_addresses()
     for channel in LL_ADV_PRIMARY_CHANNELS:
         for scanner in (peers[0], peers[1], peers[3]):
@@ -246,7 +251,7 @@ async def _scan_response_rounds(tester, *, scannable):
                 )
                 + bytes(PDU_ADV_LEGACY_DATA_SIZE_MAX - 2),
             ):
-                await tester.command(hci.HCI_LE_Set_Scan_Response_Data_Command(data))
+                await tester.ut.command(hci.HCI_LE_Set_Scan_Response_Data_Command(data))
                 replies = 0
                 for _ in range(30):
                     response = await _scan_response(
@@ -258,7 +263,7 @@ async def _scan_response_rounds(tester, *, scannable):
                 assert replies == (30 if scannable else 1)
                 advertisement = await tester.expect_pdu(channel, kind=kind)
                 _check_advertisement(advertisement, IUT_NAME_DATA)
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 async def _accept_connection(tester, channel, peer, advertisement, silent_intervals):
@@ -282,7 +287,7 @@ async def _accept_connection(tester, channel, peer, advertisement, silent_interv
         )
         if link.anchor <= deadline:
             await link.exchange()
-    event = await tester.event(hci.HCI_LE_Connection_Complete_Event)
+    event = await tester.ut.event(hci.HCI_LE_Connection_Complete_Event, serving=(link,))
     assert type(event) is hci.HCI_LE_Connection_Complete_Event
     assert event.status == ErrorCode.SUCCESS and event.role == hci.Role.PERIPHERAL
     assert event.peer_address == peer and event.peer_address_type == peer.address_type
@@ -311,8 +316,13 @@ async def _invalid_crc_round(tester, channel, kind, request):
                 hci.HCI_LE_Enhanced_Connection_Complete_Event,
             ),
         )
-        for event in tester.events
+        for event in tester.ut.events
     )
+
+
+# Intervals counted per channel for the advDelay distribution, not the
+# source's 100; see ``advertising_events``.
+ADVERTISING_DELAY_SAMPLES = 1000
 
 
 async def advertising_events(tester, *, nonconnectable):
@@ -326,7 +336,8 @@ async def advertising_events(tester, *, nonconnectable):
         BV-01 selects ADV_NONCONN_IND and repeats the complete procedure on
         channels 37/38/39. BV-02 selects ADV_IND on the selected channel 37.
         Select public AdvA, the minimum IXIT interval and the common IUT name.
-        Receive 101 packets to measure 100 complete intervals, not 100 packets.
+        Receive 1001 packets to measure 1000 complete intervals, not 1000
+        packets; see Source Conflict.
 
     Test Steps:
         1. Configure the Lower Tester to monitor IUT advertising packets.
@@ -335,15 +346,27 @@ async def advertising_events(tester, *, nonconnectable):
         3. Receive the selected advertising PDU on the selected channel.
         4. Measure the next event from the first packet's start; count intervals
            no longer than advInterval + 5 ms.
-        5. Repeat steps 3-4 until 100 advertising intervals have been detected.
+        5. Repeat steps 3-4 until 1000 advertising intervals have been detected.
         6. Send LE Set Advertising Enable to disable advertising and receive
            Command Complete.
 
     Expected Outcome:
-        Pass verdict: all 100 intervals lie within the common 500-ppm drift and
+        Pass verdict: all intervals lie within the common 500-ppm drift and
         32-us endpoint-jitter bounds around advInterval through advInterval+10 ms.
-        Between 35 and 65 intervals have delay no greater than 5 ms on every
-        required channel, and all received packets contain the configured AdvA.
+        Between 35 % and 65 % of the intervals have delay no greater than 5 ms
+        on every required channel, and all received packets contain the
+        configured AdvA.
+
+    Source Conflict:
+        The source counts 100 intervals and requires 35 to 65 with a delay of
+        at most 5 ms. For a uniform advDelay, 100 samples leave that range
+        about once in 500 per channel. The IUT's delays are pseudo-random
+        with a fixed seed, so one sample repeats in every run, and which
+        sample a channel gets depends on the IUT's HCI latency: at the
+        default one, channel 39 sees 65. Count 1000 intervals and require
+        the same 35 % to 65 %: the outcome no longer depends on the sample,
+        and a delay that is not random over 0-10 ms still fails. The case
+        reports PARTIAL for the changed sample size.
 
     Reference:
         LL.TS.p28.pdf, Section 4.2.3.2.1, LL/DDI/ADV/BV-01-C and LL/DDI/ADV/BV-02-C;
@@ -357,7 +380,7 @@ async def advertising_events(tester, *, nonconnectable):
         else AdvertisingPduType.ADV_IND
     )
     for channel in LL_ADV_PRIMARY_CHANNELS if nonconnectable else (37,):
-        await tester.command(
+        await tester.ut.command(
             legacy_parameters(
                 advertising_type=(
                     AdvType.ADV_NONCONN_IND if nonconnectable else AdvType.ADV_IND
@@ -365,11 +388,13 @@ async def advertising_events(tester, *, nonconnectable):
                 advertising_channel_map=1 << channel - LL_ADV_PRIMARY_CHANNELS[0],
             )
         )
-        await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
-        short = await _observe_intervals(tester, channel, kind, IUT_NAME_DATA, 100)
-        assert 35 <= short <= 65, short
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        short = await _observe_intervals(
+            tester, channel, kind, IUT_NAME_DATA, ADVERTISING_DELAY_SAMPLES
+        )
+        assert 35 <= 100 * short / ADVERTISING_DELAY_SAMPLES <= 65, short
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 # Verify the selected advertising PDU, contents, interval bounds and distribution of the
@@ -377,13 +402,15 @@ async def advertising_events(tester, *, nonconnectable):
 PROCEDURES |= procedure_cases(
     advertising_events,
     {
-        'LL/DDI/ADV/BV-01-C': (
+        'LL/DDI/ADV/BV-01-C': pytest.param(
             'Non-Connectable Advertising Events',
             {'nonconnectable': True},
+            marks=pytest.mark.source_conflict,
         ),
-        'LL/DDI/ADV/BV-02-C': (
+        'LL/DDI/ADV/BV-02-C': pytest.param(
             'Undirected Advertising Events',
             {'nonconnectable': False},
+            marks=pytest.mark.source_conflict,
         ),
     },
 )
@@ -424,7 +451,7 @@ async def advertising_data(tester, *, nonconnectable):
         15. Set maximum-length data: 31 octets by default, or the smaller IXIT
             maximum if declared. The first octet encodes the length unsigned,
             least-significant bit first; all remaining octets are zero. Receive
-            Command Complete. This DUT selects the default 31-octet maximum.
+            Command Complete. This IUT selects the default 31-octet maximum.
         16. Repeat steps 4-14 with the maximum-length data followed by empty data.
 
     Expected Outcome:
@@ -582,14 +609,14 @@ async def connection_request(tester):
         PDF pages 104-106, printed pages 4.2-11 through 4.2-13, Figure 4.2-4.
         Source reference [3], Sections 4.4.2.3 and 4.3.2, steps 1-18.
     """
-    await tester.masks(le=1 << (hci.HCI_LE_CONNECTION_COMPLETE_EVENT - 1))
-    await tester.command(
+    await tester.ut.masks(le=1 << (hci.HCI_LE_CONNECTION_COMPLETE_EVENT - 1))
+    await tester.ut.command(
         legacy_parameters(advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL)
     )
-    await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
     for channel in LL_ADV_PRIMARY_CHANNELS:
         for peer in public_peer_addresses():
-            await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+            await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
             advertisement = await tester.expect_pdu(
                 channel, kind=AdvertisingPduType.ADV_IND
             )
@@ -647,13 +674,13 @@ async def scan_then_connection_request(tester):
         PDF pages 106-108, printed pages 4.2-13 through 4.2-15, Figure 4.2-5.
         Source reference [3], Section 4.4.2.3, steps 1-10.
     """
-    await tester.masks(le=1 << (hci.HCI_LE_CONNECTION_COMPLETE_EVENT - 1))
-    await tester.command(
+    await tester.ut.masks(le=1 << (hci.HCI_LE_CONNECTION_COMPLETE_EVENT - 1))
+    await tester.ut.command(
         legacy_parameters(advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL)
     )
-    await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
-    await tester.command(hci.HCI_LE_Set_Scan_Response_Data_Command(b'IUT'))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Response_Data_Command(b'IUT'))
     for _ in range(30):
         response = await _scan_response(
             tester, 37, AdvertisingPduType.ADV_IND, LOWER_CENTRAL_PUBLIC_ADDRESS, b'IUT'
@@ -853,15 +880,15 @@ async def scan_request_invalid_crc(tester, *, scannable):
         Source reference [3], Sections 3.1 and 4.4.2.3; Figure 4.2-13,
         all steps 1-6 and the common timing Notes in Section 4.2.3.2.1.
     """
-    await tester.command(
+    await tester.ut.command(
         legacy_parameters(
             advertising_type=AdvType.ADV_SCAN_IND if scannable else AdvType.ADV_IND,
             advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Response_Data_Command(b'IUT'))
-    await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Response_Data_Command(b'IUT'))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     channel = random.Random(0).choice(LL_ADV_PRIMARY_CHANNELS)
     await _invalid_crc_round(
         tester,
@@ -869,7 +896,7 @@ async def scan_request_invalid_crc(tester, *, scannable):
         AdvertisingPduType.ADV_SCAN_IND if scannable else AdvertisingPduType.ADV_IND,
         request_pdu(AdvertisingPduType.SCAN_REQ, scanner=LOWER_CENTRAL_PUBLIC_ADDRESS),
     )
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 # Verify that invalid-CRC scan requests are ignored without stopping advertising.
@@ -923,11 +950,11 @@ async def connection_request_invalid_crc(tester):
         Source reference [3], Sections 3.1 and 4.4.2.3; steps 1-6 and the
         common timing Notes in Section 4.2.3.2.1.
     """
-    await tester.command(
+    await tester.ut.command(
         legacy_parameters(advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL)
     )
-    await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     request = request_pdu(
         AdvertisingPduType.CONNECT_IND,
         scanner=LOWER_CENTRAL_PUBLIC_ADDRESS,
@@ -937,7 +964,7 @@ async def connection_request_invalid_crc(tester):
         LL_ADV_PRIMARY_CHANNELS, len(LL_ADV_PRIMARY_CHANNELS)
     ):
         await _invalid_crc_round(tester, channel, AdvertisingPduType.ADV_IND, request)
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 # Verify that corrupted connection requests cannot establish an ACL or stop advertising.
@@ -994,15 +1021,15 @@ async def low_duty_directed_advertising(tester):
         timing Notes in Section 4.2.3.2.1.
     """
     peer = LOWER_CENTRAL_PUBLIC_ADDRESS
-    await tester.masks(le=1 << (hci.HCI_LE_CONNECTION_COMPLETE_EVENT - 1))
-    await tester.command(
+    await tester.ut.masks(le=1 << (hci.HCI_LE_CONNECTION_COMPLETE_EVENT - 1))
+    await tester.ut.command(
         legacy_parameters(
             advertising_type=AdvType.ADV_DIRECT_IND_LOW_DUTY,
             peer_address_type=peer.address_type,
             peer_address=peer,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     await _observe_intervals(
         tester, 37, AdvertisingPduType.ADV_DIRECT_IND, bytes(peer), 100
     )
@@ -1017,7 +1044,7 @@ async def low_duty_directed_advertising(tester):
         start_us=advertisement.end_us + LL_IFS_US,
     )
     assert await tester.receive(37, duration_us=ADVERTISING_INTERVAL_US) is None
-    complete = await tester.event(hci.HCI_LE_Connection_Complete_Event)
+    complete = await tester.ut.event(hci.HCI_LE_Connection_Complete_Event)
     assert type(complete) is hci.HCI_LE_Connection_Complete_Event
     assert (
         complete.status,
@@ -1045,7 +1072,7 @@ async def low_duty_directed_advertising(tester):
         )
         is None
     )
-    disconnected = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    disconnected = await tester.ut.event(hci.HCI_Disconnection_Complete_Event)
     assert (
         disconnected.status,
         disconnected.connection_handle,
@@ -1108,10 +1135,10 @@ async def advertising_always_le_1m(tester, *, nonconnectable):
         PDF pages 132-134, printed pages 4.2-39 through 4.2-41, Table 4.2-8.
         Source reference [10], Section 2.3; Figure 4.2-16, steps 1-5.
     """
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Default_PHY_Command(0, hci.PhyBit.LE_2M, hci.PhyBit.LE_2M)
     )
-    await tester.command(
+    await tester.ut.command(
         legacy_parameters(
             advertising_type=(
                 AdvType.ADV_NONCONN_IND if nonconnectable else AdvType.ADV_IND
@@ -1119,8 +1146,8 @@ async def advertising_always_le_1m(tester, *, nonconnectable):
             advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(IUT_NAME_DATA))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     kind = (
         AdvertisingPduType.ADV_NONCONN_IND
         if nonconnectable
@@ -1128,7 +1155,7 @@ async def advertising_always_le_1m(tester, *, nonconnectable):
     )
     for channel in LL_ADV_PRIMARY_CHANNELS:
         await _observe_intervals(tester, channel, kind, IUT_NAME_DATA, 30)
-    await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+    await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 # Verify legacy advertising remains on LE 1M despite Host preference for LE 2M.
@@ -1186,18 +1213,18 @@ async def extended_legacy_nonconnectable(tester):
         PDF pages 134-136, printed pages 4.2-41 through 4.2-43, Table 4.2-9.
         Source reference [10], Section 4.4.2.6; Figure 4.2-17, steps 1-8.
     """
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             advertising_event_properties=Properties.USE_LEGACY_ADVERTISING_PDUS
         )
     )
     for data in (b'\x01', b'', LEGACY_MAXIMUM_DATA):
         await set_extended_data(tester, data)
-        await tester.command(extended_enable())
+        await tester.ut.command(extended_enable())
         await _observe_intervals(
             tester, 37, AdvertisingPduType.ADV_NONCONN_IND, data, 50
         )
-        await tester.command(extended_enable(0))
+        await tester.ut.command(extended_enable(0))
 
 
 # Verify extended HCI commands configure legacy non-connectable PDUs and data.
@@ -1260,14 +1287,14 @@ async def extended_legacy_undirected(tester, *, extended=False, connectable=Fals
         else AdvertisingPduType.ADV_NONCONN_IND
     )
     if extended:
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_event_properties=Properties.USE_LEGACY_ADVERTISING_PDUS,
                 primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
             )
         )
     else:
-        await tester.command(
+        await tester.ut.command(
             legacy_parameters(
                 advertising_type=(
                     AdvType.ADV_IND if connectable else AdvType.ADV_NONCONN_IND
@@ -1281,14 +1308,14 @@ async def extended_legacy_undirected(tester, *, extended=False, connectable=Fals
         if extended:
             await set_extended_data(tester, data)
         else:
-            await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(data))
-        await tester.command(
+            await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(data))
+        await tester.ut.command(
             extended_enable()
             if extended
             else hci.HCI_LE_Set_Advertising_Enable_Command(1)
         )
         await _observe_intervals(tester, channel, kind, data, 50, chsel=connectable)
-        await tester.command(
+        await tester.ut.command(
             extended_enable(0)
             if extended
             else hci.HCI_LE_Set_Advertising_Enable_Command(0)
@@ -1423,12 +1450,14 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
         printed pages 4.2-46 through 4.2-53, Tables 4.2-12 through 4.2-14.
     """
     if coding_options is not None:
-        await tester.command(hci.HCI_LE_Set_Host_Feature_Command(41, 1))
+        await tester.ut.command(hci.HCI_LE_Set_Host_Feature_Command(41, 1))
     primary_option, secondary_option = coding_options or (0, 0)
     primary_coding = REQUIRED_ADV_CODING.get(primary_option)
     secondary_coding = REQUIRED_ADV_CODING.get(secondary_option)
     capacity = (
-        await tester.command(hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
+        )
     ).max_advertising_data_length
     assert PDU_ADV_LEGACY_DATA_SIZE_MAX <= capacity <= hci.HCI_LE_ADV_DATA_SIZE_MAX
     rounds = [(0, length, 0, 0, 0) for length in (0, 31, 474, 711, 948, capacity)]
@@ -1451,7 +1480,7 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
     ):
         if length > capacity:
             continue
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 coding_options=coding_options,
                 advertising_event_properties=properties,
@@ -1476,19 +1505,22 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
                         else Operation.INTERMEDIATE_FRAGMENT
                     )
                 )
-                await tester.command(
+                await tester.ut.command(
                     hci.HCI_LE_Set_Extended_Advertising_Data_Command(
                         0, operation, preference, bytes([octet])
                     )
                 )
         else:
             await set_extended_data(tester, data, preference=preference)
-        before_enable = tester.radio.now_us
-        await tester.command(
+        # Observe from the command on: the IUT may advertise before its reply
+        # reaches the Upper Tester. Its Host sends the command at ``at_us``,
+        # the lower enable bracket.
+        enable = tester.ut.issue(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
                 1, [0], [duration], [maximum]
             )
         )
+        before_enable = enable.at_us
         duration_us = duration * hci.HCI_LE_DURATION_UNIT_US
         tolerance = (
             duration_us * LL_SCA_PPM[LL_SCA_500_PPM] // PHY_TIME_UNITS_PER_SECOND
@@ -1499,17 +1531,24 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
             maximum_duration * LL_SCA_PPM[LL_SCA_500_PPM] // PHY_TIME_UNITS_PER_SECOND
             + ADVERTISING_INTERVAL_JITTER_US // 2
         )
-        deadline = tester.radio.now_us + maximum_duration if duration else None
+        deadline = None
         previous_start = None
         count = 0
         while True:
+            # Two intervals from the IUT's command for the first event.
             primary = await tester.receive(
-                37, duration_us=2 * interval_us, phy=primary_phy
+                37,
+                duration_us=max(0, before_enable - tester.radio.now_us)
+                + 2 * interval_us,
+                phy=primary_phy,
             )
             if primary is None:
                 assert duration or maximum
                 break
-            first = _nonconnectable_extended_packet(primary, primary_phy)
+            if duration and deadline is None:
+                # The IUT took the command before its first event.
+                deadline = primary.start_us + maximum_duration
+            first = nonconnectable_extended_packet(primary, primary_phy)
             if primary_coding is not None:
                 assert primary.coding == primary_coding
             assert first['data'] == b'' and all(
@@ -1530,7 +1569,7 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
             if 'aux' in first:
                 assert 'adi' in first
                 _, packet, fields = await follow_auxiliary(tester, primary, first)
-                assert _nonconnectable_extended_packet(packet, phy) == fields
+                assert nonconnectable_extended_packet(packet, phy) == fields
                 assert fields['adi'] == first['adi']
                 assert all(field not in fields for field in ('cte', 'sync', 'power'))
                 assert (
@@ -1539,7 +1578,7 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
                 assert sum('address' in item for item in (first, fields)) == 1
                 assert next(
                     item['address'] for item in (first, fields) if 'address' in item
-                ) == bytes(DUT_ADDRESS)
+                ) == bytes(IUT_ADDRESS)
                 assert sum('target' in item for item in (first, fields)) == int(
                     bool(properties)
                 )
@@ -1562,7 +1601,7 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
                 )
             else:
                 assert not data and 'adi' not in first
-                assert first['address'] == bytes(DUT_ADDRESS)
+                assert first['address'] == bytes(IUT_ADDRESS)
                 assert first.get('target') == (
                     bytes(LOWER_CENTRAL_PUBLIC_ADDRESS) if properties else None
                 )
@@ -1570,9 +1609,10 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
             assert not maximum or count <= maximum
             if not duration and (not maximum) and (count == 11):
                 break
+        await tester.ut.finish(enable)
         if duration or maximum:
             assert count > 0, 'No ADV_EXT_IND received in an executed round'
-            event = await tester.event(hci.HCI_LE_Advertising_Set_Terminated_Event)
+            event = await tester.ut.event(hci.HCI_LE_Advertising_Set_Terminated_Event)
             assert event.advertising_handle == 0
             assert event.status == (
                 ErrorCode.LIMIT_REACHED_ERROR
@@ -1593,7 +1633,7 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
                 await tester.receive(37, duration_us=2 * interval_us, phy=primary_phy)
                 is None
             )
-        await tester.command(extended_enable(0))
+        await tester.ut.command(extended_enable(0))
 
 
 # Verify non-connectable extended advertising on the primary and secondary channels:
@@ -1667,14 +1707,16 @@ async def extended_advertising_change_coding(tester):
         LL.TS.p28, LL/DDI/ADV/BV-86-C, Figures 4.2-61 and 4.2-62, Steps 1-13,
         printed pages 4.2-141 through 4.2-144.
     """
-    await tester.command(hci.HCI_LE_Set_Host_Feature_Command(41, 1))
+    await tester.ut.command(hci.HCI_LE_Set_Host_Feature_Command(41, 1))
     capacity = (
-        await tester.command(hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
+        )
     ).max_advertising_data_length
     assert PDU_ADV_LEGACY_DATA_SIZE_MAX <= capacity <= hci.HCI_LE_ADV_DATA_SIZE_MAX
     data = random.Random(0).randbytes(capacity)
     for option, coding in REQUIRED_ADV_CODING.items():
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 coding_options=(option, option),
                 primary_advertising_phy=Phy.LE_CODED,
@@ -1686,14 +1728,14 @@ async def extended_advertising_change_coding(tester):
         )
         if coding == PHY_CODED_S2_FACTOR:
             await set_extended_data(tester, data)
-        await tester.command(extended_enable())
+        await tester.ut.command(extended_enable())
         primary = await tester.expect_pdu(
             kind=AdvertisingPduType.ADV_EXT_IND, duration_us=400_000, phy=Phy.LE_CODED
         )
-        fields = _nonconnectable_extended_packet(primary, Phy.LE_CODED)
+        fields = nonconnectable_extended_packet(primary, Phy.LE_CODED)
         assert primary.coding == coding and 'aux' in fields
         _, packet, auxiliary = await follow_auxiliary(tester, primary, fields)
-        assert _nonconnectable_extended_packet(packet, Phy.LE_CODED) == auxiliary
+        assert nonconnectable_extended_packet(packet, Phy.LE_CODED) == auxiliary
         assert auxiliary['adi'] == fields['adi']
         assert (
             await chain(
@@ -1705,7 +1747,7 @@ async def extended_advertising_change_coding(tester):
             )
             == data
         )
-        await tester.command(extended_enable(0))
+        await tester.ut.command(extended_enable(0))
 
 
 # Verify reconfiguring an existing set changes coding without discarding AdvData.
@@ -1800,25 +1842,27 @@ async def extended_scan_response(tester, *, phy):
     """
     primary_phy = Phy.LE_CODED if phy == Phy.LE_CODED else Phy.LE_1M
     capacity = (
-        await tester.command(hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
+        )
     ).max_advertising_data_length
     assert PDU_ADV_LEGACY_DATA_SIZE_MAX <= capacity <= hci.HCI_LE_ADV_DATA_SIZE_MAX
     rounds = [
-        (False, length, False, 0, DUT_ADDRESS)
+        (False, length, False, 0, IUT_ADDRESS)
         for length in (1, 31, 474, 711, 948, capacity)
     ]
     rounds += [
-        (False, capacity, True, 1, DUT_ADDRESS),
+        (False, capacity, True, 1, IUT_ADDRESS),
         (False, 31, False, 0, LOWER_CENTRAL_PUBLIC_ADDRESS),
     ]
-    rounds += [(True, length, False, 0, DUT_ADDRESS) for length in (1, 251, capacity)]
+    rounds += [(True, length, False, 0, IUT_ADDRESS) for length in (1, 251, capacity)]
     rounds += [(True, 31, False, 0, LOWER_CENTRAL_PUBLIC_ADDRESS)]
     generator = random.Random(0)
     for index, (directed, length, notify, preference, target) in enumerate(rounds):
         if length > capacity:
-            await tester.command(extended_enable(0))
+            await tester.ut.command(extended_enable(0))
             continue
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_event_properties=Properties.SCANNABLE_ADVERTISING
                 | (Properties.DIRECTED_ADVERTISING if directed else 0),
@@ -1835,7 +1879,7 @@ async def extended_scan_response(tester, *, phy):
         data = bytes(generator.randint(1, 254) for _ in range(length))
         if index == 1:
             for offset, octet in enumerate(data):
-                await tester.command(
+                await tester.ut.command(
                     hci.HCI_LE_Set_Extended_Scan_Response_Data_Command(
                         0,
                         (
@@ -1853,7 +1897,7 @@ async def extended_scan_response(tester, *, phy):
                 )
         else:
             await set_extended_data(tester, data, response=True, preference=preference)
-        await tester.command(extended_enable())
+        await tester.ut.command(extended_enable())
         primary = await tester.expect_pdu(
             kind=AdvertisingPduType.ADV_EXT_IND, duration_us=200000, phy=primary_phy
         )
@@ -1880,7 +1924,7 @@ async def extended_scan_response(tester, *, phy):
         assert set(fields) == {'address', 'adi', 'data'} | (
             {'target'} if directed else set()
         )
-        assert fields['address'] == bytes(DUT_ADDRESS) and (not fields['data'])
+        assert fields['address'] == bytes(IUT_ADDRESS) and (not fields['data'])
         assert not advertisement.pdu[0] & PDU_ADV_TXADD_MASK
         assert fields['adi'] == primary_fields['adi']
         assert int.from_bytes(fields['adi'], 'little') >> PDU_ADV_ADI_DID_BITS == 3
@@ -1898,20 +1942,20 @@ async def extended_scan_response(tester, *, phy):
             phy=phy,
         )
         end = tester.radio.now_us + 1
-        if target != DUT_ADDRESS:
+        if target != IUT_ADDRESS:
             assert await tester.receive(channel, duration_us=10000, phy=phy) is None
         else:
             response = await tester.expect_pdu(
                 channel, kind=AdvertisingPduType.ADV_EXT_IND, duration_us=1000, phy=phy
             )
             assert response.phy == phy
-            assert abs(response.start_us - end - LL_IFS_US) <= RESPONSE_IFS_TOLERANCE_US
+            assert abs(response.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
             response_fields = decode_extended(response.pdu)
             assert (
                 response.pdu[PDU_HEADER_SIZE] >> PDU_ADV_EXT_HEADER_LENGTH_BITS
                 == AdvertisingMode.NONCONNECTABLE_NONSCANNABLE
             )
-            assert response_fields['address'] == bytes(DUT_ADDRESS)
+            assert response_fields['address'] == bytes(IUT_ADDRESS)
             assert not response.pdu[0] & PDU_ADV_TXADD_MASK
             assert response_fields.get('adi', fields['adi']) == fields['adi']
             assert all(key not in response_fields for key in ('target', 'cte', 'sync'))
@@ -1933,7 +1977,7 @@ async def extended_scan_response(tester, *, phy):
                 == data
             )
             if notify:
-                event = await tester.event(hci.HCI_LE_Scan_Request_Received_Event)
+                event = await tester.ut.event(hci.HCI_LE_Scan_Request_Received_Event)
                 assert (
                     event.advertising_handle == 0
                     and event.scanner_address == LOWER_CENTRAL_PUBLIC_ADDRESS
@@ -1945,9 +1989,9 @@ async def extended_scan_response(tester, *, phy):
         await receive_extended(tester, phy=phy, primary_phy=primary_phy)
         assert not any(
             isinstance(event, hci.HCI_LE_Scan_Request_Received_Event)
-            for event in tester.events
+            for event in tester.ut.events
         ), 'unexpected scan notification'
-        await tester.command(extended_enable(0))
+        await tester.ut.command(extended_enable(0))
 
 
 # Verify scannable ADV_EXT_IND/AUX_ADV_IND fields, secondary-channel scan
@@ -2038,10 +2082,12 @@ async def extended_data_update(tester):
         Table 4.2-19 and Figure 4.2-23.
     """
     capacity = (
-        await tester.command(hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
+        )
     ).max_advertising_data_length
     assert PDU_ADV_LEGACY_DATA_SIZE_MAX <= capacity <= hci.HCI_LE_ADV_DATA_SIZE_MAX
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             primary_advertising_interval_min=160,
             primary_advertising_interval_max=160,
@@ -2058,21 +2104,21 @@ async def extended_data_update(tester):
         data = bytes(generator.randint(1, 254) for _ in range(length))
         await set_extended_data(tester, data)
         if index == 0:
-            await tester.command(extended_enable())
+            await tester.ut.command(extended_enable())
         observed_current = False
         for _ in range(10):
             primary = await tester.expect_pdu(
                 kind=AdvertisingPduType.ADV_EXT_IND, duration_us=200000
             )
-            first_fields = _nonconnectable_extended_packet(primary, Phy.LE_1M)
+            first_fields = nonconnectable_extended_packet(primary, Phy.LE_1M)
             assert 'aux' in first_fields and 'adi' in first_fields
             _, packet, fields = await follow_auxiliary(tester, primary, first_fields)
-            assert _nonconnectable_extended_packet(packet, Phy.LE_1M) == fields
+            assert nonconnectable_extended_packet(packet, Phy.LE_1M) == fields
             assert fields['adi'] == first_fields['adi']
             assert sum('address' in item for item in (first_fields, fields)) == 1
             assert next(
                 item['address'] for item in (first_fields, fields) if 'address' in item
-            ) == bytes(DUT_ADDRESS)
+            ) == bytes(IUT_ADDRESS)
             assert all(
                 'target' not in item and 'sync' not in item
                 for item in (first_fields, fields)
@@ -2083,7 +2129,7 @@ async def extended_data_update(tester):
             previous = _check_advertising_update(previous, observed, did, data)
             observed_current |= observed == data
         assert observed_current, 'Submitted data never appeared in this round'
-    await tester.command(extended_enable(0))
+    await tester.ut.command(extended_enable(0))
 
 
 # Verify non-connectable, undirected primary/auxiliary advertising and complete data
@@ -2166,7 +2212,7 @@ async def overlapping_events(tester, *, rounds=(1, 2, 3)):
     generator = random.Random(0)
     for round_number in rounds:
         properties, skip, count = configurations[round_number - 1]
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_event_properties=properties,
                 peer_address=LOWER_CENTRAL_PUBLIC_ADDRESS,
@@ -2177,7 +2223,7 @@ async def overlapping_events(tester, *, rounds=(1, 2, 3)):
         )
         data = bytes([generator.randint(1, 254)])
         await set_extended_data(tester, data)
-        await tester.command(extended_enable())
+        await tester.ut.command(extended_enable())
         previous_end = 0
         mode = (
             AdvertisingMode.CONNECTABLE
@@ -2219,7 +2265,7 @@ async def overlapping_events(tester, *, rounds=(1, 2, 3)):
             assert sum('address' in item for item in (first_fields, fields)) == 1
             assert next(
                 item['address'] for item in (first_fields, fields) if 'address' in item
-            ) == bytes(DUT_ADDRESS)
+            ) == bytes(IUT_ADDRESS)
             for item in (first_fields, fields):
                 if 'target' in item:
                     assert item['target'] == bytes(LOWER_CENTRAL_PUBLIC_ADDRESS)
@@ -2228,7 +2274,7 @@ async def overlapping_events(tester, *, rounds=(1, 2, 3)):
             )
             assert fields['data'] == data and 'aux' not in fields
             previous_end = packet.end_us
-        await tester.command(extended_enable(0))
+        await tester.ut.command(extended_enable(0))
 
 
 # Verify that primary advertising events refer to a valid secondary PDU and correctly
@@ -2289,7 +2335,7 @@ async def _configure_advertising_sets(
     generator = random.Random(104)
     payloads = []
     for handle, (flags, phy, interval) in enumerate(zip(properties, phys, intervals)):
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_handle=handle,
                 advertising_sid=handle,
@@ -2356,7 +2402,7 @@ def _extended_advertising_set(packet, fields, properties, phys, payloads):
 def _advertising_set_addresses(packets, directed):
     """Check public identity once across the primary and first auxiliary PDU."""
     for name, expected, mask, count in (
-        ('address', DUT_ADDRESS, PDU_ADV_TXADD_MASK, 1),
+        ('address', IUT_ADDRESS, PDU_ADV_TXADD_MASK, 1),
         ('target', LOWER_CENTRAL_PUBLIC_ADDRESS, PDU_ADV_RXADD_MASK, int(directed)),
     ):
         present = [
@@ -2449,7 +2495,7 @@ async def _observe_advertising_sets(
                     assert not packet.pdu[0] & PDU_ADV_RXADD_MASK
                 assert packet.pdu[
                     PDU_HEADER_SIZE : PDU_HEADER_SIZE + PDU_ADV_ADDRESS_SIZE
-                ] == bytes(DUT_ADDRESS)
+                ] == bytes(IUT_ADDRESS)
             counts[handle] += 1
             channels[handle].add(channel)
             if all((count >= goal for count, goal in zip(counts, target))):
@@ -2463,7 +2509,9 @@ async def _observe_advertising_sets(
 
 async def _advertising_rounds(tester, table, rounds, phys, *, skip_empty=False):
     capacity = (
-        await tester.command(hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command())
+        await tester.ut.command(
+            hci.HCI_LE_Read_Maximum_Advertising_Data_Length_Command()
+        )
     ).max_advertising_data_length
     assert PDU_ADV_LEGACY_DATA_SIZE_MAX <= capacity <= hci.HCI_LE_ADV_DATA_SIZE_MAX
     for number in rounds:
@@ -2485,18 +2533,18 @@ async def _advertising_rounds(tester, table, rounds, phys, *, skip_empty=False):
             )
             for flags in properties
         ]
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
                 1, [0, 1], durations, [0, 0]
             )
         )
         await _observe_advertising_sets(tester, properties, phys, payloads)
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
                 0, [0, 1], [0, 0], [0, 0]
             )
         )
-        await tester.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
+        await tester.ut.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
 
 
 async def multiple_sets_1m(tester, *, rounds):
@@ -2792,7 +2840,7 @@ async def maximum_sets(tester):
         Advertising parameters select supported intervals, event properties,
         own-address type and channel map. TSPX_adv_sets_max is supplied during
         preparation by Read Number of Supported Advertising Sets (eight for this
-        DUT). Select public non-connectable/non-scannable undirected advertising,
+        IUT). Select public non-connectable/non-scannable undirected advertising,
         all primary channels, LE 1M on both PHYs and 100-ms intervals. Choose each
         SID in 0..15; uniqueness is not a source requirement. Independently seeded
         31-octet datasets distinguish sets that share a SID.
@@ -2827,7 +2875,7 @@ async def maximum_sets(tester):
         LL.TS.p28.pdf, Section 4.2, LL/DDI/ADV/BV-35-C; PDF pages 180-182, printed pages
         4.2-87 through 4.2-89, Figure 4.2-34.
     """
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Read_Number_Of_Supported_Advertising_Sets_Command()
     )
     count = result.num_supported_advertising_sets
@@ -2841,7 +2889,7 @@ async def maximum_sets(tester):
         for handle in range(count)
     }
     for handle, (sid, _) in datasets.items():
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_handle=handle,
                 advertising_sid=sid,
@@ -2851,14 +2899,14 @@ async def maximum_sets(tester):
     for handle, (_, data) in datasets.items():
         await set_extended_data(tester, data, handle=handle)
     for handle in range(count):
-        await tester.command(extended_enable(1, handle))
+        await tester.ut.command(extended_enable(1, handle))
     received = dict.fromkeys(datasets, 0)
     for _ in range(20 * count):
         primary = await tester.expect_pdu(kind=AdvertisingPduType.ADV_EXT_IND)
-        first = _nonconnectable_extended_packet(primary, Phy.LE_1M)
+        first = nonconnectable_extended_packet(primary, Phy.LE_1M)
         assert 'aux' in first and 'adi' in first
         _, packet, fields = await follow_auxiliary(tester, primary, first)
-        assert _nonconnectable_extended_packet(packet, Phy.LE_1M) == fields
+        assert nonconnectable_extended_packet(packet, Phy.LE_1M) == fields
         assert fields['adi'] == first['adi']
         _advertising_set_addresses(((primary, first), (packet, fields)), False)
         sid = int.from_bytes(fields['adi'], 'little') >> PDU_ADV_ADI_DID_BITS
@@ -2872,7 +2920,7 @@ async def maximum_sets(tester):
             break
     assert min(received.values()) >= 10
     for handle in range(count):
-        await tester.command(extended_enable(0, handle))
+        await tester.ut.command(extended_enable(0, handle))
 
 
 # Verify the declared maximum simultaneous advertising sets, including interlaced
@@ -2928,21 +2976,21 @@ async def invalid_legacy_size(tester, *, scannable=False):
     properties = Properties.USE_LEGACY_ADVERTISING_PDUS
     if scannable:
         properties |= Properties.SCANNABLE_ADVERTISING
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             advertising_event_properties=properties,
             primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
         )
     )
     await set_extended_data(tester, bytes(PDU_ADV_LEGACY_DATA_SIZE_MAX))
-    await tester.command(extended_enable())
-    await tester.command(
+    await tester.ut.command(extended_enable())
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Data_Command(
             0, Operation.COMPLETE_DATA, 0, bytes(PDU_ADV_LEGACY_DATA_SIZE_MAX + 1)
         ),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
     )
-    await tester.command(extended_enable(0))
+    await tester.ut.command(extended_enable(0))
 
 
 # Verify that a legacy-PDU advertising set rejects a 32-octet advertising data
@@ -2978,7 +3026,7 @@ async def invalid_hop_increment(tester):
         is transmitted; Section 4.1.6 requires the name IUT when one is sent.
         Allow requests from all devices. Use otherwise valid Common PDU Contents
         from Section 4.3.2 and ChSel 0 so the invalid hop is not bypassed by CSA #2.
-        This DUT rejects invalid hop increments in connection-parameter decoding,
+        This IUT rejects invalid hop increments in connection-parameter decoding,
         so the executable path is the source's ignore alternative.
 
     Test Steps:
@@ -3000,7 +3048,7 @@ async def invalid_hop_increment(tester):
         12. Require no IUT response to any of those six data packets.
         13. Repeat Steps 9-12 five times.
         14. Disable advertising and receive successful Command Complete.
-        Accepted-connection alternative (not taken by this DUT):
+        Accepted-connection alternative (not taken by this IUT):
         15. Receive HCI LE Connection Complete.
         16. Execute Step 17 in parallel with Steps 18-20.
         17. After one advertising interval, require no further ADV_IND and observe
@@ -3019,7 +3067,7 @@ async def invalid_hop_increment(tester):
         probe receives a response. For the accept alternative, the IUT reports
         connection completion, stops advertising and acknowledges the requested
         connection events. These are alternative outcomes, not cumulative duties.
-        This DUT must satisfy the ignore outcome for all twenty hop values,
+        This IUT must satisfy the ignore outcome for all twenty hop values,
         with five six-packet probe groups per value and no connection-complete
         notification. Every observed advertisement has the configured public
         address, LE 1M PHY and empty data.
@@ -3039,7 +3087,7 @@ async def invalid_hop_increment(tester):
         Section 4.1.6 defines common initial conditions; Section 4.3.2 defines
         otherwise valid connection-request contents.
     """
-    await tester.command(legacy_parameters())
+    await tester.ut.command(legacy_parameters())
     for hop in (
         *range(LL_HOP_INCREMENT_MIN),
         *range(LL_HOP_INCREMENT_MAX + 1, PDU_ADV_CONNECT_HOP_MASK + 1),
@@ -3052,7 +3100,7 @@ async def invalid_hop_increment(tester):
             scanner=LOWER_CENTRAL_PUBLIC_ADDRESS,
             data=parameters.encode(),
         )
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
         advertisement = await tester.expect_pdu(kind=AdvertisingPduType.ADV_IND)
         _check_advertisement(advertisement, b'')
         await tester.transmit(37, request, start_us=advertisement.end_us + LL_IFS_US)
@@ -3092,15 +3140,15 @@ async def invalid_hop_increment(tester):
                     hci.HCI_LE_Enhanced_Connection_Complete_Event,
                 ),
             )
-            for event in tester.events
+            for event in tester.ut.events
         )
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 # Verify that invalid-hop connection requests either leave the advertiser advertising
 # without data responses, or result in a connection with stopped advertising and
 # acknowledged data. Exercise every specified invalid hop increment using the applicable
-# behavior of this DUT.
+# behavior of this IUT.
 PROCEDURES |= procedure_cases(
     invalid_hop_increment,
     {
@@ -3194,7 +3242,7 @@ async def high_duty_without_connection(tester):
         Core Specification 6.3, Vol 4, Part E, 7.8.56 and 7.7.65.18 define the
         duration units and timeout-event behavior.
     """
-    await tester.command(
+    await tester.ut.command(
         extended_parameters(
             advertising_event_properties=Properties.USE_LEGACY_ADVERTISING_PDUS
             | Properties.CONNECTABLE_ADVERTISING
@@ -3206,7 +3254,7 @@ async def high_duty_without_connection(tester):
         )
     )
     before_enable = tester.radio.now_us
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0], [0x000C], [0])
     )
     for channel in LL_ADV_PRIMARY_CHANNELS:
@@ -3214,17 +3262,17 @@ async def high_duty_without_connection(tester):
             channel, kind=AdvertisingPduType.ADV_DIRECT_IND
         )
         assert packet.phy == Phy.LE_1M
-        assert packet.pdu[PDU_HEADER_SIZE:] == bytes(DUT_ADDRESS) + bytes(
+        assert packet.pdu[PDU_HEADER_SIZE:] == bytes(IUT_ADDRESS) + bytes(
             LOWER_CENTRAL_PUBLIC_ADDRESS
         )
         assert not packet.pdu[0] & (PDU_ADV_TXADD_MASK | PDU_ADV_RXADD_MASK)
     await tester.wait(
         before_enable + 5 * PHY_TIME_UNITS_PER_SECOND - tester.radio.now_us
     )
-    _check_high_duty_timeout_events(tester.events, 0)
+    _check_high_duty_timeout_events(tester.ut.events, 0)
     for channel in LL_ADV_PRIMARY_CHANNELS:
         assert await tester.receive(channel) is None
-    await tester.command(extended_enable(0))
+    await tester.ut.command(extended_enable(0))
 
 
 # Verify that high-duty connectable directed advertising times out without completing a
@@ -3295,14 +3343,14 @@ async def selected_channels(tester):
         Section 4.2.3.19. Section 4.1.6 defines common selected initial conditions.
     """
     for channel_map in range(1, LL_ADV_PRIMARY_CHANNEL_MAP_ALL + 1):
-        await tester.command(legacy_parameters(advertising_channel_map=channel_map))
-        await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(b''))
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        await tester.ut.command(legacy_parameters(advertising_channel_map=channel_map))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(b''))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
         for bit, channel in enumerate(LL_ADV_PRIMARY_CHANNELS):
             await _observe_selected_advertising_channel(
                 tester, channel, bool(channel_map & 1 << bit)
             )
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(0))
 
 
 # Verify advertising occurs on every enabled primary channel and nowhere on disabled
@@ -3475,7 +3523,7 @@ async def _primary_set_events(tester, legacy_kind, payloads):
                 assert not packet.pdu[0] & PDU_ADV_TXADD_MASK
                 assert packet.pdu[
                     PDU_HEADER_SIZE : PDU_HEADER_SIZE + PDU_ADV_ADDRESS_SIZE
-                ] == bytes(DUT_ADDRESS)
+                ] == bytes(IUT_ADDRESS)
                 assert packet.pdu[PDU_HEADER_SIZE + PDU_ADV_ADDRESS_SIZE :] == (
                     bytes(LOWER_CENTRAL_PUBLIC_ADDRESS) if directed else payloads[1]
                 )
@@ -3576,7 +3624,7 @@ async def multiple_legacy_and_extended_primary_advertising_sets(tester, *, numbe
         skip_empty=True,
     )
     assert directed or payloads[0] != payloads[1]
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
             1, [0, 1], [duration, duration], [0, 0]
         )
@@ -3596,10 +3644,10 @@ async def multiple_legacy_and_extended_primary_advertising_sets(tester, *, numbe
         tester.output.write(f'PRIMARY DATA generation={generation + 1} {payloads!r}\n')
         await _primary_set_events(tester, PRIMARY_ROUNDS[number][1], payloads)
     for handle in range(2):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [handle], [0], [0])
         )
-    await tester.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
+    await tester.ut.command(hci.HCI_LE_Clear_Advertising_Sets_Command())
 
 
 # Verify that each advertising event uses only its configured primary PDU type when
@@ -3644,7 +3692,7 @@ async def _decision_advertisement(tester, *, phy, mode, with_address, with_adi, 
     assert ('adi' in fields) == with_adi
     assert not {'target', 'sync', 'cte', 'acad'} & fields.keys()
     if with_address:
-        assert fields['address'] == bytes(DUT_ADDRESS)
+        assert fields['address'] == bytes(IUT_ADDRESS)
     channel, auxiliary, auxiliary_fields = await follow_auxiliary(
         tester, primary, fields
     )
@@ -3708,7 +3756,7 @@ async def decision_advertising_data_updates(
         0x80 | mode | (0x100 if with_address else 0) | (0x200 if with_adi else 0)
     )
     for flags, size in [(1, 6), (1, 7), (0, 5), (0, 8), (0, 0)]:
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_event_properties=properties,
                 primary_advertising_phy=phy,
@@ -3718,8 +3766,8 @@ async def decision_advertising_data_updates(
         if mode == AdvertisingMode.SCANNABLE:
             await set_extended_data(tester, b'\x01', response=True)
         data = generator.randbytes(size)
-        await tester.command(hci.HCI_LE_Set_Decision_Data_Command(0, flags, data))
-        await tester.command(extended_enable())
+        await tester.ut.command(hci.HCI_LE_Set_Decision_Data_Command(0, flags, data))
+        await tester.ut.command(extended_enable())
         await _decision_advertisement(
             tester,
             phy=phy,
@@ -3729,7 +3777,7 @@ async def decision_advertising_data_updates(
             data=bytes([flags]) + data,
         )
         updated = generator.randbytes(1)
-        await tester.command(hci.HCI_LE_Set_Decision_Data_Command(0, 0, updated))
+        await tester.ut.command(hci.HCI_LE_Set_Decision_Data_Command(0, 0, updated))
         await _decision_advertisement(
             tester,
             phy=phy,
@@ -3738,7 +3786,7 @@ async def decision_advertising_data_updates(
             with_adi=with_adi,
             data=b'\0' + updated,
         )
-        await tester.command(extended_enable(0))
+        await tester.ut.command(extended_enable(0))
         assert await tester.receive(37, phy=phy, duration_us=40_000) is None
 
 
@@ -3794,10 +3842,10 @@ async def decision_scannable_advertising(tester):
         Core Vol 6, Part B, 2.3.1.11 and 4.4.2.5.
     """
     data = random.Random(104).randbytes(8)
-    await tester.command(extended_parameters(advertising_event_properties=0x82))
+    await tester.ut.command(extended_parameters(advertising_event_properties=0x82))
     await set_extended_data(tester, b'\x01', response=True)
-    await tester.command(hci.HCI_LE_Set_Decision_Data_Command(0, 0, data))
-    await tester.command(extended_enable())
+    await tester.ut.command(hci.HCI_LE_Set_Decision_Data_Command(0, 0, data))
+    await tester.ut.command(extended_enable())
     channel, auxiliary, fields = await _decision_advertisement(
         tester,
         phy=Phy.LE_1M,
@@ -3846,8 +3894,8 @@ async def decision_advertising_default_data(tester):
         LL.TS.p28, DDI/ADV/BV-105-C, PDF pages 263-264, Figure 4.2-74;
         Core Vol 6, Part B, 2.3.1.11; Vol 4, Part E, 7.8.144.
     """
-    await tester.command(extended_parameters(advertising_event_properties=0x80))
-    await tester.command(extended_enable())
+    await tester.ut.command(extended_parameters(advertising_event_properties=0x80))
+    await tester.ut.command(extended_enable())
     await _decision_advertisement(
         tester,
         phy=Phy.LE_1M,
@@ -3871,12 +3919,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_device_discovery(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

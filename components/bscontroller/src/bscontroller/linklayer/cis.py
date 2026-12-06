@@ -446,7 +446,7 @@ class CisEvent:
         return cipher.aes.decrypt(nonce, payload, associated)
 
     async def _send(
-        self, channel: int, start_us: int, is_current: Callable[[], bool]
+        self, channel: int, start_us: int, wanted: Callable[[], bool]
     ) -> int | None:
         radio = self.connection.radio
         if start_us < radio.earliest_start_us(channel, self.tx.phy, transmit=True):
@@ -462,7 +462,7 @@ class CisEvent:
         end_us = start_us + self.tx.phy.airtime_us(
             PDU_HEADER_SIZE + len(data), self.tx.coding
         )
-        if not self.connection.link.resource.fits_radio(end_us):
+        if not self.connection.link.resource.grant.fits(end_us):
             return None
         packet = bytes([header, len(data)]) + data
         self.connection.link.trace(lambda: f'RADIO TX ch={channel} pdu={packet.hex()}')
@@ -477,8 +477,9 @@ class CisEvent:
             power_dbm=self.connection.controls.power.transmit_iso_power_dbm(
                 self.tx_power_phy
             ),
+            wanted=wanted,
         )
-        if not is_current():
+        if end_us is None or not wanted():
             return None
         if pdu is not None:
             if self._tx_sent:
@@ -492,13 +493,13 @@ class CisEvent:
         return end_us
 
     async def _receive(
-        self, channel: int, nominal: int, tolerance: int
+        self, channel: int, nominal: int, tolerance: int, wanted: Callable[[], bool]
     ) -> Received | None:
         link = self.connection.link
         start = max(link.now_us + 1, nominal - tolerance)
         until = nominal + tolerance + self.rx.phy.address_us
-        if link.resource.deadline_us is not None:
-            until = min(until, link.resource.deadline_us)
+        if (deadline := link.resource.grant.deadline_us) is not None:
+            until = min(until, deadline)
         if start >= until:
             return None
         return await link.radio.receive(
@@ -509,6 +510,7 @@ class CisEvent:
             crc_init=self.crc_init,
             phy=self.rx.phy,
             accept_bad_crc=True,
+            wanted=wanted,
         )
 
     def _accept(self, packet: Received) -> None:
@@ -560,11 +562,13 @@ class CisEvent:
     async def advance(
         self,
         *,
-        is_current: Callable[[], bool],
+        wanted: Callable[[], bool],
         on_established: Callable[[], None] | None = None,
     ) -> None:
-        """Run one subevent so different CISes may interleave on the same radio."""
-        if not is_current():
+        """Run one subevent, while ``wanted()``, so different CISes may interleave
+        on the same radio.
+        """
+        if not wanted():
             return
         if not self.subevent:
             self._open_event()
@@ -575,26 +579,29 @@ class CisEvent:
         ):
             channel = self._channels[self.subevent]
             if self.central:
-                end = await self._send(channel, nominal, is_current)
+                end = await self._send(channel, nominal, wanted)
                 if end is not None:
                     packet = await self._receive(
-                        channel, end + self.spacing_us, LL_RESPONSE_START_TOLERANCE_US
+                        channel,
+                        end + self.spacing_us,
+                        LL_RESPONSE_START_TOLERANCE_US,
+                        wanted,
                     )
-                    if packet is not None and is_current():
+                    if packet is not None and wanted():
                         self._accept(packet)
             else:
                 packet = await self._receive(
-                    channel, nominal, self._widening_us(nominal)
+                    channel, nominal, self._widening_us(nominal), wanted
                 )
-                if packet is not None and is_current():
+                if packet is not None and wanted():
                     self._accept(packet)
                     if not self.mic_failed:
                         await self._send(
-                            channel, packet.end_us + self.spacing_us, is_current
+                            channel, packet.end_us + self.spacing_us, wanted
                         )
-        if not is_current():
+        if not wanted():
             return
         if on_established is not None and self.established and not self.mic_failed:
             on_established()
-        if is_current():
+        if wanted():
             self._close_subevent()

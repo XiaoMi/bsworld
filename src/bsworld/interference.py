@@ -20,9 +20,6 @@ from dataclasses import dataclass
 
 from bs2g4phy import ChannelAttenuation, StaticAttenuation, TimedAttenuation
 from bs2g4phy.interference import (
-    BSIM_INTERFERENCE_MAX_WINDOWS,
-    SUPPORTED_INTERF_TYPES,
-    SUPPORTED_WLAN_CONFIG_SETS,
     BurstInterference,
     InterferenceSource,
     InterfType,
@@ -48,9 +45,6 @@ __all__ = [
     "InterfType",
     "PathEndpoint",
     "WlanConfigSet",
-    "SUPPORTED_INTERF_TYPES",
-    "SUPPORTED_WLAN_CONFIG_SETS",
-    "BSIM_INTERFERENCE_MAX_WINDOWS",
     "BurstInterference",
     "WlanInterference",
     "PlaybackInterference",

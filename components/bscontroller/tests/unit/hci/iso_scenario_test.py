@@ -3,13 +3,10 @@
 
 """BIG command lifetimes and ISO flow across the real H4 boundary."""
 
-import asyncio
-
 import pytest
 
 from bscontroller import hci
 from bscontroller.config import ControllerConfig
-from bscontroller.hci.transport import H4Parser, H4Server
 from bscontroller.linklayer import LL_SCA_50_PPM, ControlOpcode
 from bscontroller.linklayer.advertising_pdu import ExtendedPdu, SyncInfo
 from bscontroller.linklayer.api import CisEstablished
@@ -29,7 +26,7 @@ from bscontroller.linklayer.isoal import IsoalParameters, IsoSdu, IsoStatus
 from bscontroller.linklayer.pawr import acad_structures
 from bscontroller.radio.base import Phy, Received
 from tests.support import LE_EVENT_MASK_V1
-from tests.unit.hci.harness import PEERS, ErrorCode, HostSink
+from tests.unit.hci.harness import PEERS, ErrorCode
 from tests.unit.helpers import bis_info, extended_parameters
 from tests.unit.linklayer.air.harness import Air
 
@@ -389,83 +386,25 @@ def test_iso_output_fragmentation_respects_buffer_length_and_status(
     assert packets[-1].pb_flag == (2 if len(packets) == 1 else 3)
 
 
-def test_iso_output_sdu_crosses_socket_as_individual_h4_frames(configured, tmp_path):
-    """A small HCI buffer can split one received SDU into more than 128 frames.
-
-    Steps:
-        1. Open the Controller's Unix socket and deliver a 1024-octet SDU.
-        2. Parse all H4 frames received by the Host.
-
-    Expected:
-        - The Host receives all 129 frames in order and the socket remains open.
-    """
-    host = configured(ControllerConfig(iso_packet_length=8))
-    sdu = IsoSdu(4, bytes(range(256)) * 4, 12345)
-
-    async def exchange():
-        path = tmp_path / 'iso.sock'
-        async with H4Server(host.controller, path) as endpoint:
-            reader, writer = await asyncio.open_unix_connection(path)
-            try:
-                while endpoint.writer is None:
-                    await asyncio.sleep(0)
-                host.link.listener.on_iso_received(3, sdu)
-                sink = HostSink()
-                parser = H4Parser(sink)
-                while len(sink.received) < 129:
-                    chunk = await asyncio.wait_for(reader.read(4096), 2)
-                    assert chunk
-                    parser.feed_data(chunk)
-                assert not endpoint.finished.done()
-                return [hci.HCI_Packet.from_bytes(frame) for frame in sink.received]
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
-    frames = host.loop.run_until_complete(exchange())
-    assert [frame.pb_flag for frame in frames] == [0] + [1] * 127 + [3]
-    assert b''.join(frame.iso_sdu_fragment for frame in frames) == sdu.data
-
-
-def test_invalid_iso_headers_do_not_close_h4_session(host, tmp_path, caplog):
+def test_invalid_iso_headers_are_discarded_and_the_host_goes_on(host, caplog):
     """Discard an ISO frame with invalid fragment metadata (Vol 4, Part E, 5.4.5).
 
     Steps:
         Send fragments with short SDU or timestamp fields and a continuation
-        with a timestamp, then send HCI Reset on the same socket.
+        with a timestamp, then send HCI Reset.
 
     Expected:
-        Each invalid packet is logged. The first reply is Reset Command
-        Complete, and the socket remains connected.
+        Each invalid packet is logged without an error, and Reset completes.
     """
-
-    async def exchange():
-        path = tmp_path / 'iso.sock'
-        async with H4Server(host.controller, path) as endpoint:
-            reader, writer = await asyncio.open_unix_connection(path)
-            try:
-                for flags, data in (
-                    (0x00, b'abc'),
-                    (0x60, b'ab'),
-                    (0x60, bytes(6)),
-                    (0x50, bytes(4)),
-                ):
-                    writer.write(
-                        bytes((hci.HCI_ISO_DATA_PACKET, 1, flags, len(data), 0)) + data
-                    )
-                writer.write(bytes(hci.HCI_Reset_Command()))
-                await writer.drain()
-                reply = hci.HCI_Packet.from_bytes(
-                    await asyncio.wait_for(reader.readexactly(7), 2)
-                )
-                assert isinstance(reply, hci.HCI_Command_Complete_Event)
-                assert reply.command_opcode == hci.HCI_RESET_COMMAND
-                assert not endpoint.finished.done()
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
-    host.loop.run_until_complete(exchange())
+    for flags, data in (
+        (0x00, b'abc'),
+        (0x60, b'ab'),
+        (0x60, bytes(6)),
+        (0x50, bytes(4)),
+    ):
+        packet = bytes((hci.HCI_ISO_DATA_PACKET, 1, flags, len(data), 0)) + data
+        host.in_loop(host.controller.on_packet, packet)
+    host.cmd(hci.HCI_Reset_Command())
     assert caplog.text.count('ISO handle 0x0001: truncated SDU info') == 2
     assert caplog.text.count('ISO handle 0x0001: truncated timestamp') == 1
     assert caplog.text.count('ISO handle 0x0001: timestamp with PB=1') == 1

@@ -31,7 +31,7 @@ FRAME = b'12345'
 
 
 async def transmit(device, coding, times):
-    async with device.request(START):
+    async with device.request():
         await transmit_coded(
             device,
             FRAME,
@@ -50,16 +50,17 @@ async def transmit(device, coding, times):
 async def test_transmit_coded_sends_fec1_at_s8_and_fec2_at_the_selected_rate(
     endpoints, coding, ci
 ):
+    """FEC block 1 carries the access address; block 2 has none to acquire."""
     device, phy = endpoints
     times = []
-    segments = [(ci, START, FEC1_END, 8), (FRAME, FEC1_END, END, coding)]
+    segments = [(ci, START, FEC1_END, ADDRESS, 8), (FRAME, FEC1_END, END, 0, coding)]
 
     async with asyncio.timeout(1), asyncio.TaskGroup() as tasks:
         tasks.create_task(transmit(device, coding, times))
-        for payload, start, end, rate in segments:
+        for payload, start, end, address, rate in segments:
             assert await phy.receive(HEADER.size) == HEADER.pack(TX_V2_REQUEST)
             request = TX_V2.unpack(await phy.receive(TX_V2.size))
-            assert request[:5] == (start, end - 1, start, end - 1, ADDRESS)
+            assert request[:5] == (start, end - 1, start, end - 1, address)
             assert request[7:] == (Modulation.LE_CODED, 512, 1024, rate, len(payload))
             assert await phy.receive(len(payload)) == payload
             await phy.send(HEADER.pack(TX_END) + TIME.pack(end - 1))
@@ -92,7 +93,7 @@ async def test_receive_coded_uses_ci_to_set_up_the_prelocked_reception(
     until, deadline, address_end = 800, 750, 435
 
     async def receive():
-        async with device.request(START):
+        async with device.request():
             return await receive_coded(
                 device,
                 start_us=START,

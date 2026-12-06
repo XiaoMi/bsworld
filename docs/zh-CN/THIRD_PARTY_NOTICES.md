@@ -27,7 +27,7 @@ BSWorld 使用 BabbleSim 上游源码及各组件的许可证文件。
 ## Bumble
 
 - 源码：https://github.com/google/bumble
-- 用途：[Bumble 测试对端](../../tests/integration/uml/bumble_peer.py)和 [BSController 示例](../../components/bscontroller/samples/README.md)使用的 Python 蓝牙 Host 协议栈
+- 用途：[BSWorld 的 Bumble Host](../../src/bsworld/bumble.py)、[Bumble 测试对端](../../tests/integration/uml/bumble_peer.py)和 [BSController 示例](../../components/bscontroller/samples/README.md)使用的 Python 蓝牙 Host 协议栈
 - 许可证：Apache License 2.0
 
 BSWorld 使用 Bumble 公开的 Python 和 HCI transport API。

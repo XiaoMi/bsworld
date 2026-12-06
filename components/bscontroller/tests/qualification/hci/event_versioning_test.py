@@ -8,20 +8,19 @@ import pytest
 from bscontroller import hci
 from bscontroller.linklayer import LL_PERIODIC_INTERVAL_UNIT_US
 from tests.qualification import security
+from tests.qualification.air_tester import ADVERTISING_EVENT_US
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
     procedure_cases,
     verify_case,
 )
+from tests.qualification.hci_tester import create_connection, create_sync
+from tests.qualification.packets import LOWER_PERIPHERAL_PUBLIC_ADDRESS, PEER_ADDRESS
 from tests.qualification.peer import establish, host_send
 from tests.qualification.periodic import (
+    PeriodicAdvertiser,
     scan_periodic_advertiser,
-)
-from tests.qualification.tester import (
-    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    create_connection,
-    create_sync,
 )
 from tests.qualification.transfer import SERVICE_DATA, TransferSession, lower_train
 
@@ -57,7 +56,9 @@ CONNECTION_EVENTS = (
 
 def _version_events(tester, family):
     events = []
-    while (event := tester.take(lambda event: isinstance(event, family))) is not None:
+    while (
+        event := tester.ut.take(lambda event: isinstance(event, family))
+    ) is not None:
         events.append(event)
     return events
 
@@ -87,13 +88,16 @@ def _periodic_reports(tester, handle, sent, *, expected):
     return bool(events)
 
 
-async def _le_versions(tester, family, *, v1, v2):
+async def _le_versions(tester, family, *, v1, v2, serving=()):
     mask = (1 << 64) - 1
     for enabled, event_type in zip((v1, v2), family):
         mask &= ~(1 << (event_type.subevent_code - 1))
         if enabled:
             mask |= 1 << (event_type.subevent_code - 1)
-    await tester.command(hci.HCI_LE_Set_Event_Mask_Command(mask.to_bytes(8, 'little')))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Event_Mask_Command(mask.to_bytes(8, 'little')),
+        serving=serving,
+    )
 
 
 async def encryption_change_versions(tester, *, central):
@@ -150,13 +154,15 @@ async def encryption_change_versions(tester, *, central):
         general = (1 << 64) - 1
         if not v1:
             general &= ~(1 << (hci.HCI_ENCRYPTION_CHANGE_EVENT - 1))
-        await tester.command(
-            hci.HCI_Set_Event_Mask_Command(general.to_bytes(8, 'little'))
+        await tester.ut.command(
+            hci.HCI_Set_Event_Mask_Command(general.to_bytes(8, 'little')),
+            serving=(link,),
         )
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_Set_Event_Mask_Page_2_Command(
                 (ENCRYPTION_CHANGE_V2_MASK if v2 else 0).to_bytes(8, 'little')
-            )
+            ),
+            serving=(link,),
         )
         await security.exchange_security_features(link, ping=False)
         for _ in range(
@@ -231,8 +237,8 @@ async def periodic_sync_established_versions(tester):
     train = await scan_periodic_advertiser(tester)
     for v1, v2 in ((True, True), (False, True), (True, False)):
         await _le_versions(tester, SYNC_EVENTS, v1=v1, v2=v2)
-        await tester.command(create_sync(sync_timeout=200))
-        await tester.command(
+        await tester.ut.command(create_sync(sync_timeout=200))
+        await tester.ut.command(
             hci.HCI_LE_Periodic_Advertising_Create_Sync_Cancel_Command()
         )
         await train.announce(tester)
@@ -240,7 +246,7 @@ async def periodic_sync_established_versions(tester):
         event = _version_result(tester, SYNC_EVENTS, SYNC_EVENTS[1 if v2 else 0])
         assert event.status == ErrorCode.OPERATION_CANCELLED_BY_HOST_ERROR
         assert event.sync_handle == 0
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 async def periodic_report_versions(tester):
@@ -280,17 +286,25 @@ async def periodic_report_versions(tester):
         and settling note; PDF/printed 376-377; source [17] 7.7.65.15.
     """
     train = await scan_periodic_advertiser(tester)
-    await tester.command(create_sync(sync_timeout=200))
-    await train.announce(tester)
-    await train.transmit(tester, b'setup')
-    sync = await tester.event(SYNC_EVENTS[0])
+    # The Lower Tester announces and transmits the train until the IUT
+    # synchronizes: a scanning IUT listens on one channel at a time.
+    advertiser = PeriodicAdvertiser(
+        train, tester.radio.now_us, ADVERTISING_EVENT_US, address=PEER_ADDRESS
+    )
+    await tester.ut.command(create_sync(sync_timeout=200))
+    await advertiser.transmit(tester, b'setup')
+    sync = await tester.ut.event(SYNC_EVENTS[0], serving=(advertiser,))
     assert sync.status == ErrorCode.SUCCESS
-    _version_result(tester, REPORT_EVENTS, REPORT_EVENTS[0])
+    advertiser.stop()
+    setup = _version_events(tester, REPORT_EVENTS)
+    assert setup and all(type(report) is REPORT_EVENTS[0] for report in setup)
     sent = {b'setup'}
     for v1, v2 in ((True, True), (False, True), (True, False)):
         await _le_versions(tester, REPORT_EVENTS, v1=v1, v2=v2)
         expected = REPORT_EVENTS[1 if v2 else 0]
         seen = False
+        # The IUT stays synchronized while the Upper Tester sets the masks.
+        train.next_free_event(tester)
         for index in range(MASK_SETTLING_EVENTS):
             data = bytes([v1, v2, index])
             sent.add(data)
@@ -299,10 +313,10 @@ async def periodic_report_versions(tester):
             if seen:
                 break
         assert seen, 'no report within 50 periodic advertising events'
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(sync.sync_handle)
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 async def sync_transfer_received_versions(tester):
@@ -360,7 +374,7 @@ async def sync_transfer_received_versions(tester):
     session = TransferSession(tester, link, lower_train(link), mode='silent')
     period_us = session.train.interval * LL_PERIODIC_INTERVAL_UNIT_US
     for index, (v1, v2) in enumerate(((True, True), (False, True), (True, False))):
-        await _le_versions(tester, TRANSFER_EVENTS, v1=v1, v2=v2)
+        await _le_versions(tester, TRANSFER_EVENTS, v1=v1, v2=v2, serving=(link,))
         if not index:
             await session.command(
                 hci.HCI_LE_Set_Periodic_Advertising_Sync_Transfer_Parameters_Command(
@@ -428,11 +442,11 @@ async def central_connection_complete_versions(tester):
         ((legacy,), legacy),
     ):
         mask = sum(1 << (kind.subevent_code - 1) for kind in enabled)
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Event_Mask_Command(mask.to_bytes(8, 'little'))
         )
-        await tester.command(create_connection())
-        await tester.command(hci.HCI_LE_Create_Connection_Cancel_Command())
+        await tester.ut.command(create_connection())
+        await tester.ut.command(hci.HCI_LE_Create_Connection_Cancel_Command())
         event = _version_result(tester, CONNECTION_EVENTS, expected)
         if event is not None:
             assert event.status == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
@@ -524,12 +538,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_event_versioning(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

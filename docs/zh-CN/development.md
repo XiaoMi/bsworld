@@ -2,7 +2,7 @@
 
 [English](../development.md) | 简体中文
 
-本文面向修改 BSWorld 的开发者，说明各测试套件覆盖哪些代码、代码和文档规范，以及 CI 和发布流程。按 [README](README.md#安装) 准备源码检出目录和 BabbleSim，下面的命令都在仓库根目录、激活 `.venv` 后运行。
+按 [README](README.md#安装) 准备源码检出目录和 BabbleSim，下面的命令都在仓库根目录、激活 `.venv` 后运行。
 
 ## 测试
 
@@ -15,6 +15,8 @@
 | 组件 | 在 `components/<name>` 中运行 `pytest` | 见 [BS2G4PHY](../../components/bs2g4phy/README.md#develop-from-source)、[BSClock](../../components/bsclock/README.md#develop-from-source)、[BSController](../../components/bscontroller/README.md#develop-from-source) 和 [BSUML](../../components/bsuml/README.md#develop-from-source) |
 
 不加 `--require-integration` 时，缺少内核、根文件系统或 Host 程序的 UML 用例会被跳过。加上后，任何集成用例被跳过都会让本次运行失败。
+
+BSWorld 的 Guest 适配层、Virtio Bluetooth 和控制台设备，以及它在 BabbleSim 时钟上的调度位于 [src/bsworld/uml](../../src/bsworld/uml)；time-travel 日历和 vhost-user 后端位于 [BSUML](../../components/bsuml/README.md)。它们的单元测试无需内核即可运行：`pytest tests/unit/uml`，以及在 `components/bsuml` 中运行 `pytest`。
 
 统计单元测试对 `src/bsworld` 的覆盖率，包括分支覆盖率：
 
@@ -54,6 +56,8 @@ ruff format .
 
 其他文档只有英文版，包括 `components/` 下的全部文档。
 
+修改调度或资源归属时，请阅读[仿真架构](architecture.md)。
+
 ## CI
 
 针对 `main` 的 Pull Request 和向 `main` 的推送会运行以下工作流。
@@ -61,9 +65,9 @@ ruff format .
 | 工作流 | 运行内容 |
 |---|---|
 | `Checks` | Ruff、`tests/unit`，以及 BSClock、BS2G4PHY 和 BSUML 的测试 |
-| `BSController` | BSController 的 lint 和单元测试、基于 BabbleSim 的 HCI 和链路层测试、Bumble 示例，以及两次共存示例运行，两次的抓包必须一致 |
+| `BSController` | BSController 的 lint 和单元测试、基于 BabbleSim 的 HCI 和链路层测试、BSClock 和 BS2G4PHY 的 PHY 集成测试，以及 Bumble 示例 |
 | `UML image` | 构建 Docker 镜像并在其中运行 `tests/integration` 和 BSUML 示例。将报告、日志和抓包上传为 `bsworld-results-uml-<run-id>-<attempt>`，保留 14 天。 |
-| `PyPI` | 构建各组件的发行包，并运行 `twine check --strict` |
+| `PyPI` | 构建各组件的发行包并运行 `twine check --strict`，然后把所有 wheel 安装到同一个干净环境中，运行 `pip check` 并导入每个包 |
 
 ## 发布
 
@@ -77,6 +81,6 @@ ruff format .
 | `bsuml-v<version>` | 将 `bsuml` 发布到 PyPI |
 | `v<version>` | 给 CI 为该标签对应提交构建的 Docker 镜像加上此标签 |
 
-组件标签必须与该组件 `pyproject.toml` 中的 `version` 一致，包从 `pypi-<package>` 环境发布。PyPI 不接受已存在的版本号，所以组件的代码或 README 有改动时，发布前要先升版本号。
+组件标签必须与该组件 `pyproject.toml` 中的 `version` 一致，包从 `pypi-<package>` 环境发布。PyPI 不接受已存在的版本号，所以组件的代码或 README 有改动时，发布前要先升版本号。BSClock 依赖 BS2G4PHY，BSController 依赖这两者：BSClock 需要 BS2G4PHY 的新版本时先发布 BS2G4PHY，BSController 需要它们的新版本时先发布这两个组件。
 
 `v<version>` 发布需要 `sha-<commit>` 镜像。该提交在 `main` 上通过 CI 后，这个镜像才会存在。

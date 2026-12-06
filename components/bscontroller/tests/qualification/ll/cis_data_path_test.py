@@ -14,13 +14,20 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.cis import disconnect_cis, establish_peer_cis
+from tests.qualification.cis import (
+    disconnect_cis,
+    establish_peer_cis,
+    host_stream,
+    resume_stream,
+)
 from tests.qualification.iso import (
     data_path,
     expect_iso_credits,
-    iso_packet,
-    send_iso_sdu,
+    random_sdu,
+    sdu_packets,
 )
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
+from tests.qualification.upper_tester import send as send_packets
 
 MAX_PDU = 251
 NESN = 0x04
@@ -29,7 +36,7 @@ NPI = 0x40
 
 
 def _take_iso(tester, handle):
-    return tester.take(
+    return tester.ut.take(
         lambda event: isinstance(event, hci.HCI_IsoDataPacket)
         and event.connection_handle == handle
     )
@@ -73,9 +80,10 @@ async def send_unidirectional(tester, *, central):
         the IUT as Peripheral.
 
     Test Steps:
-        1. Send an HCI ISO SDU before the next first subevent.
+        1. Send an HCI ISO SDU at a scheduled IUT time and serve the first
+           subevent after delivery.
         2. Exchange the CIS data PDU and the Lower Tester's NULL PDU in
-           Central-then-Peripheral order.
+           Central-then-Peripheral order, with that event's sequence bits.
 
     Expected Outcome:
         The Lower Tester receives identical data with LLID=0, NPI=0 and
@@ -86,8 +94,8 @@ async def send_unidirectional(tester, *, central):
         LL.TS.p28, 4.10.5.10, LL/CIS/CEN/BV-45-C and LL/CIS/PER/BV-33-C,
         Tables 4.10-60 to 4.10-62.
     """
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
-    _, air, event = await establish_peer_cis(
+    buffers = await tester.ut.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    link, air, event = await establish_peer_cis(
         tester,
         central=central,
         interval_us=100_000,
@@ -95,20 +103,25 @@ async def send_unidirectional(tester, *, central):
         sdu_sizes=(MAX_PDU, 0) if central else (0, MAX_PDU),
     )
     handle = event.connection_handle
-    await data_path(tester, handle, 0)
+    await data_path(tester, handle, 0, serving=(link, air))
     payload = bytes(range(MAX_PDU))
-    pending = await send_iso_sdu(tester, handle, 0, payload, buffers)
-    parity = air.counter & 1
-    if central:
+    fragments = tuple(sdu_packets(handle, 0, payload, buffers))
+    assert len(fragments) <= buffers.total_num_iso_data_packets
+    run = tester.ut.perform(send_packets, *map(bytes, fragments))
+    skipped = max(0, (run.at_us - air.nominal_us) // air.interval_us + 1)
+    expected_counter = air.counter + skipped
 
-        def header(packet):
-            return NPI | _acknowledge(packet)
-    else:
-        header = NPI | (parity * NESN)
-    pdu = (await air.exchange(header=header)).pdu
-    assert pdu[0] & (0x03 | NPI | SN | NESN) == parity * SN
+    def header(packet):
+        if central:
+            return _acknowledge(packet)
+        return (air.counter & 1) * NESN
+
+    counter, packet = await air.until_payload(header=header)
+    assert counter == expected_counter, (run.at_us, expected_counter, counter)
+    pdu = packet.pdu
+    assert pdu[0] & (0x03 | NPI | SN | NESN) == (counter & 1) * SN
     assert pdu[1] == len(payload) and pdu[2:] == payload
-    await expect_iso_credits(tester, handle, pending)
+    await expect_iso_credits(tester, handle, len(fragments), serving=(link, air))
 
 
 async def receive_unidirectional(tester, *, central):
@@ -135,7 +148,7 @@ async def receive_unidirectional(tester, *, central):
         LL.TS.p28, 4.10.5.11, LL/CIS/CEN/BV-46-C and LL/CIS/PER/BV-34-C,
         Tables 4.10-63 to 4.10-65.
     """
-    _, air, event = await establish_peer_cis(
+    link, air, event = await establish_peer_cis(
         tester,
         central=central,
         interval_us=100_000,
@@ -143,7 +156,7 @@ async def receive_unidirectional(tester, *, central):
         sdu_sizes=(0, MAX_PDU) if central else (MAX_PDU, 0),
     )
     handle = event.connection_handle
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 1, serving=(link, air))
     payload = bytes(range(MAX_PDU))
     counter = air.counter
     delivery_us = air.nominal_us + event.cis_sync_delay
@@ -157,18 +170,23 @@ async def receive_unidirectional(tester, *, central):
     ]
 
 
-async def _sample_directions(tester, air, event, *, from_host, to_host):
-    """Compare fifty independently generated Host and Lower Tester SDUs."""
+async def _sample_directions(tester, air, event, source, *, from_host, to_host):
+    """Count fifty events of Host and Lower Tester SDUs.
+
+    The Host feeds ``source`` in either case. With ``from_host``, the count
+    starts when the first Host SDU reaches the air: HCI defines no latency.
+    """
     handle = event.connection_handle
     sent = received = 0
     expected = {}
     rng = random.Random(air.counter)
-    for _ in range(50):
+    events = 0
+    deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+    while events < 50:
         sequence = air.counter & 1
         delivery_us = air.nominal_us + event.cis_sync_delay
-        from_iut, to_iut = rng.randbytes(32), rng.randbytes(32)
+        to_iut = rng.randbytes(32)
         expected[air.counter] = to_iut
-        tester.send(bytes(iso_packet(handle, air.counter, from_iut)))
         if air.link.central:
 
             def header(packet):
@@ -179,7 +197,7 @@ async def _sample_directions(tester, air, event, *, from_host, to_host):
         if packet is not None and packet.pdu[2:]:
             assert from_host
             assert packet.pdu[0] & (0x03 | NPI) == 0
-            assert packet.pdu[2:] == from_iut
+            source.take(packet.pdu[2:])
             sent += 1
         # Allow for the Peripheral's SDU synchronization reference at the
         # end of a CIS event with this unframed FT=1 configuration.
@@ -190,6 +208,10 @@ async def _sample_directions(tester, air, event, *, from_host, to_host):
                 assert counter in expected, f'unexpected ISO SDU sequence {counter}'
                 assert output == expected.pop(counter)
                 received += 1
+        if from_host and not sent:
+            assert tester.radio.now_us < deadline, 'no Host SDU within 1 s'
+            continue
+        events += 1
     return sent, received
 
 
@@ -226,27 +248,38 @@ async def configure_one_direction_at_a_time(tester, *, central):
             tester, central=central, link=link, test_nse=1
         )
         handle = event.connection_handle
-        await data_path(tester, handle, direction)
-        air.skip_elapsed()
+        await data_path(tester, handle, direction, serving=(link, air))
+        source = await host_stream(air, handle, random_sdu(air.counter + 1, 32))
         sent, received = await _sample_directions(
-            tester, air, event, from_host=direction == 0, to_host=direction == 1
+            tester,
+            air,
+            event,
+            source,
+            from_host=direction == 0,
+            to_host=direction == 1,
         )
         if direction == 0:
             assert sent >= 48 and received == 0
         else:
             assert sent == 0 and received >= 48
-        await data_path(tester, handle, 1 - direction)
-        air.skip_elapsed()
+            # The IUT discarded the SDUs sent without an input path.
+            await source.stop()
+        await data_path(tester, handle, 1 - direction, serving=(link, air))
+        if direction == 1:
+            source = await host_stream(air, handle, random_sdu(air.counter + 1, 32))
+        resume_stream(air, source)
         sent, received = await _sample_directions(
-            tester, air, event, from_host=True, to_host=True
+            tester, air, event, source, from_host=True, to_host=True
         )
         if direction == 0:
             assert sent >= 48 and received > 0
         else:
             assert sent > 0 and received >= 48
-        await disconnect_cis(tester, link, handle)
+        # The IUT sends the queued SDUs before the CIS closes.
+        await source.stop()
+        await disconnect_cis(tester, link, handle, air)
         if central:
-            await tester.command(hci.HCI_LE_Remove_CIG_Command(1))
+            await tester.ut.command(hci.HCI_LE_Remove_CIG_Command(1), serving=(link,))
 
 
 async def receive_variable_pdu_sizes(tester, *, central):
@@ -275,11 +308,11 @@ async def receive_variable_pdu_sizes(tester, *, central):
         LL.TS.p28, 4.10.5.17, LL/CIS/CEN/BV-62-C and LL/CIS/PER/BV-53-C,
         Table 4.10-76.
     """
-    _, air, event = await establish_peer_cis(
+    link, air, event = await establish_peer_cis(
         tester, central=central, receive_only=True, test_nse=4, offset_us=2500
     )
     handle = event.connection_handle
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 1, serving=(link, air))
     air.skip_elapsed()
     while air.subevent:
         await air.exchange(expect_rx=None)
@@ -365,12 +398,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
-    collect_cases(PROCEDURES, radio_cases=PROCEDURES, radio=True),
+    collect_cases(PROCEDURES),
 )
 async def test_cis_data_path(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

@@ -2,11 +2,11 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Link backend selection; HCI decoding and responses belong to Controller."""
+"""The Controller's radio backend: its Link Layer, LE features and commands."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, NoReturn
 
 from bscontroller import hci
 from bscontroller.hci.capabilities import HCI_SUPPORTED_STATE_MASK
@@ -19,21 +19,6 @@ from bscontroller.radio.base import Radio
 if TYPE_CHECKING:
     from bscontroller.address import Address
     from bscontroller.hci.controller import Controller
-
-
-class ControllerBackend(Protocol):
-    @property
-    def supported_commands(self) -> frozenset[int]: ...
-
-    @property
-    def lmp_features(self) -> hci.LmpFeatureMask: ...
-
-    @property
-    def le_states(self) -> bytes: ...
-
-    def bind(
-        self, controller: Controller, address: Address
-    ) -> LeControllerProcedures: ...
 
 
 class RadioBackend:
@@ -242,6 +227,10 @@ class RadioBackend:
         if self._link is None:
             raise RuntimeError('bind the backend before accessing its radio link')
         return self._link
+
+    async def run(self) -> NoReturn:
+        """Run the radio's Link Layer until cancelled."""
+        await self.link.run()
 
     def bind(self, controller: Controller, address: Address) -> LeControllerProcedures:
         if self._link is not None:

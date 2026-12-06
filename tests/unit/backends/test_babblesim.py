@@ -12,30 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
+from bsclock import BabbleSimClock
+from bscontroller import RadioController
 from tests.unit.helpers import make_env
 
 from bsworld.backends.babblesim import BabbleSimBackend
-from bsworld.devices import BSController
 from bsworld.errors import BSWorldSetupError
 from bsworld.interference import StaticAttenuation, TimedAttenuation
 from bsworld.topology import BluetoothTopology
 
 
-async def test_start_reports_missing_phy_as_setup_error(tmp_path):
-    backend = BabbleSimBackend(make_env(tmp_path), "sim", socket_dir=tmp_path)
-    backend.add_controller()
+def _backend(tmp_path):
+    return BabbleSimBackend(
+        make_env(tmp_path), "sim", socket_dir=tmp_path, log_dir=tmp_path / "log"
+    )
+
+
+def test_start_reports_missing_phy_as_setup_error(tmp_path):
+    backend = _backend(tmp_path)
+    backend.add_controller(snoop_dir=tmp_path)
 
     with pytest.raises(BSWorldSetupError, match="bs_2G4_phy_v1"):
-        await backend.start()
+        backend.start()
 
 
-async def test_start_attaches_controllers_and_resolves_topology_paths(
-    tmp_path, monkeypatch
-):
+def test_start_attaches_controllers_and_resolves_topology_paths(tmp_path, monkeypatch):
     topo = BluetoothTopology(make_env(tmp_path), "sim", tmp_path / "log")
     first = topo.add_controller()
     interferer = topo.add_burst_interference(2402.0)
@@ -45,45 +48,61 @@ async def test_start_attaches_controllers_and_resolves_topology_paths(
         timed_paths=[TimedAttenuation(interferer, second, [0, 1_000], [60.0, 49.0])],
     )
     events = []
-    clock = SimpleNamespace(now_us=0)
 
-    async def enter(simulation):
+    def enter(simulation):
         events.append("PHY started")
-        assert simulation.clock_dev_id == 2
         assert simulation.channel.static_paths == [StaticAttenuation(0, 1, 55.0)]
         assert simulation.channel.timed_paths == [
             TimedAttenuation(3, 1, [0, 1_000], [60.0, 49.0])
         ]
         return simulation
 
-    async def synchronize(simulation):
+    def synchronize(simulation):
         events.append("synchronized")
-        return clock
 
-    async def start(controller, *, ellisys_capture):
-        assert ellisys_capture is not None
-        events.append(controller.controller_dev_id)
+    def start(controller, endpoint):
+        assert controller.ellisys_capture is not None
+        events.append(endpoint.dev_id)
 
-    async def finish(simulation, *_):
-        assert (simulation.log_dir / "ellisys.bttrp").is_file()
+    def finish(simulation, *_):
         events.append("PHY stopped")
 
-    monkeypatch.setattr("bs2g4phy.PhySimulation.__aenter__", enter)
-    monkeypatch.setattr("bs2g4phy.PhySimulation.__aexit__", finish)
+    monkeypatch.setattr("bs2g4phy.PhySimulation.__enter__", enter)
+    monkeypatch.setattr("bs2g4phy.PhySimulation.__exit__", finish)
     monkeypatch.setattr("bs2g4phy.PhySimulation.synchronize", synchronize)
-    monkeypatch.setattr(BSController, "start", start)
+    monkeypatch.setattr(RadioController, "start", start)
+    monkeypatch.setattr(
+        BabbleSimClock,
+        "connect",
+        lambda clock: events.append(f"clock {clock.dev_id} connected"),
+    )
+    monkeypatch.setattr(
+        BabbleSimClock, "synchronize", lambda clock: events.append("first grant")
+    )
     backend = topo.bsim
     try:
-        assert await backend.start() is clock
+        assert isinstance(backend.start(), BabbleSimClock)
         with pytest.raises(RuntimeError, match="layout is frozen"):
-            backend.add_controller()
+            backend.add_controller(snoop_dir=tmp_path)
     finally:
-        await backend.finish()
+        backend.finish()
 
-    assert events == ["PHY started", 0, 1, "synchronized", "PHY stopped"]
+    assert (backend._simulation.log_dir / "ellisys.bttrp").is_file()
+    # The clock joins after the Controllers, and its first grant follows the
+    # registration of every participant. Its device ID follows the Controllers
+    # and precedes the interferer.
+    assert events == [
+        "PHY started",
+        0,
+        1,
+        "clock 2 connected",
+        "synchronized",
+        "first grant",
+        "PHY stopped",
+    ]
 
 
-async def test_channel_rejects_reference_from_another_topology(tmp_path):
+def test_channel_rejects_reference_from_another_topology(tmp_path):
     env = make_env(tmp_path)
     topo = BluetoothTopology(env, "sim", tmp_path / "log")
     peer = topo.add_controller()
@@ -93,39 +112,25 @@ async def test_channel_rejects_reference_from_another_topology(tmp_path):
     topo.set_channel_attenuation(static_paths=[StaticAttenuation(foreign, peer, 55)])
 
     with pytest.raises(ValueError, match="outside the topology"):
-        await topo.bsim.start()
+        topo.bsim.start()
 
 
 def test_invalid_controller_configuration_does_not_reserve_a_device(tmp_path):
-    backend = BabbleSimBackend(make_env(tmp_path), "sim", socket_dir=tmp_path)
+    backend = _backend(tmp_path)
 
     with pytest.raises(ValueError, match="controller address"):
-        backend.add_controller(public_address="invalid")
+        backend.add_controller(snoop_dir=tmp_path, public_address="invalid")
 
-    assert backend.add_controller().controller_dev_id == 0
-
-
-async def test_stop_controllers_reports_all_shutdown_failures(tmp_path, monkeypatch):
-    backend = BabbleSimBackend(make_env(tmp_path), "sim", socket_dir=tmp_path)
-    errors = [RuntimeError("worker failed"), OSError("capture failed")]
-    for error in errors:
-        controller = backend.add_controller()
-        monkeypatch.setattr(controller, "stop", AsyncMock(side_effect=error))
-
-    with pytest.raises(ExceptionGroup) as caught:
-        await backend.stop_controllers()
-
-    assert list(caught.value.exceptions) == errors
+    assert backend.add_controller(snoop_dir=tmp_path).controller_dev_id == 0
 
 
 def test_allocating_a_controller_assigns_its_capture_paths(tmp_path):
-    env = make_env(tmp_path)
-    backend = BabbleSimBackend(env, "sim", socket_dir=tmp_path)
+    backend = _backend(tmp_path)
 
-    default = backend.add_controller()
-    located = backend.add_controller(snoop_dir=tmp_path / "python" / "bumble")
+    first = backend.add_controller(snoop_dir=tmp_path / "controllers")
+    second = backend.add_controller(snoop_dir=tmp_path / "python" / "bumble")
 
-    assert default.hci_snoop_file == env.log_dir / "controllers" / "hci0.snoop"
-    assert default.rf_pcap_file == env.log_dir / "controllers" / "radio0.pcapng"
-    assert located.hci_snoop_file == tmp_path / "python" / "bumble" / "hci1.snoop"
-    assert located.rf_pcap_file == tmp_path / "python" / "bumble" / "radio1.pcapng"
+    assert first.hci_snoop_file == tmp_path / "controllers" / "hci0.snoop"
+    assert first.rf_pcap_file == tmp_path / "controllers" / "radio0.pcapng"
+    assert second.hci_snoop_file == tmp_path / "python" / "bumble" / "hci1.snoop"
+    assert second.rf_pcap_file == tmp_path / "python" / "bumble" / "radio1.pcapng"

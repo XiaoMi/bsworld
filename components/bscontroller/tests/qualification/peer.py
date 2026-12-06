@@ -15,11 +15,13 @@ from bscontroller.linklayer import (
     LL_ADV_PRIMARY_CHANNELS,
     LL_CONN_AUX_WINDOW_DELAY_CODED_US,
     LL_CONN_AUX_WINDOW_DELAY_UNCODED_US,
+    LL_CONN_ESTABLISHMENT_EVENTS,
     LL_CONN_INTERVAL_UNIT_US,
     LL_DATA_CHANNEL_COUNT,
     LL_EVENT_COUNTER_MASK,
     LL_IFS_US,
     LL_INSTANT_MIN_LISTENING_EVENTS,
+    LL_SUPERVISION_TIMEOUT_UNIT_US,
     PDU_ADV_ADDRESS_SIZE,
     PDU_ADV_ADDRESSES_END,
     PDU_ADV_CHSEL_MASK,
@@ -41,18 +43,30 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import PHY_CODED_S8_FACTOR, Phy
-from tests.qualification.tester import (
-    DUT_ADDRESS,
-    PEER_ADDRESS,
-    LinkParameters,
-    adv_pdu,
+from tests.qualification.air_tester import (
+    ADVERTISING_EVENT_US,
+    ROLE_LEAD_US,
+    receive_extended,
+)
+from tests.qualification.hci_tester import (
     create_connection,
-    csa2_channel,
     extended_enable,
     extended_parameters,
     legacy_parameters,
-    receive_extended,
+)
+from tests.qualification.packets import (
+    IUT_ADDRESS,
+    PEER_ADDRESS,
+    LinkParameters,
+    adv_pdu,
+    airtime_us,
+    csa2_channel,
     request_pdu,
+)
+from tests.qualification.upper_tester import (
+    CONNECTION_COMPLETE,
+    HCI_REPLY_TIMEOUT_US,
+    PROCEDURE_TIMEOUT_US,
 )
 
 AdvType = hci.HCI_LE_Set_Advertising_Parameters_Command.AdvertisingType
@@ -105,19 +119,26 @@ async def host_send(
         else hci.HCI_ACL_PB_FIRST_NON_FLUSHABLE
     )
     await tester.wait(0)
-    tester.send(bytes(hci.HCI_AclDataPacket(link.handle, boundary, 0, len(data), data)))
+    run = tester.ut.send(
+        bytes(hci.HCI_AclDataPacket(link.handle, boundary, 0, len(data), data))
+    )
     received = b''
-    fragments = 0
-    for attempt in range(32):
+    fragments = events = 0
+    # The Lower Tester sends its data in the first event.
+    peer = peer_data
+    # The IUT gets 32 events from the time its Host sends the data.
+    while len(received) < len(data) and events < 32:
+        events += link.anchor >= run.at_us
         sn = link.nesn
         packet = await link.exchange(
-            peer_data if peer_data is not None and not attempt else b'',
+            peer or b'',
             llid=(
-                LlId.CONTINUATION
-                if peer_continuation or peer_data is None or attempt
-                else LlId.START
+                LlId.START
+                if peer is not None and not peer_continuation
+                else LlId.CONTINUATION
             ),
         )
+        peer = None
         if packet.pdu[0] & PDU_DATA_LLID_MASK != LlId.CONTROL and packet.pdu[1]:
             assert int(bool(packet.pdu[0] & PDU_DATA_SN_MASK)) == sn
             assert packet.pdu[0] & PDU_DATA_LLID_MASK == (
@@ -125,11 +146,11 @@ async def host_send(
             )
             received += packet.pdu[PDU_HEADER_SIZE:]
             fragments += 1
-        if len(received) == len(data):
-            break
     assert received == data
     await link.exchange()
-    event = await tester.event(hci.HCI_Number_Of_Completed_Packets_Event)
+    event = await link.serve(
+        until=tester.ut.reported(hci.HCI_Number_Of_Completed_Packets_Event)
+    )
     assert event.connection_handles == [
         link.handle
     ] and event.num_completed_packets == [1]
@@ -163,7 +184,7 @@ async def received_acl(tester, link, data, continuation):
     received = bytearray()
     start_seen = continuation
     while True:
-        event = await tester.event(hci.HCI_AclDataPacket)
+        event = await link.serve(until=tester.ut.reported(hci.HCI_AclDataPacket))
         assert event.connection_handle == link.handle
         assert event.bc_flag == 0 and event.data_total_length == len(event.data)
         if event.pb_flag == hci.HCI_ACL_PB_FIRST_FLUSHABLE:
@@ -188,15 +209,55 @@ async def exchange_features(link, features):
     await link.exchange()
 
 
-async def exchange_feature_page(link, bits, *, page=1, maximum=1):
-    """Have the Lower Tester provide an extended feature page to the IUT."""
-    request = bytes((Opcode.LL_FEATURE_EXT_REQ, maximum, page)) + bits.to_bytes(
-        24, 'little'
-    )
+async def exchange_feature_page(link, bits):
+    """Have the Lower Tester provide extended feature page 1 to the IUT."""
+    # Max_Page and Page are both 1.
+    request = bytes((Opcode.LL_FEATURE_EXT_REQ, 1, 1)) + bits.to_bytes(24, 'little')
     reply = await link.control(Opcode.LL_FEATURE_EXT_RSP, request)
-    assert len(reply) == len(request) and reply[1] >= page and reply[2] == page
+    assert len(reply) == len(request) and reply[1] >= 1 and reply[2] == 1
     await link.exchange()
     return int.from_bytes(reply[3:], 'little')
+
+
+def disconnected(handle):
+    """Whether an HCI packet reports that connection ``handle`` ended."""
+    return lambda packet: (
+        isinstance(packet, hci.HCI_Disconnection_Complete_Event)
+        and packet.connection_handle == handle
+    )
+
+
+async def disconnect(ut, handle, reason):
+    """Upper Tester steps: disconnect ``handle``; return the Disconnection Complete."""
+    await ut.command(hci.HCI_Disconnect_Command(handle, reason))
+    return await ut.event(disconnected(handle), timeout_us=PROCEDURE_TIMEOUT_US)
+
+
+async def set_phy(ut, handle, mask, options):
+    """Upper Tester steps: request ``mask`` both ways; return the PHY Update
+    Complete."""
+    await ut.command(hci.HCI_LE_Set_PHY_Command(handle, 0, mask, mask, options))
+    return await ut.event(
+        hci.HCI_LE_PHY_Update_Complete_Event, timeout_us=PROCEDURE_TIMEOUT_US
+    )
+
+
+async def read_remote_features(ut, handle):
+    """Upper Tester steps: read the peer's features; return the completion event."""
+    await ut.command(hci.HCI_LE_Read_Remote_Features_Command(handle))
+    return await ut.event(
+        hci.HCI_LE_Read_Remote_Features_Complete_Event,
+        timeout_us=PROCEDURE_TIMEOUT_US,
+    )
+
+
+def _terminates(pdu):
+    """Whether a plaintext data PDU is an LL_TERMINATE_IND."""
+    return (
+        pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL
+        and len(pdu) > PDU_HEADER_SIZE
+        and pdu[PDU_HEADER_SIZE] == Opcode.LL_TERMINATE_IND
+    )
 
 
 class PeerLink:
@@ -222,10 +283,37 @@ class PeerLink:
             1 + parameters.window_offset
         )
         self.handle = None
+        # Whether the connection ended: terminated, or lost to supervision.
+        self.ended = False
+        # The end of the last event before the last update's Instant.
+        self.instant_us = None
         self.last_sent_end_us = None
+        # The counters of the last events in which the Lower Tester sent.
+        self.sent_events = deque(maxlen=4)
+        # The end of the last IUT packet, for the Lower Tester's supervision.
+        self.heard_us = None
+        self._last_received = None
+        # The counter and anchor of the event in which the IUT first sent the
+        # payload ``keep()`` deferred, and its SN; then of the event in which
+        # the IUT first sent the last payload taken.
+        self.deferred = None
+        self.first_sent = None
         # Optional wire observer can queue control replies during another procedure.
         self.on_receive = None
         self.control_responses = deque()
+        tester.keep(self)
+
+    @property
+    def last_received(self):
+        """The IUT packet of the last event a test step served, or None."""
+        return self._last_received
+
+    @last_received.setter
+    def last_received(self, packet):
+        # Any event helper that receives sets this; supervision sees it too.
+        self._last_received = packet
+        if packet is not None:
+            self.heard_us = max(self.heard_us or 0, packet.end_us)
 
     @property
     def channel(self):
@@ -269,7 +357,13 @@ class PeerLink:
         check_ack=False,
         required=True,
         window_us=0,
+        deferred=False,
     ):
+        """Serve the next connection event: send ``data``, return the IUT's PDU.
+
+        With ``deferred``, the Lower Tester takes the IUT's acknowledgment but
+        not its payload; see ``keep``.
+        """
         channel = self.channel
         kwargs = self.radio_parameters
         if self.central:
@@ -284,18 +378,17 @@ class PeerLink:
                 **(kwargs | {'phy': self.rx_phy}),
             )
             if response is None:
-                self.anchor += self.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-                self.counter = (self.counter + 1) & LL_EVENT_COUNTER_MASK
-                self.last_received = None
+                self.skip()
+                if not deferred:
+                    self.last_received = None
                 return None
             assert self.anchor <= response.start_us <= self.anchor + window_us
             self.anchor = response.start_us
-            response = self.decode(response)
             if check_ack and self.last_sent_end_us is not None:
                 assert int(bool(response.pdu[0] & PDU_DATA_NESN_MASK)) != self.sn, (
                     'peer PDU not acknowledged'
                 )
-            self._accept(response)
+            response = self._receive(response, deferred)
             if reply is not None:
                 data, llid = reply(response)
             start = response.end_us + self.tx_ifs_us
@@ -311,7 +404,9 @@ class PeerLink:
                 channel,
                 duration_us=max(
                     1000 + self.rx_ifs_us - LL_IFS_US,
-                    self.rx_phy.airtime_us(PDU_HEADER_SIZE + PDU_DATA_PAYLOAD_SIZE_MIN),
+                    airtime_us(
+                        self.rx_phy, PDU_HEADER_SIZE + PDU_DATA_PAYLOAD_SIZE_MIN
+                    ),
                 ),
                 **(kwargs | {'phy': self.rx_phy}),
             )
@@ -321,22 +416,117 @@ class PeerLink:
                     assert int(bool(response.pdu[0] & PDU_DATA_NESN_MASK)) != sent_sn, (
                         'peer PDU not acknowledged'
                     )
-                response = self.decode(response)
-                self._accept(response)
+                response = self._receive(response, deferred)
+        self.skip()
+        if not deferred:
+            self.last_received = response
+        return response
+
+    async def until_payload(self):
+        """Serve events until the IUT has a payload to send, after the Host
+        sent data or a command: HCI defines no latency.
+
+        The Lower Tester does not take the payload, so the IUT sends it again
+        in the next event (Core Vol 6, Part B, 4.5.9).
+        """
+        deadline = self.tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+        while not (await self.exchange(deferred=True)).pdu[1]:
+            assert self.tester.radio.now_us < deadline, 'no IUT payload within 1 s'
+
+    def skip(self):
+        """Move to the next connection event."""
         self.anchor += self.parameters.interval * LL_CONN_INTERVAL_UNIT_US
         self.counter = (self.counter + 1) & LL_EVENT_COUNTER_MASK
-        self.last_received = response
-        return response
+
+    @property
+    def keep_us(self):
+        """When the Lower Tester starts to serve its next connection event."""
+        return self.anchor - ROLE_LEAD_US
+
+    async def keep(self):
+        """Maintain the connection for one event while the test waits.
+
+        HCI defines no latency, so a test cannot know in which connection event
+        the IUT acts on a command. The Lower Tester keeps the connection as it
+        would with no test step due (LL.TS 4.1.8): it sends an empty PDU, or
+        a control response an observer (``on_receive``) queued. With an
+        observer, it takes what the IUT sends; without, it does not take an
+        IUT payload (Core Vol 6, Part B, 4.5.9.1), which the IUT resends until
+        the test's next step takes it.
+        """
+        now = self.tester.radio.now_us
+        if self.keep_us < now:
+            # Another role of the Lower Tester used the radio at this anchor:
+            # let it pass, so the tester serves the role due next.
+            while self.keep_us < now:
+                self.skip()
+            return
+        if self.lost():
+            self.release()
+            return
+        await self.exchange(required=False, deferred=self.on_receive is None)
+
+    def lost(self):
+        """Whether the Lower Tester's own supervision ends the connection.
+
+        Core Vol 6, Part B, 4.5.2: six events without a packet before the
+        connection is established, else the supervision timeout.
+        """
+        if self.heard_us is None:
+            return self.counter >= LL_CONN_ESTABLISHMENT_EVENTS
+        timeout_us = self.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
+        return self.anchor - self.heard_us > timeout_us
+
+    def release(self):
+        """Stop maintaining the connection: it has ended."""
+        self.ended = True
+        self.tester.release(self)
+
+    async def serve(self, until, **options):
+        """Serve this connection until ``until``; see ``AirTester.serve``."""
+        return await self.tester.serve(self, until=until, **options)
+
+    def heard(self, packet, access_address):
+        """Note an IUT packet received on this connection, by any step."""
+        if access_address == self.parameters.access_address and packet.valid_crc:
+            self.heard_us = max(self.heard_us or 0, packet.end_us)
+
+    def _receive(self, packet, deferred):
+        """Take a valid IUT packet; with ``deferred``, take only its ack."""
+        self.heard_us = packet.end_us
+        sn = packet.pdu[0] & PDU_DATA_SN_MASK
+        event = (self.counter, self.anchor)
+        if deferred and packet.pdu[1]:
+            self._acknowledge(packet.pdu[0])
+            if self.deferred is None or self.deferred[2] != sn:
+                self.deferred = (*event, sn)
+            return packet
+        if self.deferred is not None and packet.pdu[1]:
+            # The IUT resends what it first sent while the Upper Tester waited.
+            if self.deferred[2] == sn:
+                event = self.deferred[:2]
+            self.deferred = None
+        if packet.pdu[1]:
+            self.first_sent = event
+        packet = self.decode(packet)
+        self._accept(packet)
+        if _terminates(packet.pdu):
+            self.release()
+        return packet
 
     def _accept(self, packet):
         header = packet.pdu[0]
-        if int(bool(header & PDU_DATA_NESN_MASK)) != self.sn:
-            self.sn ^= 1
+        self._acknowledge(header)
         if int(bool(header & PDU_DATA_SN_MASK)) == self.nesn:
             self.nesn ^= 1
         if (observer := self.on_receive) is not None:
             if response := observer(packet):
                 self.control_responses.append(response)
+
+    def _acknowledge(self, header):
+        """Take the IUT's NESN, its acknowledgment of the last PDU sent."""
+        if int(bool(header & PDU_DATA_NESN_MASK)) != self.sn:
+            self.sn ^= 1
 
     def decode(self, packet):
         return packet
@@ -347,6 +537,8 @@ class PeerLink:
     async def _send(self, channel, data, llid, start):
         if not data and self.control_responses:
             data, llid = self.control_responses.popleft(), LlId.CONTROL
+        if _terminates(bytes([llid, len(data)]) + data):
+            self.release()
         header = llid | self.sn * PDU_DATA_SN_MASK | self.nesn * PDU_DATA_NESN_MASK
         data = self.encode(header, data)
         pdu = (
@@ -367,10 +559,17 @@ class PeerLink:
             **self.radio_parameters,
         )
         self.last_sent_end_us = self.tester.radio.now_us + 1
+        if not self.sent_events or self.sent_events[-1] != self.counter:
+            self.sent_events.append(self.counter)
 
     async def control(
         self, opcode, payload=b'', *, required=True, check_ack=False, response=None
     ):
+        """Send ``payload``, then serve events until the IUT sends ``opcode``.
+
+        An optional PDU gets 16 events. A required one may answer a Host
+        command, which HCI gives no latency: it also gets HCI_REPLY_TIMEOUT_US.
+        """
         options = {}
         if response is not None:
             assert self.central and not payload and not check_ack
@@ -396,46 +595,38 @@ class PeerLink:
             assert int(bool(packet.pdu[0] & PDU_DATA_NESN_MASK)) != sent_sn, (
                 'peer control PDU not acknowledged'
             )
-        for _ in range(16):
+        deadline = self.tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+        events = 0
+        while events < 16 or required and self.tester.radio.now_us < deadline:
             if (
                 packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL
                 and packet.pdu[PDU_HEADER_SIZE] == opcode
             ):
                 return packet.pdu[PDU_HEADER_SIZE:]
             packet = await self.exchange(**options)
+            events += 1
         if required:
             raise AssertionError(f'LL control {opcode.name} not received')
         return None
 
-    async def apply_update(
-        self, payload, *, check_event_timing=False, forbidden_opcodes=()
-    ):
+    async def apply_update(self, payload, *, forbidden_opcodes=()):
+        """Serve events up to the update's Instant and apply it there.
+
+        ``instant_us`` is then the end of the last event before the Instant:
+        the IUT reports a successful update no earlier.
+        """
         opcode = payload[0]
         instant = int.from_bytes(payload[-PDU_CONTROL_INSTANT_SIZE:], 'little')
         distance = (instant - self.counter) & LL_EVENT_COUNTER_MASK
         assert distance <= LL_EVENT_COUNTER_MASK // 2, 'update instant is already past'
-        event_type = (
-            hci.HCI_LE_PHY_Update_Complete_Event
-            if opcode == Opcode.LL_PHY_UPDATE_IND
-            else hci.HCI_LE_Connection_Update_Complete_Event
-        )
         for _ in range(distance):
-            if check_event_timing:
-                assert not any(
-                    isinstance(event, event_type) and event.status == ErrorCode.SUCCESS
-                    for event in self.tester.events
-                ), 'successful update reported before Instant'
             packet = await self.exchange()
             assert not (
                 forbidden_opcodes
                 and packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL
                 and packet.pdu[PDU_HEADER_SIZE] in forbidden_opcodes
             ), 'unexpected LL control before Instant'
-        if check_event_timing:
-            assert not any(
-                isinstance(event, event_type) and event.status == ErrorCode.SUCCESS
-                for event in self.tester.events
-            ), 'successful update reported before Instant'
+        self.instant_us = self.tester.radio.now_us
         options = {}
         if opcode == Opcode.LL_CONNECTION_UPDATE_IND:
             size, offset, interval, latency, timeout, _ = struct.unpack(
@@ -471,9 +662,11 @@ class PeerLink:
         await self.exchange(**options)
 
     async def disconnect(self, *, local=True):
+        """End the connection: the Upper Tester disconnects if ``local``,
+        else the Lower Tester."""
         reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
         if local:
-            await self.tester.command(hci.HCI_Disconnect_Command(self.handle, reason))
+            run = self.tester.ut.perform(disconnect, self.handle, reason)
             await self.control(Opcode.LL_TERMINATE_IND)
             if self.central:
                 # Central sends termination first, so the exchange already acknowledged
@@ -481,14 +674,12 @@ class PeerLink:
                 await self.tester.wait(0)
             else:
                 await self._send(self.channel, b'', LlId.CONTINUATION, self.anchor)
+            event = await self.tester.ut.finish(run)
         else:
             await self.exchange(
                 bytes([Opcode.LL_TERMINATE_IND, reason]), llid=LlId.CONTROL
             )
-        event = await self.tester.expect(
-            lambda event: isinstance(event, hci.HCI_Disconnection_Complete_Event)
-            and event.connection_handle == self.handle
-        )
+            event = await self.tester.ut.expect(disconnected(self.handle))
         assert event.reason == (
             ErrorCode.CONNECTION_TERMINATED_BY_LOCAL_HOST_ERROR if local else reason
         )
@@ -564,6 +755,31 @@ class LongControlPeer(PeerLink):
         return packet
 
 
+async def advertise_until_connect(tester, pdu, channels=(37,)):
+    """Advertise ``pdu`` until the initiating IUT answers; return its
+    CONNECT_IND and the end of the advertisement it answered.
+
+    As a conformance tester does, the Lower Tester advertises on: the IUT
+    scans one channel at a time from some time after the command, and HCI
+    has no latency.
+    """
+    deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+    while tester.radio.now_us < deadline:
+        event_us = tester.radio.now_us
+        for channel in channels:
+            end = await tester.transmit(channel, pdu)
+            request = await tester.receive(channel, duration_us=1000)
+            if request is not None:
+                assert request.valid_crc
+                assert (
+                    request.pdu[0] & PDU_ADV_TYPE_MASK == AdvertisingPduType.CONNECT_IND
+                )
+                assert request.pdu[1] == len(request.pdu) - PDU_HEADER_SIZE
+                return request, end
+        await tester.wait(max(0, event_us + ADVERTISING_EVENT_US - tester.radio.now_us))
+    raise AssertionError('no CONNECT_IND on the configured advertising channels')
+
+
 async def establish(
     tester,
     *,
@@ -595,15 +811,15 @@ async def establish(
     IUT resolves to the identity ``peer_address``; it defaults to that address.
     ``legacy_advertising_data`` sets the IUT's advertising payload before enable.
     """
-    address = DUT_ADDRESS
+    address = IUT_ADDRESS
     air_address = peer_address if air_address is None else air_address
     if random:
         address = random_address or hci.Address(
             'C0:12:34:56:78:9A', hci.AddressType.RANDOM_DEVICE
         )
-        await tester.command(hci.HCI_LE_Set_Random_Address_Command(address))
+        await tester.ut.command(hci.HCI_LE_Set_Random_Address_Command(address))
     if central:
-        await tester.command(
+        await tester.ut.command(
             create_connection(
                 extended=extended,
                 peer_address=peer_address,
@@ -639,19 +855,8 @@ async def establish(
                 pdu = bytes([pdu[0] | PDU_ADV_CHSEL_MASK]) + pdu[1:]
         channels = (channel,) if advertising_channels is None else advertising_channels
         assert channels and all(item in LL_ADV_PRIMARY_CHANNELS for item in channels)
-        request = None
-        for advertising_channel in channels:
-            advertisement_end = await tester.transmit(advertising_channel, pdu)
-            request = await tester.receive(advertising_channel, duration_us=1000)
-            if request is not None:
-                assert request.valid_crc
-                assert (
-                    request.pdu[0] & PDU_ADV_TYPE_MASK == AdvertisingPduType.CONNECT_IND
-                )
-                assert request.pdu[1] == len(request.pdu) - PDU_HEADER_SIZE
-                break
-        assert request is not None, (
-            'no CONNECT_IND on the configured advertising channels'
+        request, advertisement_end = await advertise_until_connect(
+            tester, pdu, channels
         )
         assert abs(request.start_us - advertisement_end - LL_IFS_US) <= 2
         assert bool(request.pdu[0] & PDU_ADV_CHSEL_MASK) == csa2
@@ -670,7 +875,7 @@ async def establish(
                     Properties.SCANNABLE_ADVERTISING
                     | Properties.USE_LEGACY_ADVERTISING_PDUS
                 )
-            await tester.command(
+            await tester.ut.command(
                 extended_parameters(
                     advertising_event_properties=properties,
                     secondary_advertising_phy=phy,
@@ -684,9 +889,9 @@ async def establish(
                     ),
                 )
             )
-            await tester.command(extended_enable())
+            await tester.ut.command(extended_enable())
         else:
-            await tester.command(
+            await tester.ut.command(
                 legacy_parameters(
                     own_address_type=(
                         hci.OwnAddressType.RANDOM
@@ -712,10 +917,10 @@ async def establish(
                 )
             )
             if legacy_advertising_data is not None:
-                await tester.command(
+                await tester.ut.command(
                     hci.HCI_LE_Set_Advertising_Data_Command(legacy_advertising_data)
                 )
-            await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+            await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
         if extended and not legacy:
             channel, advertisement, fields = await receive_extended(tester, phy=phy)
             assert fields['address'] == bytes(address)
@@ -767,7 +972,7 @@ async def establish(
                 else LL_CONN_AUX_WINDOW_DELAY_UNCODED_US
             )
     await link.exchange()
-    event = await tester.event(hci.HCI_LE_Connection_Complete_Event)
+    event = await link.serve(until=tester.ut.reported(CONNECTION_COMPLETE))
     if connection_complete_event is not None:
         assert type(event) is connection_complete_event
     assert event.status == ErrorCode.SUCCESS
@@ -803,7 +1008,7 @@ async def settle_autonomous_phy(link):
     assert update == bytes([Opcode.LL_PHY_UPDATE_IND, 0, 0, 0, 0])
     assert not any(
         isinstance(event, hci.HCI_LE_PHY_Update_Complete_Event)
-        for event in link.tester.events
+        for event in link.tester.ut.events
     ), 'autonomous no-change procedure notified the Host'
 
 
@@ -832,7 +1037,13 @@ async def finish_phy_update(
     allowed,
     constrained_zero=False,
     allow_autonomous=False,
+    run=None,
 ):
+    """Serve the update ``update`` to its end and check the IUT's report.
+
+    ``run`` is the Upper Tester run that requested the update and returns the
+    PHY Update Complete; without it, the IUT reports it to the tester.
+    """
     current = (link.rx_phy, link.tx_phy) if link.central else (link.tx_phy, link.rx_phy)
     changed = check_phy_choice(
         update, allowed, current, constrained_zero=constrained_zero
@@ -848,7 +1059,7 @@ async def finish_phy_update(
         options = (
             {'forbidden_opcodes': (Opcode.LL_PHY_REQ,)} if allow_autonomous else {}
         )
-        await link.apply_update(update, check_event_timing=True, **options)
+        await link.apply_update(update, **options)
         if allow_autonomous:
             pending = phy_request(link.last_received)
     else:
@@ -861,16 +1072,21 @@ async def finish_phy_update(
                 assert pending is None or pending == request
                 pending = request
     if event_required or changed:
-        event = await tester.event(hci.HCI_LE_PHY_Update_Complete_Event)
+        event = await link.serve(
+            until=run or tester.ut.reported(hci.HCI_LE_PHY_Update_Complete_Event)
+        )
         assert (event.status, event.connection_handle, event.tx_phy, event.rx_phy) == (
             ErrorCode.SUCCESS,
             link.handle,
             link.rx_phy,
             link.tx_phy,
         )
+        assert not changed or event.time_us >= link.instant_us, (
+            'successful update reported before Instant'
+        )
     assert not any(
         isinstance(event, hci.HCI_LE_PHY_Update_Complete_Event)
-        for event in tester.events
+        for event in tester.ut.events
     ), 'unexpected or duplicate PHY completion'
     if pending is not None:
         await settle_autonomous_phy(link)
@@ -891,10 +1107,9 @@ def phy_update_pdu(link, central, peripheral):
 async def change_phy(tester, link, phy, *, local, phy_options=0):
     mask = 1 << phy - 1
     peer_request = b''
+    run = None
     if local:
-        await tester.command(
-            hci.HCI_LE_Set_PHY_Command(link.handle, 0, mask, mask, phy_options)
-        )
+        run = tester.ut.perform(set_phy, link.handle, mask, phy_options)
         response = await link.control(Opcode.LL_PHY_REQ)
         assert len(response) == PDU_CONTROL_PHY_REQ_SIZE and response[1] and response[2]
         if not response[1] & response[2] & mask:
@@ -932,7 +1147,7 @@ async def change_phy(tester, link, phy, *, local, phy_options=0):
         update = phy_update_pdu(link, mask, mask)
         await link.exchange(update, llid=LlId.CONTROL)
     await finish_phy_update(
-        tester, link, update, event_required=local, allowed=(mask, mask)
+        tester, link, update, event_required=local, allowed=(mask, mask), run=run
     )
 
 
@@ -941,22 +1156,25 @@ async def exchange_iut_features(tester, link, features=PEER_FEATURES):
     if not link.central:
         await exchange_features(link, features)
         return
-    await tester.command(hci.HCI_LE_Read_Remote_Features_Command(link.handle))
+    run = tester.ut.perform(read_remote_features, link.handle)
     await link.control(Opcode.LL_FEATURE_REQ)
     await link.exchange(
         bytes([Opcode.LL_FEATURE_RSP]) + int(features).to_bytes(8, 'little'),
         llid=LlId.CONTROL,
     )
-    event = await tester.event(hci.HCI_LE_Read_Remote_Features_Complete_Event)
+    event = await link.serve(until=run)
     assert event.status == ErrorCode.SUCCESS
 
 
-async def expect_remote_power_read_error(tester, handle, phy, error):
+async def expect_remote_power_read_error(tester, handle, phy, error, *, serving=()):
     """Require either permitted placement of the remote power-read error."""
-    status = await tester.command(
+    status = await tester.ut.command(
         hci.HCI_LE_Read_Remote_Transmit_Power_Level_Command(handle, phy),
         (error, ErrorCode.SUCCESS),
+        serving=serving,
     )
     if status.status == ErrorCode.SUCCESS:
-        report = await tester.event(hci.HCI_LE_Transmit_Power_Reporting_Event)
+        report = await tester.ut.event(
+            hci.HCI_LE_Transmit_Power_Reporting_Event, serving=serving
+        )
         assert report.status == error

@@ -82,10 +82,6 @@ class LogCapture:
             return capture
 
     @property
-    def write_fd(self) -> int:
-        return self.log_fh.fileno()
-
-    @property
     def read_fd(self) -> int | None:
         """The FIFO's read side, for select(); None once stopped."""
         return self._fifo_read_fd

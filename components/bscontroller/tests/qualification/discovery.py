@@ -4,6 +4,7 @@
 """Lower Tester device discovery procedures."""
 
 import random
+from dataclasses import dataclass
 
 from bscontroller import hci
 from bscontroller.linklayer import (
@@ -11,6 +12,7 @@ from bscontroller.linklayer import (
     LL_ADV_PRIMARY_CHANNELS,
     LL_IFS_US,
     PDU_ADV_ADDRESS_OFFSET,
+    PDU_ADV_ADI_DID_BITS,
     PDU_ADV_EXT_HEADER_LENGTH_BITS,
     PDU_ADV_RXADD_MASK,
     PDU_ADV_SCAN_REQ_SIZE,
@@ -22,29 +24,47 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
 )
 from bscontroller.radio.base import Phy
-from tests.qualification.link import (
-    SCAN_ADV_INTERVAL_US,
-    SCAN_INTERVAL_US,
-    SCAN_RESPONSE_IFS_TOLERANCE_US,
-    SCANNING_SCAN_INTERVAL,
-)
-from tests.qualification.tester import (
-    DUT_ADDRESS,
+from tests.qualification.air_tester import ADVERTISING_EVENT_US, IFS_TOLERANCE_US
+from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.packets import (
+    IUT_ADDRESS,
+    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     adv_pdu,
     decode_extended,
     request_pdu,
-    scan_parameters,
 )
 
 ErrorCode = hci.HCI_ErrorCode
 LegacyEventType = hci.HCI_LE_Advertising_Report_Event.EventType
 Operation = hci.HCI_LE_Set_Extended_Advertising_Data_Command.Operation
+Report = hci.HCI_LE_Extended_Advertising_Report_Event
+ExtendedEventType = Report.EventType
 
-# The LL test suite permits a deviation of 2 us from the response T_IFS.
-RESPONSE_IFS_TOLERANCE_US = 2
+SCAN_INTERVAL_US = 3 * (ADVERTISING_EVENT_US + LL_ADV_DELAY_MAX_US // 2)
+# The raw peer uses SID3, DID0 and auxiliary channel0 throughout each round.
+ADVERTISING_SID = 3
+AUXILIARY_CHANNEL = 0
+# Selected primary-to-auxiliary offset, channel and advertising SID.
+AUXILIARY_OFFSET_US = 6000
+# Allow HCI delivery after each completed RF event; not a protocol timeout.
+REPORT_DELIVERY_US = 1000
+# Table4.2-51/52: continuous10-ms scanning and a five-second duration in round16.
+SCANNING_SCAN_INTERVAL = 16
+# Core Vol4 PartE7.7.65.13: event properties for received legacy PDU types.
+LEGACY_REPORT_FLAGS = {
+    AdvertisingPduType.ADV_IND: ExtendedEventType.LEGACY_ADVERTISING_PDU_USED
+    | ExtendedEventType.CONNECTABLE_ADVERTISING
+    | ExtendedEventType.SCANNABLE_ADVERTISING,
+    AdvertisingPduType.ADV_DIRECT_IND: ExtendedEventType.LEGACY_ADVERTISING_PDU_USED
+    | ExtendedEventType.CONNECTABLE_ADVERTISING
+    | ExtendedEventType.DIRECTED_ADVERTISING,
+    AdvertisingPduType.ADV_NONCONN_IND: ExtendedEventType.LEGACY_ADVERTISING_PDU_USED,
+    AdvertisingPduType.ADV_SCAN_IND: ExtendedEventType.LEGACY_ADVERTISING_PDU_USED
+    | ExtendedEventType.SCANNABLE_ADVERTISING,
+}
 
 
-def _nonconnectable_extended_packet(packet, phy):
+def nonconnectable_extended_packet(packet, phy):
     """Validate the RF envelope for the configured public-address advertising set."""
     assert packet.valid_crc and packet.phy == phy
     assert packet.pdu[0] & PDU_ADV_TYPE_MASK == AdvertisingPduType.ADV_EXT_IND
@@ -70,7 +90,7 @@ LOWER_TESTER_PUBLIC_ADDRESS = hci.Address(
 SCAN_RESPONSE_DATA = b'\x03\tLT'
 
 
-def _check_scan_reports(tester, peer, kind, sent, accepted):
+def check_scan_reports(tester, peer, kind, sent, accepted):
     report_type = hci.HCI_LE_Advertising_Report_Event.EventType
     expected = {
         AdvertisingPduType.ADV_IND: report_type.ADV_IND,
@@ -79,7 +99,7 @@ def _check_scan_reports(tester, peer, kind, sent, accepted):
         AdvertisingPduType.ADV_DIRECT_IND: report_type.ADV_DIRECT_IND,
     }[kind]
     advertisements = responses = 0
-    for event in list(tester.events):
+    for event in list(tester.ut.events):
         if not isinstance(event, hci.HCI_LE_Advertising_Report_Event):
             continue
         for report in event.reports:
@@ -96,11 +116,11 @@ def _check_scan_reports(tester, peer, kind, sent, accepted):
                     else report.data in sent
                 )
                 advertisements += 1
-        tester.events.remove(event)
+        tester.ut.events.remove(event)
     return (advertisements, responses)
 
 
-def _advertising_public_peer_addresses():
+def advertising_public_peer_addresses():
     """Common public peer followed by the MSB, LSB and both-byte variants of AdvA."""
     variants = [LOWER_TESTER_PUBLIC_ADDRESS]
     for msb, lsb in (
@@ -108,14 +128,14 @@ def _advertising_public_peer_addresses():
         (0, LOWER_ADDRESS_LSB_XOR),
         (LOWER_ADDRESS_LSB_XOR, LOWER_ADDRESS_MSB_XOR),
     ):
-        address = bytearray(bytes(DUT_ADDRESS))
+        address = bytearray(bytes(IUT_ADDRESS))
         address[-1] ^= msb
         address[0] ^= lsb
         variants.append(hci.Address(bytes(address), hci.AddressType.PUBLIC_DEVICE))
     return tuple(variants)
 
 
-async def _scan_phase(
+async def scan_phase(
     tester, channel, peer, kind, *, active, accepted, intervals=20, full_duration=False
 ):
     deadline = tester.radio.now_us + intervals * SCAN_INTERVAL_US
@@ -133,7 +153,7 @@ async def _scan_phase(
         data = sequence.to_bytes(2, 'little')
         sent.add(data)
         pdu = (
-            request_pdu(kind, advertiser=DUT_ADDRESS, scanner=peer)
+            request_pdu(kind, advertiser=IUT_ADDRESS, scanner=peer)
             if kind == AdvertisingPduType.ADV_DIRECT_IND
             else adv_pdu(kind, address=peer, data=data)
         )
@@ -146,14 +166,11 @@ async def _scan_phase(
             assert request.pdu[0] & PDU_ADV_TYPE_MASK == AdvertisingPduType.SCAN_REQ
             assert request.pdu[
                 PDU_ADV_ADDRESS_OFFSET:PDU_ADV_SECOND_ADDRESS_OFFSET
-            ] == bytes(DUT_ADDRESS)
+            ] == bytes(IUT_ADDRESS)
             assert request.pdu[PDU_ADV_SECOND_ADDRESS_OFFSET:] == bytes(peer)
             assert not request.pdu[0] & PDU_ADV_TXADD_MASK
             assert bool(request.pdu[0] & PDU_ADV_RXADD_MASK) == peer.is_random
-            assert (
-                abs(request.start_us - end - LL_IFS_US)
-                <= SCAN_RESPONSE_IFS_TOLERANCE_US
-            )
+            assert abs(request.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
             await tester.transmit(
                 channel,
                 adv_pdu(
@@ -163,7 +180,7 @@ async def _scan_phase(
             )
             requests += 1
         await tester.wait(1000)
-        adv_count, response_count = _check_scan_reports(
+        adv_count, response_count = check_scan_reports(
             tester, peer, kind, sent, accepted
         )
         seen_adv += adv_count
@@ -175,10 +192,10 @@ async def _scan_phase(
             and (not active or not scannable or (requests and seen_response))
         ):
             break
-        start += SCAN_ADV_INTERVAL_US + delay
+        start += ADVERTISING_EVENT_US + delay
     else:
         await tester.wait(max(0, deadline - tester.radio.now_us))
-        adv_count, response_count = _check_scan_reports(
+        adv_count, response_count = check_scan_reports(
             tester, peer, kind, sent, accepted
         )
         seen_adv += adv_count
@@ -190,14 +207,14 @@ async def _scan_phase(
         assert not requests and (not seen_response)
 
 
-async def _scan_reports(
+async def scan_reports(
     tester, *, kind=AdvertisingPduType.ADV_NONCONN_IND, active=False, filtered=False
 ):
     """Exercise the selected scan/address/filter phases for the prescribed interval
     duration."""
-    await tester.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
-    common = _advertising_public_peer_addresses()[0]
-    await tester.command(
+    await tester.ut.command(hci.HCI_LE_Clear_Filter_Accept_List_Command())
+    common = advertising_public_peer_addresses()[0]
+    await tester.ut.command(
         hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(common.address_type, common)
     )
     interval = SCAN_INTERVAL_US // hci.HCI_LE_SCAN_INTERVAL_UNIT_US
@@ -205,8 +222,8 @@ async def _scan_reports(
     for channel, peer in _scan_variants(kind, active, filtered):
         if channel != previous_channel or not filtered:
             if previous_channel is not None:
-                await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
-            await tester.command(
+                await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+            await tester.ut.command(
                 scan_parameters(
                     le_scan_type=int(active),
                     scanning_filter_policy=int(filtered),
@@ -214,10 +231,10 @@ async def _scan_reports(
                     le_scan_window=interval,
                 )
             )
-            await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+            await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
             previous_channel = channel
         accepted = not filtered or peer == common
-        await _scan_phase(
+        await scan_phase(
             tester,
             channel,
             peer,
@@ -227,12 +244,12 @@ async def _scan_reports(
             full_duration=not active
             and (not filtered or kind == AdvertisingPduType.ADV_DIRECT_IND),
         )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
-    _check_scan_reports(tester, peer, kind, set(), accepted)
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
+    check_scan_reports(tester, peer, kind, set(), accepted)
 
 
 def _scan_variants(kind, active, filtered):
-    common, msb, lsb, both = _advertising_public_peer_addresses()
+    common, msb, lsb, both = advertising_public_peer_addresses()
     if kind == AdvertisingPduType.ADV_DIRECT_IND:
         return (
             (37, common),
@@ -268,21 +285,19 @@ def _scan_variants(kind, active, filtered):
 # Sections 4.2.3.14 and 4.2.4.19: ten periodic events per ADI (one step plus nine
 # repetitions).
 ADI_REPORTS_PER_PHASE = 10
-ExtendedReport = hci.HCI_LE_Extended_Advertising_Report_Event
 LegacyReport = hci.HCI_LE_Advertising_Report_Event
-Report = hci.HCI_LE_Extended_Advertising_Report_Event
 
 
-async def _enable_legacy_scan(tester, *, filtered=False):
+async def enable_legacy_scan(tester, *, filtered=False):
     interval = SCAN_INTERVAL_US // hci.HCI_LE_SCAN_INTERVAL_UNIT_US
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             le_scan_interval=interval,
             le_scan_window=interval,
             scanning_filter_policy=int(filtered),
         )
     )
-    await tester.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(1, 0))
 
 
 # Tables4.2-62/64/65:two independent SIDs per primary/secondary pair.
@@ -296,8 +311,8 @@ PHY_PAIRS = (
 SCAN_PHYS = hci.PhyBit.LE_1M | hci.PhyBit.LE_CODED
 
 
-async def _enable_scan(tester, *, active):
-    await tester.command(
+async def enable_scan(tester, *, active):
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scanning_phys=SCAN_PHYS,
@@ -306,17 +321,92 @@ async def _enable_scan(tester, *, active):
             scan_windows=[SCANNING_SCAN_INTERVAL] * 2,
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
 
 
-# Scan_Max_Data IXIT for this DUT, equal to its declared1650-octet receive capacity.
+# Scan_Max_Data IXIT for this IUT, equal to its declared1650-octet receive capacity.
 SCAN_MAX_DATA = hci.HCI_LE_ADV_DATA_SIZE_MAX
-_scan_compatibility_Flags = Report.EventType
 PAWR_CONNECTION_COMPLETE = hci.HCI_LE_Enhanced_Connection_Complete_V2_Event
 
 
-def _pawr_take_all(tester, kind):
-    result = []
-    while event := tester.take(lambda event: isinstance(event, kind)):
-        result.append(event)
-    return result
+@dataclass(frozen=True)
+class ScanRound:
+    number: int
+    length: int = 0
+    kind: AdvertisingPduType = AdvertisingPduType.ADV_EXT_IND
+    target: hci.Address | None = None
+    auxiliary: bool = True
+    primary_address: bool = False
+    duration: int = 0
+
+
+def scanning_check_reports(
+    tester,
+    round_,
+    data,
+    adi,
+    primary_phy,
+    secondary_phy,
+    boundaries,
+    *,
+    properties=0,
+    report_filter=None,
+):
+    """Validate one logical result, including fragment order and legal truncation
+    points."""
+    reports = []
+    for event in list(tester.ut.events):
+        if isinstance(event, Report):
+            reports.extend(
+                report
+                for report in event.reports
+                if report_filter is None or report_filter(report)
+            )
+            tester.ut.events.remove(event)
+    accepted = round_.target is None or round_.target == IUT_ADDRESS
+    if not accepted:
+        assert not reports, (
+            f'round{round_.number}: advertising for another target was reported'
+        )
+        return (False, False)
+    if not reports:
+        return (False, False)
+    flags = (
+        LEGACY_REPORT_FLAGS.get(
+            round_.kind, ExtendedEventType.DIRECTED_ADVERTISING if round_.target else 0
+        )
+        | properties
+    )
+    joined = bytearray()
+    for index, report in enumerate(reports):
+        assert report.event_type & ~hci.HCI_LE_EXT_ADV_REPORT_DATA_STATUS_MASK == flags
+        assert report.address == LOWER_PERIPHERAL_PUBLIC_ADDRESS
+        assert report.address_type == hci.AddressType.PUBLIC_DEVICE
+        assert report.primary_phy == primary_phy
+        assert report.secondary_phy == (secondary_phy if round_.auxiliary else 0)
+        assert report.advertising_sid == (
+            adi >> PDU_ADV_ADI_DID_BITS
+            # Core Table 2.4: ADI is reserved in primary-only ADV_EXT_IND.
+            if round_.kind == AdvertisingPduType.ADV_EXT_IND and round_.auxiliary
+            else Report.NO_ADI_FIELD_PROVIDED
+        )
+        assert report.periodic_advertising_interval == 0
+        assert report.tx_power == Report.TX_POWER_INFORMATION_NOT_AVAILABLE
+        if round_.target:
+            assert report.direct_address == round_.target
+            assert report.direct_address_type == round_.target.address_type
+        joined.extend(report.data)
+        status = report.event_type >> hci.HCI_LE_EXT_ADV_REPORT_DATA_STATUS_SHIFT
+        if index < len(reports) - 1:
+            assert status == Report.DATA_INCOMPLETE_MORE_TO_COME
+        else:
+            assert status in (
+                Report.DATA_COMPLETE,
+                Report.DATA_INCOMPLETE_TRUNCATED_NO_MORE_TO_COME,
+            )
+    assert bytes(joined) == data[: len(joined)]
+    if status == Report.DATA_COMPLETE:
+        assert bytes(joined) == data
+        return (True, True)
+    assert len(joined) in boundaries, 'truncation was not at an AUX_CHAIN_IND boundary'
+    return (True, False)

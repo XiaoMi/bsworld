@@ -16,14 +16,14 @@
 
 from __future__ import annotations
 
-import asyncio
-from contextlib import AsyncExitStack
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from bs2g4phy import BabbleSimClock, PhySimulation, StaticAttenuation, TimedAttenuation
-from bscontroller import EllisysCapture
+from bs2g4phy import PhySimulation, StaticAttenuation, TimedAttenuation
+from bsclock import BabbleSimClock
+from bscontroller import EllisysCapture, RadioSession
 
 from ..devices.bscontroller import BSController
 from ..env import Env
@@ -45,44 +45,39 @@ class BabbleSimBackend:
     env: Env
     sim_id: str
     socket_dir: Path
-    log_dir: Path | None = None
+    log_dir: Path
     controllers: list[BSController] = field(default_factory=list, init=False)
     channel_attenuation: ChannelAttenuation[PathEndpoint] | None = None
     interference_sources: dict[InterferenceRef, InterferenceSource] = field(
         default_factory=dict, init=False
     )
     _simulation: PhySimulation = field(init=False, repr=False)
-    _resources: AsyncExitStack = field(default_factory=AsyncExitStack, init=False)
+    _resources: ExitStack = field(default_factory=ExitStack, init=False)
     _started: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
         self._simulation = PhySimulation(
             self.sim_id,
             directory=self.env.bsim_dir,
-            log_dir=(self.log_dir or self.env.log_dir) / "babblesim",
+            log_dir=self.log_dir / "babblesim",
         )
-
-    @property
-    def clock(self) -> BabbleSimClock | None:
-        return self._simulation.clock
 
     def add_controller(
         self,
         *,
+        snoop_dir: Path,
         public_address: str | None = None,
-        snoop_dir: Path | None = None,
         config: ControllerConfig | None = None,
-        max_step_us: int | None = None,
+        inbox_poll_us: int | None = None,
     ) -> BSController:
         if self._started:
             raise RuntimeError("cannot change participants after the layout is frozen")
         controller = BSController(
             self._simulation,
-            socket_dir=self.socket_dir,
-            capture_dir=snoop_dir or self.env.log_dir / "controllers",
+            capture_dir=snoop_dir,
             public_address=public_address,
             config=config,
-            max_step_us=max_step_us,
+            inbox_poll_us=inbox_poll_us,
         )
         self.controllers.append(controller)
         return controller
@@ -133,43 +128,42 @@ class BabbleSimBackend:
             ],
         )
 
-    async def start(self) -> BabbleSimClock | None:
+    def start(self) -> BabbleSimClock:
+        """Resolve the topology and start its radio session on wall time."""
+        if self._started:
+            raise RuntimeError("the layout is already frozen")
         if not self.controllers:
             raise RuntimeError("a simulation requires at least one BSController")
         self._started = True
         simulation = self._simulation
-        simulation.add_clock()
+        clock_endpoint = simulation.add_device()
         interference_ids = {
             ref: simulation.add_interference(source)
             for ref, source in self.interference_sources.items()
         }
         simulation.configure_channel(self._resolve_channel(interference_ids))
         log(f"preparing bsim sim_id={self.sim_id}")
-        try:
-            await self._resources.enter_async_context(simulation)
-        except (ValueError, FileExistsError) as error:
-            raise BSWorldSetupError(str(error)) from error
-        capture = EllisysCapture(simulation.log_dir / "ellisys.bttrp")
-        self._resources.callback(capture.close)
-        for controller in self.controllers:
-            await controller.start(ellisys_capture=capture)
-        return await simulation.synchronize()
+        with ExitStack() as startup:
+            capture = EllisysCapture(simulation.log_dir / "ellisys.bttrp")
+            startup.callback(capture.close)
+            workers = []
+            for controller in self.controllers:
+                workers.append(controller.create_worker(capture))
+                startup.callback(controller.release_worker)
+            session = RadioSession(
+                simulation,
+                workers,
+                controller_endpoints=[
+                    controller.endpoint for controller in self.controllers
+                ],
+                clock_endpoint=clock_endpoint,
+            )
+            try:
+                startup.enter_context(session)
+            except (ValueError, FileExistsError) as error:
+                raise BSWorldSetupError(str(error)) from error
+            self._resources = startup.pop_all()
+        return session.clock
 
-    async def stop_controllers(self) -> None:
-        """Release Controller runtimes before terminating the shared PHY."""
-        results = await asyncio.gather(
-            *(ctl.stop() for ctl in self.controllers), return_exceptions=True
-        )
-        failures = [result for result in results if isinstance(result, Exception)]
-        for result in results:
-            if isinstance(result, BaseException) and not isinstance(result, Exception):
-                for failure in failures:
-                    result.add_note(f"Controller shutdown also failed: {failure!r}")
-                raise result
-        if len(failures) == 1:
-            raise failures[0]
-        if failures:
-            raise ExceptionGroup("Controller shutdown failed", failures)
-
-    async def finish(self) -> None:
-        await self._resources.aclose()
+    def finish(self) -> None:
+        self._resources.close()

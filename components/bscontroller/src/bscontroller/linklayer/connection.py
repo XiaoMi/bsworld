@@ -375,10 +375,8 @@ class Connection:
                 f'LL MISSED handle={self.handle} next_event={self.event_counter}'
             )
 
-    async def advance_to_us(
-        self, target_us: int, *, radio_until_us: int | None = None
-    ) -> int:
-        return await self.event.advance_to_us(target_us, radio_until_us=radio_until_us)
+    async def run_event(self, *, radio_until_us: int | None = None) -> None:
+        await self.event.run(radio_until_us=radio_until_us)
 
     def fits_cis_supervision_timeout(self, timeout: int) -> bool:
         return self.link.roles.cig.fits_supervision_timeout(self, timeout)

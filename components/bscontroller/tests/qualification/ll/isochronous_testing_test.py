@@ -20,6 +20,7 @@ from tests.qualification.iso import (
     framed_sdu,
     terminate_broadcaster,
 )
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 
 
 async def iso_transmit_test(tester):
@@ -57,7 +58,9 @@ async def iso_transmit_test(tester):
     big, complete = await acquire_broadcaster(tester)
     handle = complete.connection_handle[0]
     for payload_type in range(3):
-        await tester.command(hci.HCI_LE_ISO_Transmit_Test_Command(handle, payload_type))
+        await tester.ut.command(
+            hci.HCI_LE_ISO_Transmit_Test_Command(handle, payload_type), serving=(big,)
+        )
         big.align(tester.radio.now_us)
         for _ in range(5):
             counter = big.counter
@@ -70,13 +73,16 @@ async def iso_transmit_test(tester):
                 assert 4 <= len(data) <= big.max_sdu
                 assert payload_type != 2 or len(data) == big.max_sdu
                 assert int.from_bytes(data[:4], 'little') == counter
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Setup_ISO_Data_Path_Command(
             handle, 0, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b''
         ),
         0x0C,
+        serving=(big,),
     )
-    result = await tester.command(hci.HCI_LE_ISO_Test_End_Command(handle))
+    result = await tester.ut.command(
+        hci.HCI_LE_ISO_Test_End_Command(handle), serving=(big,)
+    )
     assert (
         result.received_sdu_count
         == result.missed_sdu_count
@@ -132,7 +138,9 @@ async def iso_receive_test(tester):
         )
         assert complete.status == 0
         handle = complete.connection_handle[0]
-        await tester.command(hci.HCI_LE_ISO_Receive_Test_Command(handle, payload_type))
+        await tester.ut.command(
+            hci.HCI_LE_ISO_Receive_Test_Command(handle, payload_type), serving=(peer,)
+        )
         for index in range(5):
             counter = index if framed else peer.big.counter
             size = (
@@ -148,18 +156,21 @@ async def iso_receive_test(tester):
             payload = (2, framed_sdu(data)) if framed else (0, data)
             while not await peer.step(tester, {1: payload}):
                 pass
-        counters = await tester.command(
-            hci.HCI_LE_ISO_Read_Test_Counters_Command(handle)
+        counters = await tester.ut.command(
+            hci.HCI_LE_ISO_Read_Test_Counters_Command(handle), serving=(peer,)
         )
         assert counters.received_sdu_count == 5
         assert counters.failed_sdu_count == 0
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Setup_ISO_Data_Path_Command(
                 handle, 1, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b''
             ),
             0x0C,
+            serving=(peer,),
         )
-        ended = await tester.command(hci.HCI_LE_ISO_Test_End_Command(handle))
+        ended = await tester.ut.command(
+            hci.HCI_LE_ISO_Test_End_Command(handle), serving=(peer,)
+        )
         assert ended.received_sdu_count == 5 and ended.failed_sdu_count == 0
         await finish_receiver(tester, peer)
 
@@ -169,17 +180,35 @@ async def _next_cis_event(peer):
         await peer.exchange()
 
 
-async def _check_cis_path_busy(tester, handle, direction):
-    await tester.command(
+async def _between_events(tester, link, peer, command):
+    """Have the IUT take ``command`` halfway between two of the CIS's
+    events, the first time it can; return its finished ``UtRun``.
+
+    HCI defines no latency: the IUT starts the test mode at that IUT time,
+    not when the Lower Tester posted the command, and the CIS's next event
+    is the first the test counts. The events last far less than half the
+    400 ms ISO interval.
+    """
+    at_us = peer.anchor_us - peer.interval_us // 2
+    while at_us < tester.ut.handoff_us:
+        at_us += peer.interval_us
+    run = tester.ut.issue(command, at_us=at_us)
+    await tester.ut.finish(run, serving=(link, peer))
+    return run
+
+
+async def _check_cis_path_busy(tester, handle, direction, *, serving=()):
+    await tester.ut.command(
         hci.HCI_LE_Setup_ISO_Data_Path_Command(
             handle, direction, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b''
         ),
         0x0C,
+        serving=serving,
     )
 
 
-async def _close_cis(tester, link, handle):
-    await disconnect_cis(tester, link, handle)
+async def _close_cis(tester, link, handle, peer):
+    await disconnect_cis(tester, link, handle, peer)
     await link.disconnect()
 
 
@@ -210,11 +239,24 @@ async def cis_transmit_test(tester, *, central):
     handle = established.connection_handle
     for payload_type in range(3):
         await _next_cis_event(peer)
-        await tester.command(hci.HCI_LE_ISO_Transmit_Test_Command(handle, payload_type))
-        for _ in range(5):
+        await tester.ut.command(
+            hci.HCI_LE_ISO_Transmit_Test_Command(handle, payload_type),
+            serving=(link, peer),
+        )
+        # The Lower Tester kept the CIS up meanwhile, maybe into an event.
+        # HCI defines no latency: the test payloads start in a later event.
+        peer.start_event()
+        deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+        received = 0
+        while received < 5:
             counter = peer.counter
             packet = await peer.exchange(header=0x40 | ((counter & 1) << 2))
             header, size = packet.pdu[:2]
+            if header & 0x40 and not received:
+                assert tester.radio.now_us < deadline, 'no test payload within 1 s'
+                await _next_cis_event(peer)
+                continue
+            received += 1
             assert header & 0x43 == 0 and size == len(packet.pdu) - 2
             if payload_type:
                 assert 4 <= size <= 251
@@ -224,9 +266,11 @@ async def cis_transmit_test(tester, *, central):
                 assert size == 0
             await peer.exchange(header=0x40 | (((counter + 1) & 1) << 2))
             await _next_cis_event(peer)
-        await _check_cis_path_busy(tester, handle, 0)
-        await tester.command(hci.HCI_LE_ISO_Test_End_Command(handle))
-    await _close_cis(tester, link, handle)
+        await _check_cis_path_busy(tester, handle, 0, serving=(link, peer))
+        await tester.ut.command(
+            hci.HCI_LE_ISO_Test_End_Command(handle), serving=(link, peer)
+        )
+    await _close_cis(tester, link, handle, peer)
 
 
 async def cis_receive_test(tester, *, central):
@@ -263,8 +307,17 @@ async def cis_receive_test(tester, *, central):
         max_sdu = 246 if framed else 251
         for payload_type in payload_types:
             await _next_cis_event(peer)
-            await tester.command(
-                hci.HCI_LE_ISO_Receive_Test_Command(handle, payload_type)
+            start = await _between_events(
+                tester,
+                link,
+                peer,
+                hci.HCI_LE_ISO_Receive_Test_Command(handle, payload_type),
+            )
+            # The IUT reads the counters halfway between the fifth test
+            # event and the next, five ISO intervals after the test started.
+            read = tester.ut.issue(
+                hci.HCI_LE_ISO_Read_Test_Counters_Command(handle),
+                at_us=start.at_us + 5 * peer.interval_us,
             )
             for index in range(5):
                 counter = peer.counter
@@ -273,19 +326,19 @@ async def cis_receive_test(tester, *, central):
                 header = ((counter & 1) << 3) | (2 if framed else 0)
                 await peer.exchange(framed_sdu(data) if framed else data, header=header)
                 await _next_cis_event(peer)
-            result = await tester.command(
-                hci.HCI_LE_ISO_Read_Test_Counters_Command(handle)
-            )
+            result = await tester.ut.finish(read, serving=(link, peer))
             assert (
                 result.received_sdu_count,
                 result.missed_sdu_count,
                 result.failed_sdu_count,
             ) == (5, 0, 0)
-            await _check_cis_path_busy(tester, handle, 1)
-            await tester.command(hci.HCI_LE_ISO_Test_End_Command(handle))
-        await _close_cis(tester, link, handle)
+            await _check_cis_path_busy(tester, handle, 1, serving=(link, peer))
+            await tester.ut.command(
+                hci.HCI_LE_ISO_Test_End_Command(handle), serving=(link, peer)
+            )
+        await _close_cis(tester, link, handle, peer)
         if central:
-            await tester.command(hci.HCI_LE_Remove_CIG_Command(1))
+            await tester.ut.command(hci.HCI_LE_Remove_CIG_Command(1))
 
 
 async def cis_receive_missing(tester, *, central):
@@ -315,17 +368,28 @@ async def cis_receive_missing(tester, *, central):
     )
     handle = established.connection_handle
     await _next_cis_event(peer)
-    await tester.command(hci.HCI_LE_ISO_Receive_Test_Command(handle, 0))
-    for payload in (b'invalid', b'', None, b'', None, b''):
+    start = await _between_events(
+        tester, link, peer, hci.HCI_LE_ISO_Receive_Test_Command(handle, 0)
+    )
+    payloads = (b'invalid', b'', None, b'', None, b'')
+    # The IUT reads the counters halfway between the last of these events and
+    # the next, as many ISO intervals after the test started.
+    read = tester.ut.issue(
+        hci.HCI_LE_ISO_Read_Test_Counters_Command(handle),
+        at_us=start.at_us + len(payloads) * peer.interval_us,
+    )
+    for payload in payloads:
         if payload is None:
             await peer.exchange()
         else:
             await peer.exchange(payload, header=(peer.counter & 1) << 3)
         await _next_cis_event(peer)
-    result = await tester.command(hci.HCI_LE_ISO_Read_Test_Counters_Command(handle))
+    result = await tester.ut.finish(read, serving=(link, peer))
     assert (result.failed_sdu_count, result.missed_sdu_count) == (1, 2)
-    await tester.command(hci.HCI_LE_ISO_Test_End_Command(handle))
-    await _close_cis(tester, link, handle)
+    await tester.ut.command(
+        hci.HCI_LE_ISO_Test_End_Command(handle), serving=(link, peer)
+    )
+    await _close_cis(tester, link, handle, peer)
 
 
 PROCEDURES = ProcedureMap()
@@ -363,12 +427,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
-    collect_cases(PROCEDURES, radio_cases=PROCEDURES, radio=True),
+    collect_cases(PROCEDURES),
 )
 async def test_procedure(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

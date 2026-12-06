@@ -4,26 +4,30 @@
 """Lower Tester encryption setup and encrypted ACL traffic."""
 
 import random
+from dataclasses import replace
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
 from bscontroller import hci
 from bscontroller.linklayer import (
     LL_ENCRYPTION_IV_HALF_SIZE,
     LL_ENCRYPTION_SKD_HALF_SIZE,
-    PDU_CONTROL_ENC_REQ_SIZE,
-    PDU_CONTROL_ENC_RSP_SIZE,
+    PDU_DATA_AUTHENTICATED_HEADER_MASK,
     PDU_DATA_LLID_MASK,
+    PDU_DATA_MIC_SIZE,
+    PDU_DATA_SN_MASK,
     PDU_HEADER_SIZE,
     ControlOpcode,
     LlId,
 )
-from tests.qualification.link import _EncryptedPeer
-from tests.qualification.peer import establish, exchange_features
-from tests.qualification.tester import (
+from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
 )
+from tests.qualification.peer import PeerLink, establish, exchange_features
+from tests.qualification.upper_tester import PROCEDURE_TIMEOUT_US
+from tests.support import PDU_CONTROL_ENC_REQ_SIZE, PDU_CONTROL_ENC_RSP_SIZE
 
 ErrorCode = hci.HCI_ErrorCode
 Opcode = ControlOpcode
@@ -35,8 +39,154 @@ ROOT = bytes.fromhex('112233445566778899aabbccddeeff00')[::-1]
 MODE_SETUP_DATA_SIZE = 10
 MODE_SETUP_TOTAL_OCTETS = 1000
 
+# Public test vector: the Lower Tester's four-octet initialization-vector component.
+IV = bytes(range(4))
+# Public, fixed tester vectors; not application credentials or private keys.
+LTK = bytes(range(16))
+# Public test vector: the Lower Tester's eight-octet session-key-diversifier component.
+SKD = bytes(range(8))
+RAND = bytes(range(8))
+EDIV = 0x1234
 
-class SecurityPeer(_EncryptedPeer):
+
+class EncryptedPeer(PeerLink):
+    def __init__(self, link):
+        self.__dict__.update(vars(link))
+        # This copy maintains the connection in place of the plaintext link.
+        self.tester.replace(link, self)
+        self.aes = None
+        self.session_key = None
+        self.iv = b''
+        self.tx_enabled = self.rx_enabled = False
+        self.tx_counter = self.rx_counter = 0
+        self.tx_sn = None
+        self.tx_payload = b''
+        self.ltk = LTK
+
+    def install(self, skd, iv):
+        encryptor = Cipher(algorithms.AES(self.ltk[::-1]), modes.ECB()).encryptor()
+        self.session_key = encryptor.update(skd[::-1])
+        self.aes = AESCCM(self.session_key, tag_length=PDU_DATA_MIC_SIZE)
+        self.iv = iv
+        self.tx_counter = self.rx_counter = 0
+        self.tx_sn = None
+        self.tx_payload = b''
+
+    def _acknowledge(self, header):
+        previous = self.sn
+        super()._acknowledge(header)
+        if self.sn != previous:
+            self.tx_sn = None
+
+    def nonce(self, counter, central):
+        return (counter | int(central) << 39).to_bytes(5, 'little') + self.iv
+
+    def encode(self, header, data):
+        if not data or not self.tx_enabled:
+            return data
+        if self.tx_sn != self.sn:
+            self.tx_payload = self.aes.encrypt(
+                self.nonce(self.tx_counter, not self.central),
+                data,
+                bytes([header & PDU_DATA_AUTHENTICATED_HEADER_MASK]),
+            )
+            self.tx_counter += 1
+            self.tx_sn = self.sn
+        return self.tx_payload
+
+    def decode(self, packet):
+        header = packet.pdu[0]
+        data = packet.pdu[PDU_HEADER_SIZE:]
+        if not data or not self.rx_enabled:
+            return packet
+        duplicate = bool(header & PDU_DATA_SN_MASK) != bool(self.nesn)
+        data = self.aes.decrypt(
+            self.nonce(self.rx_counter - int(duplicate), self.central),
+            data,
+            bytes([header & PDU_DATA_AUTHENTICATED_HEADER_MASK]),
+        )
+        self.rx_counter += int(not duplicate)
+        return replace(packet, pdu=bytes([header, len(data)]) + data)
+
+
+def _encryption_changed(handle):
+    return lambda packet: (
+        isinstance(packet, hci.HCI_Encryption_Change_Event)
+        and packet.connection_handle == handle
+    )
+
+
+async def enable_encryption(ut, handle):
+    """Upper Tester steps: the Central's Host starts encryption; return the
+    event that reports it done."""
+    await ut.command(hci.HCI_LE_Enable_Encryption_Command(handle, RAND, EDIV, LTK))
+    return await ut.event(_encryption_changed(handle), timeout_us=PROCEDURE_TIMEOUT_US)
+
+
+async def answer_key_request(ut, handle):
+    """Upper Tester steps: the Peripheral's Host gives the key the Controller asks
+    for; return the request and the event that reports encryption done."""
+    request = await ut.event(
+        hci.HCI_LE_Long_Term_Key_Request_Event, timeout_us=PROCEDURE_TIMEOUT_US
+    )
+    await ut.command(hci.HCI_LE_Long_Term_Key_Request_Reply_Command(handle, LTK))
+    return request, await ut.event(
+        _encryption_changed(handle), timeout_us=PROCEDURE_TIMEOUT_US
+    )
+
+
+async def start_encryption(tester, link, *, parameter_request=None):
+    """Encrypt ``link``.
+
+    The Upper Tester starts it as a Central, or gives the key the
+    Peripheral asks for; the Lower Tester runs the LL handshake.
+    """
+    if link.central:
+        run = tester.ut.perform(enable_encryption, link.handle)
+        request = await link.control(Opcode.LL_ENC_REQ, response=parameter_request)
+        assert request[1:9] == RAND and int.from_bytes(request[9:11], 'little') == EDIV
+        link.install(request[11:19] + SKD, request[19:23] + IV)
+        await link.exchange(bytes([Opcode.LL_ENC_RSP]) + SKD + IV, llid=LlId.CONTROL)
+        link.rx_enabled = True
+        await link.exchange(bytes([Opcode.LL_START_ENC_REQ]), llid=LlId.CONTROL)
+        assert await link.control(Opcode.LL_START_ENC_RSP) == bytes(
+            [Opcode.LL_START_ENC_RSP]
+        )
+        link.tx_enabled = True
+        await link.exchange(bytes([Opcode.LL_START_ENC_RSP]), llid=LlId.CONTROL)
+    else:
+        run = tester.ut.perform(answer_key_request, link.handle)
+        # The Host must be ready for the key request before it comes.
+        await link.serve(until=tester.reached(run.at_us))
+        response = await link.control(
+            Opcode.LL_ENC_RSP,
+            bytes([Opcode.LL_ENC_REQ]) + RAND + EDIV.to_bytes(2, 'little') + SKD + IV,
+        )
+        link.install(SKD + response[1:9], IV + response[9:13])
+        assert await link.control(Opcode.LL_START_ENC_REQ) == bytes(
+            [Opcode.LL_START_ENC_REQ]
+        )
+        link.tx_enabled = link.rx_enabled = True
+        assert await link.control(
+            Opcode.LL_START_ENC_RSP, bytes([Opcode.LL_START_ENC_RSP])
+        ) == bytes([Opcode.LL_START_ENC_RSP])
+    await link.exchange()
+    event = await link.serve(until=run)
+    if not link.central:
+        request, event = event
+        assert (
+            request.connection_handle == link.handle
+            and request.random_number == RAND
+            and request.encryption_diversifier == EDIV
+        )
+    assert event.status == ErrorCode.SUCCESS
+    assert (
+        event.encryption_enabled
+        == hci.HCI_Encryption_Change_Event.Enabled.E0_OR_AES_CCM
+    )
+
+
+class SecurityPeer(EncryptedPeer):
     def __init__(self, link):
         super().__init__(link)
         self.received_data = []
@@ -80,10 +230,11 @@ async def begin_encryption(tester, link, *, refresh=False):
     link.iv_component = link.generator.randbytes(LL_ENCRYPTION_IV_HALF_SIZE)
     if link.central:
         if not refresh:
-            await tester.command(
+            await tester.ut.command(
                 hci.HCI_LE_Enable_Encryption_Command(
                     link.handle, link.rand, link.ediv, link.ltk
-                )
+                ),
+                serving=(link,),
             )
         request = await link.control(Opcode.LL_ENC_REQ)
         assert len(request) == PDU_CONTROL_ENC_REQ_SIZE
@@ -109,7 +260,9 @@ async def begin_encryption(tester, link, *, refresh=False):
             + link.iv_component,
         )
         assert len(response) == PDU_CONTROL_ENC_RSP_SIZE
-        event = await tester.event(hci.HCI_LE_Long_Term_Key_Request_Event)
+        event = await tester.ut.event(
+            hci.HCI_LE_Long_Term_Key_Request_Event, serving=(link,)
+        )
         assert event.connection_handle == link.handle
         assert (
             event.random_number == link.rand
@@ -129,17 +282,14 @@ async def exchange_security_features(link, *, ping=True, extended_reject=False):
     await exchange_features(link, features)
 
 
-async def finish_encryption(
-    tester, link, *, refresh=False, response_sent=False, check_event=True
-):
+async def finish_encryption(tester, link, *, refresh=False, check_event=True):
     expect_no_encryption_result(tester)
     received_before = len(link.received_data)
     if link.central:
-        if not response_sent:
-            await link.exchange(
-                bytes([Opcode.LL_ENC_RSP]) + link.skd_component + link.iv_component,
-                llid=LlId.CONTROL,
-            )
+        await link.exchange(
+            bytes([Opcode.LL_ENC_RSP]) + link.skd_component + link.iv_component,
+            llid=LlId.CONTROL,
+        )
         link.rx_enabled = True
         packet = await link.exchange(
             bytes([Opcode.LL_START_ENC_REQ]), llid=LlId.CONTROL
@@ -156,8 +306,9 @@ async def finish_encryption(
         link.tx_enabled = True
         await link.exchange(bytes([Opcode.LL_START_ENC_RSP]), llid=LlId.CONTROL)
     else:
-        result = await tester.command(
-            hci.HCI_LE_Long_Term_Key_Request_Reply_Command(link.handle, link.ltk)
+        result = await tester.ut.command(
+            hci.HCI_LE_Long_Term_Key_Request_Reply_Command(link.handle, link.ltk),
+            serving=(link,),
         )
         assert result.connection_handle == link.handle
         assert await link.control(Opcode.LL_START_ENC_REQ) == bytes(
@@ -177,10 +328,11 @@ async def finish_encryption(
     if not check_event:
         # Event-version procedures verify their own mask-dependent HCI result.
         return
-    event = await tester.event(
+    event = await tester.ut.event(
         hci.HCI_Encryption_Key_Refresh_Complete_Event
         if refresh
-        else hci.HCI_Encryption_Change_Event
+        else hci.HCI_Encryption_Change_Event,
+        serving=(link,),
     )
     assert event.status == ErrorCode.SUCCESS and event.connection_handle == link.handle
     if not refresh:
@@ -194,12 +346,12 @@ async def finish_encryption(
 async def prepare_encryption_keys(tester):
     """Exercise the HCI key-calculation boundary, independently checking AES."""
     div = int.from_bytes(
-        (await tester.command(hci.HCI_LE_Rand_Command())).random_number[:2], 'little'
+        (await tester.ut.command(hci.HCI_LE_Rand_Command())).random_number[:2], 'little'
     )
-    rand = (await tester.command(hci.HCI_LE_Rand_Command())).random_number
+    rand = (await tester.ut.command(hci.HCI_LE_Rand_Command())).random_number
 
     async def encrypt(key, plaintext):
-        result = await tester.command(hci.HCI_LE_Encrypt_Command(key, plaintext))
+        result = await tester.ut.command(hci.HCI_LE_Encrypt_Command(key, plaintext))
         assert result.encrypted_data == aes(key, plaintext)
         return result.encrypted_data
 
@@ -222,7 +374,7 @@ def expect_no_encryption_result(tester):
                 hci.HCI_Encryption_Key_Refresh_Complete_Event,
             ),
         )
-        for event in tester.events
+        for event in tester.ut.events
     ), 'encryption result reported before the required handshake completed'
 
 

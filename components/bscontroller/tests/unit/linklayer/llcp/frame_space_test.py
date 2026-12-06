@@ -257,11 +257,9 @@ def test_open_frame_space_window_stops_at_radio_deadline(central, radio_until_us
 
     anchor = connection.next_anchor_us
     deadline = radio_until_us or anchor - connection.event_guard_us
-    reached = central.loop.run_until_complete(
-        connection.advance_to_us(connection.anchor_us, radio_until_us=radio_until_us)
-    )
+    central.loop.run_until_complete(connection.run_event(radio_until_us=radio_until_us))
 
-    assert reached == deadline
+    assert central.radio.now_us == deadline
     assert connection.anchor_us == anchor
     assert central.controls.frame_space.pending
 

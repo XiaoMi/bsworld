@@ -6,20 +6,20 @@
 import asyncio
 import fcntl
 import os
+import select
 import sys
+import threading
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from struct import pack
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
-from bs2g4phy import BabbleSimClock, Modulation, PhyConnection, RxStatus
+from bs2g4phy import NEVER, Modulation, PhyConnection, RxStatus
 from bs2g4phy.protocol import (
     DISCONNECT,
     HEADER,
-    NEVER,
     TIME,
     WAIT,
     WAIT_END,
@@ -62,7 +62,6 @@ def test_failed_blocking_wait_cannot_reuse_a_late_ack(endpoints):
     )
 
 
-@pytest.mark.asyncio
 async def test_wait_packet_and_fragmented_ack(endpoints):
     """An async wait sends one WAIT and accepts a byte-fragmented ack.
 
@@ -85,12 +84,11 @@ async def test_wait_packet_and_fragmented_ack(endpoints):
         for byte in pack('=I', 0x81):
             await phy.send(bytes([byte]))
             await asyncio.sleep(0)
-    assert pending.result() == 1234
+    assert pending.done()
 
 
-@pytest.mark.asyncio
-async def test_blocking_clock_handles_fragmented_ack(endpoints):
-    """The blocking clock wait also reassembles a fragmented ack.
+async def test_wait_sync_handles_fragmented_ack(endpoints):
+    """``wait_sync`` also reassembles a fragmented ack.
 
     Purpose: Verify ``device.wait_sync`` (run in a thread) completes when
     WAIT_END arrives one byte at a time.
@@ -114,8 +112,8 @@ async def test_blocking_clock_handles_fragmented_ack(endpoints):
     await asyncio.gather(asyncio.to_thread(device.wait_sync, 1234, 5), respond())
 
 
-def test_blocking_clock_has_wall_watchdog_and_releases_request_state(endpoints):
-    """The blocking clock wait times out on wall time and clears busy state.
+def test_wait_sync_has_wall_watchdog_and_releases_request_state(endpoints):
+    """``wait_sync`` times out on wall time and clears busy state.
 
     Purpose: Verify ``wait_sync`` enforces a wall-clock watchdog, raising
     TimeoutError when no ack arrives in time and leaving the device not busy.
@@ -134,8 +132,8 @@ def test_blocking_clock_has_wall_watchdog_and_releases_request_state(endpoints):
 
 
 @pytest.mark.parametrize('header', [DISCONNECT, 0x1234])
-def test_blocking_clock_rejects_disconnect_or_invalid_ack(endpoints, header):
-    """The blocking clock wait rejects a DISCONNECT or unknown ack.
+def test_wait_sync_rejects_disconnect_or_invalid_ack(endpoints, header):
+    """``wait_sync`` rejects a DISCONNECT or unknown ack.
 
     Purpose: Verify ``wait_sync`` raises when the PHY responds with a DISCONNECT
     or an unrecognized header instead of WAIT_END.
@@ -155,8 +153,8 @@ def test_blocking_clock_rejects_disconnect_or_invalid_ack(endpoints, header):
 
 
 @pytest.mark.skipif(not hasattr(os, 'pipe2'), reason='FIFO tests require os.pipe2')
-def test_blocking_clock_detects_eof(tmp_path):
-    """The blocking clock wait detects PHY EOF as a disconnection.
+def test_wait_sync_detects_eof(tmp_path):
+    """``wait_sync`` detects PHY EOF as a disconnection.
 
     Purpose: Verify ``wait_sync`` raises a disconnection error when the PHY
     response pipe reaches EOF (its write end is closed).
@@ -182,7 +180,6 @@ def test_blocking_clock_detects_eof(tmp_path):
             os.close(fd)
 
 
-@pytest.mark.asyncio
 async def test_pending_request_does_not_block_loop_and_rejects_overlap(endpoints):
     """A pending wait leaves the loop free but rejects a second request.
 
@@ -208,32 +205,74 @@ async def test_pending_request_does_not_block_loop_and_rejects_overlap(endpoints
     await pending
 
 
-@pytest.mark.asyncio
-async def test_request_yields_deadline_and_releases_turn_on_cancellation(endpoints):
-    device, _ = endpoints
-    admit = AsyncMock(return_value=200)
-    device.request_gate = SimpleNamespace(before_phy_request=admit)
-    entered = asyncio.Event()
+@pytest.mark.parametrize('endpoints', [True], indirect=True)
+async def test_blocking_connection_waits_for_the_phy_on_the_thread(endpoints):
+    """A blocking connection keeps the loop still while it waits for the PHY.
 
-    async def request():
-        async with device.request(100) as limit:
-            assert limit == 200
-            entered.set()
-            await asyncio.Future()
+    Purpose: Verify that with ``blocking`` set, a wait blocks the thread until
+    the PHY answers, so no other work on the loop runs meanwhile; this is what
+    keeps simulation time still on a loop whose clock is the device.
 
-    pending = asyncio.create_task(request())
-    await asyncio.wait_for(entered.wait(), timeout=1)
-    pending.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await pending
-    admit.assert_awaited_once_with(100)
+    Steps:
+        1. Schedule a callback, then wait with ``blocking`` set; a PHY thread
+           answers the WAIT after 50 ms.
 
-    async with device.request(150) as limit:
-        assert limit == 200
-    admit.assert_awaited_with(150)
+    Expected:
+        - The callback ran only after the wait returned.
+    """
+    device, phy = endpoints
+    events = []
+
+    def respond():
+        assert select.select([phy.read_fd], [], [], 5)[0]
+        assert os.read(phy.read_fd, 12) == HEADER.pack(WAIT) + TIME.pack(100)
+        time.sleep(0.05)
+        os.write(phy.write_fd, HEADER.pack(WAIT_END))
+
+    asyncio.get_running_loop().call_soon(events.append, 'callback')
+    responder = threading.Thread(target=respond)
+    responder.start()
+    try:
+        await device.wait(100)
+        events.append('granted')
+    finally:
+        responder.join(5)
+    await asyncio.sleep(0)
+    assert events == ['granted', 'callback']
 
 
-@pytest.mark.asyncio
+async def test_recheck_time_needs_reevaluate(endpoints):
+    """A recheck time without ``reevaluate`` is rejected before any FIFO access."""
+    device, phy = endpoints
+    with pytest.raises(ValueError, match='needs reevaluate'):
+        async with device.request(recheck_us=60):
+            pass
+    assert not device._busy
+    with pytest.raises(BlockingIOError):
+        os.read(phy.read_fd, 1)
+
+
+async def test_nonblocking_request_refuses_a_simulation_time_loop(
+    endpoints, monkeypatch
+):
+    """A nonblocking request refuses a loop marked ``uses_simulation_time``.
+
+    Purpose: Verify the duck-typed check: on a loop whose
+    ``uses_simulation_time`` is true, a nonblocking request fails before any
+    FIFO access, since that loop would advance its clock while it awaits the
+    FIFO.
+    """
+    device, phy = endpoints
+    monkeypatch.setattr(
+        asyncio.get_running_loop(), 'uses_simulation_time', True, raising=False
+    )
+    with pytest.raises(RuntimeError, match='needs a wall-clock loop'):
+        await device.wait(100)
+    assert not device._busy
+    with pytest.raises(BlockingIOError):
+        os.read(phy.read_fd, 1)
+
+
 async def test_cancelled_wait_disconnects_before_a_late_ack(endpoints):
     """Cancellation after writing WAIT prevents another request on the FIFO."""
     device, phy = endpoints
@@ -253,8 +292,7 @@ async def test_cancelled_wait_disconnects_before_a_late_ack(endpoints):
     assert os.read(phy.read_fd, 1) == b''
 
 
-@pytest.mark.asyncio
-async def test_ungated_wait_times_out_and_disconnects(endpoints):
+async def test_unanswered_wait_times_out_and_disconnects(endpoints):
     device, phy = endpoints
     pending = asyncio.create_task(device.wait(100, timeout=0.02))
     assert await phy.receive(12) == HEADER.pack(WAIT) + TIME.pack(100)
@@ -266,7 +304,6 @@ async def test_ungated_wait_times_out_and_disconnects(endpoints):
     assert device.read_fd is None and device.write_fd is None
 
 
-@pytest.mark.asyncio
 async def test_cancelled_partial_write_closes_fifo_without_a_header(endpoints):
     """A partial request ends with EOF rather than a header in its payload."""
     device, phy = endpoints
@@ -287,7 +324,6 @@ async def test_cancelled_partial_write_closes_fifo_without_a_header(endpoints):
     assert os.read(phy.read_fd, 1) == b''
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize('coding', [None, 8], ids=['v1', 'v2'])
 async def test_transmit_frame_sends_complete_request_and_reads_completion(
     endpoints, coding
@@ -331,7 +367,7 @@ async def test_transmit_frame_sends_complete_request_and_reads_completion(
         )
 
     async def transmit():
-        async with device.request(123):
+        async with device.request():
             return await device.transmit_frame(
                 payload,
                 start_us=123,
@@ -351,7 +387,6 @@ async def test_transmit_frame_sends_complete_request_and_reads_completion(
     assert pending.result() == 197
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'version,prelocked,reject',
     [
@@ -436,7 +471,7 @@ async def test_receive_frame_exchanges_wire_messages(
     )
 
     async def receive():
-        async with device.request(11):
+        async with device.request():
             if version == 1:
                 return await device.receive_frame(
                     **options, packet_size=(2, limit), on_address=addresses.append
@@ -466,7 +501,7 @@ async def test_receive_frame_exchanges_wire_messages(
             follow_up = tasks.create_task(device.wait(100))
             await assert_request(phy, pack('=IQ', 0x01, 100))
             await phy.send(pack('=I', 0x81))
-        assert follow_up.result() == 100
+        assert follow_up.done()
     else:
         assert (result.packet, result.status, result.last_us) == (
             payload,
@@ -475,7 +510,283 @@ async def test_receive_frame_exchanges_wire_messages(
         )
 
 
-@pytest.mark.asyncio
+def _reevaluations(*answers):
+    calls = []
+    replies = iter(answers)
+
+    async def reevaluate(now_us, abort_us):
+        calls.append((now_us, abort_us))
+        return next(replies)
+
+    return reevaluate, calls
+
+
+ABORT_REEVAL_MESSAGE = pack('=I', 0x101)
+
+
+def _abort_response(abort_us, recheck_us):
+    return pack('=IQQ', 0x15, abort_us, recheck_us)
+
+
+async def test_receive_frame_answers_abort_reevaluations_until_it_ends(endpoints):
+    """The PHY pauses an RX at each recheck time; the answers move the abort.
+
+    Purpose: Verify that a reception admitted with ``reevaluate`` asks the PHY
+    to pause at the recheck, answers each ABORT_REEVAL with the callback's
+    new abort and recheck, and ends when the PHY reports the aborted search.
+
+    Steps:
+        1. Admit an RX at 11 with a recheck at 60.
+        2. Buffer two ABORT_REEVAL messages, then RX_END (no sync) at 80.
+        3. Answer the first with (170, 80) and the second with abort at 80.
+
+    Expected:
+        - The RX request carries abort 170 and recheck 60.
+        - The callback ran at 60 and at 80 and both answers reached the PHY.
+        - The reception ends with NO_SYNC at 80.
+    """
+    device, phy = endpoints
+    recheck_us = 60
+    reevaluate, calls = _reevaluations((170, 80), (80, WIRE_NEVER))
+    os.write(
+        phy.write_fd,
+        ABORT_REEVAL_MESSAGE * 2 + pack('=IHHQQi', 0x103, 4, 0, 0, 80, 0),
+    )
+    async with asyncio.timeout(1):
+        async with device.request(recheck_us=recheck_us, reevaluate=reevaluate):
+            result = await device.receive_frame(
+                start_us=11,
+                until_us=200,
+                deadline_us=170,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_1M,
+                frequency_mhz=2402,
+                sync_us=40,
+                header_us=16,
+                bitrate=1_000_000,
+                packet_size=(2, 5),
+                on_address=lambda _: None,
+            )
+    request = pack(
+        '=IQIIHhhHHHHIQQ',
+        0x11,
+        11,
+        189,
+        0x8E89BED6,
+        0x10,
+        512,
+        0,
+        2,
+        0,
+        40,
+        16,
+        1_000_000,
+        170,
+        60,
+    )
+    sent = request + _abort_response(170, 80) + _abort_response(80, WIRE_NEVER)
+    assert os.read(phy.read_fd, 1024) == sent
+    assert calls == [(60, 170), (80, 170)]
+    assert (result.status, result.last_us) == (RxStatus.NO_SYNC, 80)
+
+
+async def test_transmit_frame_recheck_starts_no_earlier_than_the_frame(endpoints):
+    """A TX recheck before the frame starts moves to the start; TX keeps going.
+
+    Purpose: Verify that a recheck earlier than the transmission start is
+    sent as the start time, and that a reevaluation during the TX is answered
+    before TX_END.
+
+    Steps:
+        1. Admit a TX at 123 with a recheck at 100.
+        2. Buffer ABORT_REEVAL, then TX_END at 197; answer with no further
+           recheck.
+
+    Expected:
+        - The TX request carries recheck 123; the callback ran at 123 with no
+          abort, and the TX returns 197.
+    """
+    device, phy = endpoints
+    recheck_us = 100
+    reevaluate, calls = _reevaluations((WIRE_NEVER, WIRE_NEVER))
+    os.write(phy.write_fd, ABORT_REEVAL_MESSAGE + pack('=IQ', 0x100, 197))
+    async with asyncio.timeout(1):
+        async with device.request(recheck_us=recheck_us, reevaluate=reevaluate):
+            last_us = await device.transmit_frame(
+                b'ab',
+                start_us=123,
+                end_us=199,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_1M,
+                frequency_mhz=2402,
+                power_dbm=0,
+            )
+    request = pack(
+        '=IQQQQIHhhH', 0x02, 123, 198, WIRE_NEVER, 123, 0x8E89BED6, 0x10, 512, 0, 2
+    )
+    sent = request + b'ab' + _abort_response(WIRE_NEVER, WIRE_NEVER)
+    assert os.read(phy.read_fd, 1024) == sent
+    assert calls == [(123, WIRE_NEVER)]
+    assert last_us == 197
+
+
+def test_a_new_connection_has_no_abort(tmp_path):
+    """``abort_us`` is ``NEVER`` before the first request."""
+    assert PhyConnection(tmp_path, 0).abort_us == NEVER
+
+
+async def test_an_abort_at_a_pause_ends_the_requests_later_frames(endpoints):
+    """A reevaluation's abort carries to the request's later frames.
+
+    Purpose: Verify that the abort a pause answers stays in effect for the
+    rest of the request: ``abort_us`` reports it, and a frame operation that
+    would start at or after it is refused before it reaches the PHY.
+
+    Steps:
+        1. Admit a TX at 123 with a recheck at 150; buffer ABORT_REEVAL, then
+           TX_END at 150. Answer the pause with an abort at 150.
+        2. Within the same request, try a second TX at 200.
+
+    Expected:
+        - ``abort_us`` is 150 after the first TX; the second TX raises
+          ``ValueError`` and writes nothing to the PHY.
+    """
+    device, phy = endpoints
+    reevaluate, calls = _reevaluations((150, WIRE_NEVER))
+    os.write(phy.write_fd, ABORT_REEVAL_MESSAGE + pack('=IQ', 0x100, 150))
+    frame = {
+        'end_us': 199,
+        'address': 0x8E89BED6,
+        'modulation': Modulation.LE_1M,
+        'frequency_mhz': 2402,
+        'power_dbm': 0,
+    }
+    async with asyncio.timeout(1):
+        async with device.request(recheck_us=150, reevaluate=reevaluate):
+            await device.transmit_frame(b'ab', start_us=123, **frame)
+            assert device.abort_us == 150
+            sent = os.read(phy.read_fd, 1024)
+            with pytest.raises(ValueError, match='aborted at 150'):
+                await device.transmit_frame(b'cd', start_us=200, **frame)
+    assert calls == [(150, WIRE_NEVER)]
+    assert sent.endswith(_abort_response(150, WIRE_NEVER))
+    assert device.abort_us == WIRE_NEVER
+
+
+async def test_receive_frame_v2_continues_with_the_reevaluated_recheck(endpoints):
+    """A v2 continuation carries the abort and recheck the device last chose.
+
+    Steps:
+        1. Admit a v2 RX at 11 with limit 60; buffer ABORT_REEVAL, the address
+           response and the completion.
+        2. Answer the reevaluation with (170, 90).
+
+    Expected:
+        - RX_V2_CONTINUE carries abort 170 and recheck 90.
+    """
+    device, phy = endpoints
+    recheck_us = 60
+    reevaluate, _ = _reevaluations((170, 90))
+    os.write(
+        phy.write_fd,
+        ABORT_REEVAL_MESSAGE
+        + pack('=IQQQHiHH', 0x112, 45, 47, 0x8E89BED6, 8, 0, 5, 5)
+        + b'12345'
+        + pack('=IQQQHiHH', 0x113, 45, 99, 0x8E89BED6, 8, 0, 1, 5),
+    )
+    async with asyncio.timeout(1):
+        async with device.request(recheck_us=recheck_us, reevaluate=reevaluate):
+            result = await device.receive_frame_v2(
+                start_us=11,
+                until_us=200,
+                deadline_us=170,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_CODED,
+                frequency_mhz=2402,
+                sync_us=40,
+                header_us=16,
+                bitrate=125_000,
+                coding=8,
+                prelocked=False,
+                max_packet_size=5,
+            )
+    sent = os.read(phy.read_fd, 1024)
+    assert sent.endswith(_abort_response(170, 90) + pack('=IQQ', 0x16, 170, 90))
+    assert (result.packet, result.last_us) == (b'12345', 99)
+
+
+async def test_cancelled_reevaluation_aborts_before_disconnecting(endpoints):
+    """A cancelled reevaluation answers with an abort, then disconnects.
+
+    Purpose: Verify the device never leaves the PHY waiting for an abort
+    answer. It aborts the RX at the pause and disconnects before any final reply.
+
+    Steps:
+        1. Buffer ABORT_REEVAL.
+        2. Cancel the reevaluation.
+
+    Expected:
+        - The PHY receives the RX request, an abort at 60 with no recheck, and
+          DISCONNECT, in that order, and then EOF.
+    """
+    device, phy = endpoints
+    recheck_us = 60
+
+    async def reevaluate(now_us, abort_us):
+        raise asyncio.CancelledError
+
+    os.write(phy.write_fd, ABORT_REEVAL_MESSAGE)
+    with pytest.raises(asyncio.CancelledError):
+        async with device.request(
+            timeout=1, recheck_us=recheck_us, reevaluate=reevaluate
+        ):
+            await device.receive_frame(
+                start_us=11,
+                until_us=200,
+                deadline_us=170,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_1M,
+                frequency_mhz=2402,
+                sync_us=40,
+                header_us=16,
+                bitrate=1_000_000,
+                packet_size=(2, 5),
+                on_address=lambda _: None,
+            )
+    sent = os.read(phy.read_fd, 1024)
+    assert sent.endswith(_abort_response(60, WIRE_NEVER) + HEADER.pack(DISCONNECT))
+    # The device has closed its end after the disconnect.
+    assert os.read(phy.read_fd, 1) == b''
+
+
+async def test_reevaluation_rejects_a_recheck_that_does_not_advance(endpoints):
+    """An answer whose recheck is not after the pause fails after an abort.
+
+    The PHY still waits for an answer, so the device aborts the TX at the
+    pause and disconnects without waiting for TX_END.
+    """
+    device, phy = endpoints
+    recheck_us = 60
+    reevaluate, _ = _reevaluations((170, 60))
+    os.write(phy.write_fd, ABORT_REEVAL_MESSAGE)
+    with pytest.raises(ValueError, match='must follow 60'):
+        async with device.request(
+            timeout=1, recheck_us=recheck_us, reevaluate=reevaluate
+        ):
+            await device.transmit_frame(
+                b'ab',
+                start_us=11,
+                end_us=99,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_1M,
+                frequency_mhz=2402,
+                power_dbm=0,
+            )
+    sent = os.read(phy.read_fd, 1024)
+    assert sent.endswith(_abort_response(60, WIRE_NEVER) + HEADER.pack(DISCONNECT))
+    assert device.write_fd is None
+
+
 @pytest.mark.parametrize('header', [DISCONNECT, 0x1234])
 async def test_unexpected_response_raises_python_exception(endpoints, header):
     """An unexpected async wait response raises a Python exception.
@@ -502,8 +813,7 @@ async def test_unexpected_response_raises_python_exception(endpoints, header):
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='PHY registration requires Linux')
-@pytest.mark.asyncio
-async def test_close_sends_disconnect_once_and_releases_registration(tmp_path):
+def test_close_sends_disconnect_once_and_releases_registration(tmp_path):
     """Closing a connected device releases both FIFOs and its registration lock."""
     device = PhyConnection(tmp_path, 0)
     requests = Path(f'{device.prefix}.dtp')
@@ -516,7 +826,7 @@ async def test_close_sends_disconnect_once_and_releases_registration(tmp_path):
         reader = os.open(requests, os.O_RDONLY | os.O_NONBLOCK)
         resources.callback(os.close, reader)
         resources.callback(device.close)
-        await device.connect(timeout=0)
+        device.connect(timeout=0)
         writer = os.open(responses, os.O_WRONLY | os.O_NONBLOCK)
         resources.callback(os.close, writer)
         assert lock.is_file()
@@ -532,8 +842,7 @@ async def test_close_sends_disconnect_once_and_releases_registration(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='PHY registration requires Linux')
-@pytest.mark.asyncio
-async def test_connect_timeout_removes_owned_registration(tmp_path):
+def test_connect_timeout_removes_owned_registration(tmp_path):
     """A connect timeout removes only the registration this device created.
 
     Purpose: Verify that when ``connect`` times out, the device removes its own
@@ -548,13 +857,12 @@ async def test_connect_timeout_removes_owned_registration(tmp_path):
     """
     connection = PhyConnection(tmp_path, 0)
     with pytest.raises(TimeoutError, match='did not connect'):
-        await connection.connect(timeout=0)
+        connection.connect(timeout=0)
     assert not Path(f'{connection.prefix}.lock').exists()
     assert connection.read_fd is None and connection.write_fd is None
 
 
-@pytest.mark.asyncio
-async def test_duplicate_registration_does_not_remove_other_device_lock(tmp_path):
+def test_duplicate_registration_does_not_remove_other_device_lock(tmp_path):
     """A duplicate registration fails without removing the other device's lock.
 
     Purpose: Verify that connecting when a lock for the same device id already
@@ -572,43 +880,5 @@ async def test_duplicate_registration_does_not_remove_other_device_lock(tmp_path
     lock.write_text('existing device')
     connection = PhyConnection(tmp_path, 0)
     with pytest.raises(FileExistsError):
-        await connection.connect()
+        connection.connect()
     assert lock.read_text() == 'existing device'
-
-
-@pytest.mark.asyncio
-async def test_host_clock_changes_only_after_its_own_ack(endpoints):
-    """The clock advances only after the PHY acknowledges, and stays monotonic.
-
-    Purpose: Verify ``BabbleSimClock.advance_to_us`` sends a WAIT for the target
-    time, holds ``now_us`` until the PHY sends WAIT_END, then reports the target,
-    and rejects any non-monotonic target afterwards.
-
-    Steps:
-        1. Create a clock on the device endpoint and advance it to 1234 us in a
-           thread.
-        2. From the PHY side, receive the WAIT request, assert the clock has not
-           advanced, then send WAIT_END.
-        3. After the ack, request targets 1233, NEVER and -1.
-
-    Expected:
-        - The advance returns 1234 and ``now_us`` becomes 1234 only after the
-          ack.
-        - Each decreasing or invalid target raises ``ValueError`` mentioning
-          'nondecreasing'.
-    """
-    device, phy = endpoints
-    clock = BabbleSimClock(device)
-
-    async def respond():
-        assert await phy.receive(12) == HEADER.pack(WAIT) + TIME.pack(1234)
-        assert clock.now_us == 0
-        await phy.send(HEADER.pack(WAIT_END))
-
-    result, _ = await asyncio.gather(
-        asyncio.to_thread(clock.advance_to_us, 1234), respond()
-    )
-    assert result == clock.now_us == 1234
-    for invalid in (1233, NEVER, -1):
-        with pytest.raises(ValueError, match='nondecreasing'):
-            clock.advance_to_us(invalid)

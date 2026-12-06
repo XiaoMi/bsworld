@@ -4,10 +4,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="732" viewBox="0 0 1000 732"
      role="img" aria-labelledby="title description">
   <title id="title">BSController workers on a shared PHY</title>
-  <desc id="description">Each Host exchanges H4 packets with one BSController worker.
-    The HCI Controller calls the Link Layer, which schedules radio use through the radio adapter.
-    Each worker's ControllerEventLoop extends BSClock and schedules PHY requests using that
-    worker's radio endpoint. BS2G4PHY allocates the endpoints and manages the shared BabbleSim
+  <desc id="description">Each BSController worker runs in its own thread, radio:&lt;name&gt;,
+    together with its Host: a Bumble Device, a UML Guest, the serve.py socket bridge or the
+    qualification Upper Tester. The Host reaches the HCI Controller through HostPort and
+    HostConnection. The HCI Controller calls the Link Layer, which schedules radio use through
+    the radio adapter. Each worker's ControllerEventLoop extends BSClock, runs on its radio's
+    PHY time, and runs the work due before each TX, RX or WAIT. The PHY pauses a TX or RX at the
+    loop's next timer. BS2G4PHY allocates the endpoints and manages the shared BabbleSim
     process. It also implements the native FIFO transport and BLE modem adapter.</desc>
   <style>
     text { font-family: Arial, Helvetica, sans-serif; }
@@ -38,17 +41,18 @@
 
   <rect x="1" y="1" width="998" height="730" rx="18" fill="#ffffff" stroke="#dce5ee" />
 
-  <g id="hosts" text-anchor="middle">
-    <rect x="54" y="29" width="574" height="62" rx="11" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
-    <rect x="665" y="29" width="282" height="62" rx="11" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
-    <text class="title" x="341" y="68">Host A</text>
-    <text class="title" x="806" y="68">Host B</text>
-  </g>
-
   <g id="worker-a">
-    <rect x="54" y="143" width="574" height="332" rx="13" fill="#f5f8fd" stroke="#c6d5e7" stroke-width="1.5" />
-    <text class="title" x="76" y="179">BSController A</text>
-    <text class="detail" x="605" y="178" text-anchor="end">Dedicated worker thread</text>
+    <rect x="54" y="29" width="574" height="446" rx="13" fill="#f5f8fd" stroke="#c6d5e7" stroke-width="1.5" />
+    <text class="title" x="76" y="65">BSController A</text>
+    <text class="detail" x="605" y="64" text-anchor="end">Thread radio:hci0</text>
+
+    <rect x="76" y="88" width="529" height="63" rx="9" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
+    <g text-anchor="middle">
+      <text class="layer" x="340.5" y="114">Host A</text>
+      <text class="detail" x="340.5" y="136">Bumble Device · UML Guest · serve.py socket bridge · Upper Tester</text>
+    </g>
+    <path class="hci-path" d="M 239 151 V 200" />
+    <text class="hci-label" x="253" y="181">HostPort / HostConnection</text>
 
     <rect x="76" y="200" width="326" height="63" rx="9" fill="#e8f0fc" stroke="#9eb6d8" stroke-width="1.5" />
     <rect x="76" y="286" width="326" height="74" rx="9" fill="#f2ecf8" stroke="#c5b0d7" stroke-width="1.5" />
@@ -63,11 +67,12 @@
       <text class="detail" x="239" y="431">LE timing, modulation and CRC</text>
     </g>
 
-    <rect x="424" y="249" width="183" height="109" rx="9" fill="#ffffff" stroke="#c5b0d7" stroke-width="1.5" />
+    <rect x="424" y="240" width="183" height="118" rx="9" fill="#ffffff" stroke="#c5b0d7" stroke-width="1.5" />
     <g text-anchor="middle">
-      <text class="layer" x="515.5" y="278" style="font-size: 16px">ControllerEventLoop</text>
-      <text class="detail" x="515.5" y="303">Extends BSClock</text>
-      <text class="detail" x="515.5" y="330">PHY request gate</text>
+      <text class="layer" x="515.5" y="266" style="font-size: 16px">ControllerEventLoop</text>
+      <text class="detail" x="515.5" y="291">Extends BSClock</text>
+      <text class="detail" x="515.5" y="315">Runs the work due</text>
+      <text class="detail" x="515.5" y="337">before TX, RX, WAIT</text>
     </g>
     <path class="clock-path" fill="none" d="M 515.5 358 V 414 H 402" />
     <path class="hci-path" d="M 239 263 V 286" />
@@ -75,19 +80,19 @@
   </g>
 
   <g id="worker-b" text-anchor="middle">
-    <rect x="665" y="143" width="282" height="332" rx="13" fill="#f5f8fd" stroke="#c6d5e7" stroke-width="1.5" />
-    <text class="title" x="806" y="179">BSController B</text>
+    <rect x="665" y="29" width="282" height="446" rx="13" fill="#f5f8fd" stroke="#c6d5e7" stroke-width="1.5" />
+    <text class="title" x="806" y="65">BSController B</text>
+    <rect x="688" y="88" width="236" height="63" rx="9" fill="#ffffff" stroke="#aebfd0" stroke-width="1.5" />
+    <text class="layer" x="806" y="125">Host B</text>
     <rect x="688" y="200" width="236" height="246" rx="9" fill="#ffffff" stroke="#c6d5e7" stroke-width="1.5" />
     <text class="layer" x="806" y="287">HCI, Link Layer</text>
     <text class="layer" x="806" y="311">and radio adapter</text>
-    <text class="detail" x="806" y="347">Dedicated worker thread</text>
+    <text class="detail" x="806" y="347">Thread radio:hci1</text>
     <text class="detail" x="806" y="370">Own ControllerEventLoop</text>
   </g>
 
-  <path class="hci-path" d="M 239 91 V 143" />
-  <path class="hci-path" d="M 806 91 V 143" />
-  <text class="hci-label" x="253" y="123">H4 socket / in-process H4</text>
-  <text class="hci-label" x="820" y="123">H4</text>
+  <path class="hci-path" d="M 806 151 V 200" />
+  <text class="hci-label" x="820" y="181">HostPort</text>
   <path class="radio-path" d="M 239 446 V 524" />
   <path class="radio-path" d="M 806 446 V 524" />
   <text class="radio-label" x="253" y="506">PhyEndpoint</text>
@@ -102,7 +107,7 @@
 
   <path class="radio-path" d="M 239 605 V 645" />
   <path class="radio-path" d="M 806 605 V 645" />
-  <text class="radio-label" x="253" y="630">FIFO · TX / RX / WAIT</text>
+  <text class="radio-label" x="253" y="630">FIFO · TX / RX / WAIT · pause at next timer</text>
   <text class="radio-label" x="820" y="630">FIFO</text>
 
   <g id="native-phy" text-anchor="middle">

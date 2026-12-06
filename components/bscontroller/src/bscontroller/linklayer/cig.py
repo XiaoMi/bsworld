@@ -52,6 +52,7 @@ from bscontroller.linklayer.scheduler import (
     RadioReservation,
 )
 from bscontroller.linklayer.state import Role
+from bscontroller.radio.base import wait_until_us
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -923,9 +924,6 @@ class CigManager:
                 else ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR,
             )
 
-    async def _wait_until(self, deadline: int) -> None:
-        await self.radio.advance_to_us(deadline)
-
     def _active_stream(self, event: CisEvent) -> Cis | None:
         stream = self.streams.get(event.handle)
         if (
@@ -937,23 +935,27 @@ class CigManager:
             return stream
         return None
 
+    def current(self, event: CisEvent) -> bool:
+        """Whether ``event`` still runs an active CIS on an open ACL.
+
+        A Host command can release the CIS during a PHY wait, even if a new CIS
+        already has the same numeric handle when the wait ends: each CIS gets
+        its own event, so the new one never makes the old event current.
+        """
+        return self._active_stream(event) is not None
+
     async def run(self, event: CisEvent) -> None:
         stream = self._active_stream(event)
         if stream is None:
             return
-
-        def is_current() -> bool:
-            # A Host command can release the CIS during a PHY wait, even if a
-            # new CIS already has the same numeric handle when the wait ends.
-            return self._active_stream(event) is stream
-
+        wanted = partial(self.current, event)
         await event.advance(
-            is_current=is_current,
+            wanted=wanted,
             on_established=None
             if stream.reported
             else partial(self._report_established, event),
         )
-        if event.mic_failed and is_current():
+        if event.mic_failed and wanted():
             self._finish(
                 stream, ErrorCode.CONNECTION_TERMINATED_DUE_TO_MIC_FAILURE_ERROR
             )
@@ -967,8 +969,10 @@ class CigManager:
                 stream.procedure.finish()
             self.listener.on_cis_established(self._snapshot(stream), SUCCESS)
 
-    def prepare(self) -> list[PendingOperation]:
-        operations = []
+    def update(self) -> None:
+        """End failed, cancelled, exhausted and expired streams; skip the missed
+        events of the others.
+        """
         for stream in tuple(self.streams.values()):
             if (
                 stream.connection is None
@@ -990,20 +994,34 @@ class CigManager:
             deadline = (
                 event.deadline_us if event is not None else stream.setup_deadline_us
             )
+            if deadline is not None and deadline <= self.radio.now_us:
+                self._expire(stream)
+                continue
+            if event is not None:
+                event.skip_missed()
+
+    def prepare(self) -> list[PendingOperation]:
+        operations = []
+        for stream in self.streams.values():
+            if stream.connection is None:
+                continue
+            event = stream.event if stream.stage == Setup.ACTIVE else None
+            deadline = (
+                event.deadline_us if event is not None else stream.setup_deadline_us
+            )
             if deadline is not None:
                 if deadline <= self.radio.now_us:
-                    self._expire(stream)
+                    # update() has ended it, or it waits for its stage to change.
                     continue
                 operations.append(
                     PendingOperation(
                         deadline,
                         RadioPriority.EXPIRY,
                         stream,
-                        partial(self._wait_until, deadline),
+                        partial(wait_until_us, self.radio, deadline),
                     )
                 )
             if event is not None:
-                event.skip_missed()
                 operations.append(
                     PendingOperation(
                         event.reservation().start_us,

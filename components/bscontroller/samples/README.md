@@ -1,6 +1,6 @@
 # Bumble Host samples
 
-Each sample uses Bumble directly. Every Host connects to its own BSController over H4 on a Unix socket. The shared launcher starts the BabbleSim PHY and runs the Hosts on the simulation clock. `hci_reset.py` in this directory uses raw H4 without Bumble. See [Verify the installation](../README.md#verify-the-installation).
+Each sample uses Bumble directly, and each Host works like a device of its own. The shared launcher, [runtime.py](runtime.py), starts the BabbleSim PHY, powers on each Bumble Device in its Controller's thread on the Controller's `host_port()`, and runs that Host's program there with `RadioController.call()`. The programs cooperate only over the air; each prints what it checked. [serve.py](serve.py) is separate: it [serves Hosts in other processes](../README.md#serve-hci-to-other-processes).
 
 ## Run a sample
 
@@ -17,7 +17,7 @@ export BSIM_OUT_PATH=/path/to/babblesim/build
 python -m samples.advertise_scan
 ```
 
-The sample prints a JSON result on success. Use `--bsim-dir` to override `BSIM_OUT_PATH` and `--timeout` to set the time limit in simulation seconds, including Host initialization. The default is 30.
+The sample prints the JSON results of its Hosts, by device name, on success. Use `--bsim-dir` to override `BSIM_OUT_PATH` and `--timeout` to set the time limit in simulation seconds, including Host initialization. The default is 30.
 
 ## Scenarios
 
@@ -38,15 +38,8 @@ The sample prints a JSON result on success. Use `--bsim-dir` to override `BSIM_O
 | `python -m samples.power_control` | Read the peer's transmit power and receive a path loss zone report. |
 | `python -m samples.flushable_acl` | Queue two ATT writes, let the flushable packet expire, and check delivery and HCI credits. |
 | `python -m samples.public_key_validation` | Read the local P-256 public key and check rejection of an invalid peer public key. |
-| `python -m samples.coexistence` | Five devices keep five ACL links, two periodic advertisers, and four periodic synchronizations while scanning, advertising, and exchanging GATT data. |
 
 `broadcast_iso` accepts `--encrypted`, `--framed`, `--phy 1|2|3` (1M, 2M, Coded; default 2) and `--receivers N` (default 2).
-
-### Concurrent roles
-
-In `coexistence`, both hubs connect to both leaves. `hub-b` also connects to `hub-a`, so `hub-a` acts as Central and Peripheral at the same time. Each leaf accepts two Centrals.
-
-The hubs each transmit a periodic train and synchronize with the other. An independent observer synchronizes with both. All five links must carry Battery Service notifications and reads while scan reports and periodic reports continue to arrive.
 
 ## Logs
 

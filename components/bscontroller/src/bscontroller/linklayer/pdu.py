@@ -64,8 +64,6 @@ LL_ENCRYPTION_SKD_HALF_SIZE = 8
 LL_ENCRYPTION_IV_HALF_SIZE = 4
 # Core Vol 6, Part B, 2.4.2.3: Rand is an eight-octet field.
 LL_ENCRYPTION_RANDOM_SIZE = 8
-# Core Vol 6, Part B, 2.4.2.4: EDIV is a 16-bit encrypted diversifier.
-LL_ENCRYPTION_EDIV_SIZE = 2
 # Core Vol 6, Part E, 2.1: nonce packet counter plus direction occupy five octets.
 LL_ENCRYPTION_COUNTER_SIZE = 5
 # The counter must not wrap or reuse an encrypted-packet nonce.
@@ -79,8 +77,6 @@ LL_CHANNEL_MAP_SIZE = 5
 
 # Advertising header: Core Vol 6, Part B, 2.3.1.
 PDU_ADV_TYPE_MASK = 0x0F
-# Advertising header bit4 is RFU.
-PDU_ADV_RESERVED_MASK = 1 << 4
 # Channel Selection Algorithm #2 support for specified legacy PDUs; RFU otherwise.
 PDU_ADV_CHSEL_MASK = 1 << 5
 # Transmitter address type: 1 = random.
@@ -120,9 +116,8 @@ PDU_ADV_EXT_COMMON_HEADER_SIZE = 1
 PDU_ADV_EXT_FLAGS_SIZE = 1
 PDU_ADV_EXT_HEADER_OFFSET = PDU_HEADER_SIZE + PDU_ADV_EXT_COMMON_HEADER_SIZE
 PDU_ADV_EXT_FIELDS_OFFSET = PDU_ADV_EXT_HEADER_OFFSET + PDU_ADV_EXT_FLAGS_SIZE
-# AdvMode 0b11 and extended-header flag bit 7 are reserved.
+# AdvMode 0b11 is reserved.
 PDU_ADV_EXT_MODE_RESERVED = 0x03
-PDU_ADV_EXT_FLAGS_RESERVED_MASK = 1 << 7
 # AuxPtr presence in the common extended-header flags.
 PDU_ADV_EXT_AUX_PTR_MASK = 1 << 4
 # TxPower presence in the common extended-header flags.
@@ -189,8 +184,6 @@ PDU_ADV_SYNC_OFFSET_ADJUST_US = 2_457_600
 PDU_ADV_SYNC_OFFSET_UNITS_MASK = 1 << PDU_ADV_OFFSET_BITS
 # Add Offset Adjust.
 PDU_ADV_SYNC_OFFSET_ADJUST_MASK = 1 << (PDU_ADV_OFFSET_BITS + 1)
-# RFU: transmitted as zero and ignored on reception.
-PDU_ADV_SYNC_OFFSET_RESERVED_MASK = 1 << (PDU_ADV_OFFSET_BITS + 2)
 
 # Data header: Core Vol 6, Part B, 2.4.1.
 PDU_DATA_LLID_MASK = 0x03
@@ -269,18 +262,6 @@ PDU_CONTROL_OPCODE_SIZE = 1
 PDU_CONTROL_FEATURE_SET_SIZE = 8
 PDU_CONTROL_FEATURE_SIZE = PDU_CONTROL_OPCODE_SIZE + PDU_CONTROL_FEATURE_SET_SIZE
 PDU_CONTROL_TERMINATE_SIZE = 2
-# LL_ENC_REQ carries Rand, EDIV, SKDc and IVc after its opcode.
-PDU_CONTROL_ENC_REQ_SIZE = (
-    PDU_CONTROL_OPCODE_SIZE
-    + LL_ENCRYPTION_RANDOM_SIZE
-    + LL_ENCRYPTION_EDIV_SIZE
-    + LL_ENCRYPTION_SKD_HALF_SIZE
-    + LL_ENCRYPTION_IV_HALF_SIZE
-)
-# LL_ENC_RSP carries SKDp and IVp after its opcode.
-PDU_CONTROL_ENC_RSP_SIZE = (
-    PDU_CONTROL_OPCODE_SIZE + LL_ENCRYPTION_SKD_HALF_SIZE + LL_ENCRYPTION_IV_HALF_SIZE
-)
 # LL_UNKNOWN_RSP contains the opcode of the unrecognized PDU.
 PDU_CONTROL_UNKNOWN_RSP_SIZE = 2
 PDU_CONTROL_VERSION_SIZE = 6

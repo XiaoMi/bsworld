@@ -41,13 +41,11 @@ source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 ```
 
-Check the setup. The suite starts a BabbleSim PHY with BSControllers and checks their captures.
+Check the setup. The suite runs two Bumble Hosts on their own BSControllers over a BabbleSim PHY, and checks their captures.
 
 ```sh
-pytest tests/integration/babblesim -q
+pytest tests/integration/babblesim --require-integration -q
 ```
-
-In a new shell, run `source .venv/bin/activate` and set `BSWORLD_ROOT` and `BSIM_OUT_PATH` again.
 
 ## Supported Hosts
 
@@ -63,18 +61,16 @@ Each suite runs the Host in a UML Guest against a Bumble peer.
 
 ## How it works
 
-Each Host has its own BSController. Bumble runs in the pytest event loop and connects to the Controller's H4 socket. A UML Guest runs as a separate process. BSWorld bridges its Virtio Bluetooth device to the Controller and advances the Guest's clock through UML time-travel.
+Each Host runs in the thread of its own BSController, and `topo.run(main)` runs `main()` in the simulation thread, which drives the Hosts through messages. The Controllers and the simulation thread share one BabbleSim PHY, which grants simulation time to one participant at a time; see [Simulation architecture](docs/architecture.md).
 
-The Controllers, the pytest event loop and any interference sources are participants of one BabbleSim PHY, which grants simulation time to one participant at a time. After `topo.start()`, `asyncio.sleep()` and timeouts in the test count simulation time.
-
-<div align="center"><img src="docs/images/babblesim_arch.svg" alt="Bumble runs in the pytest event loop and each BSController in its own worker loop. BS2G4PHY connects the Controllers and the pytest clock to the shared BabbleSim PHY." width="80%"></div>
+## Components
 
 BSWorld is built from four components, each published on PyPI:
 
 | Component | Role |
 |---|---|
 | [BS2G4PHY](components/bs2g4phy/README.md) | Python participants on a BabbleSim 2.4 GHz PHY: process startup, device IDs, frames, attenuation and interference |
-| [BSClock](components/bsclock/README.md) | An asyncio event loop that runs on simulation time |
+| [BSClock](components/bsclock/README.md) | Asyncio on simulation time: a BabbleSim PHY's, through BS2G4PHY, or a discrete-event scheduler's of your own |
 | [BSController](components/bscontroller/README.md) | A software Bluetooth LE Controller with an H4 HCI interface |
 | [BSUML](components/bsuml/README.md) | User Mode Linux guests on simulation time: the time-travel calendar and a vhost-user backend for Virtio devices |
 
@@ -82,6 +78,7 @@ BSWorld is built from four components, each published on PyPI:
 
 - [Writing tests](docs/writing-tests.md): topology, simulation time, UML Guests and radio conditions
 - [Logs and captures](docs/artifacts.md): where each test writes its artifacts and how to read them
+- [Simulation architecture](docs/architecture.md): threads, clocks and radio timing
 - [UML Host tests](tests/integration/uml/README.md): building the Guest kernel, root filesystem and Host programs
 - [Docker image](docker/README.md): running the integration suites in a container
 - [Development](docs/development.md): test suites, code style, CI and releases

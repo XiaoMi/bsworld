@@ -6,13 +6,13 @@
 from dataclasses import dataclass
 
 from bscontroller import hci
+from tests.qualification.packets import LOWER_PERIPHERAL_PUBLIC_ADDRESS, PEER_ADDRESS
 from tests.qualification.privacy import (
     FALLBACK,
     LOCAL_IRK,
     PEER_IRK,
     private_address,
 )
-from tests.qualification.tester import LOWER_PERIPHERAL_PUBLIC_ADDRESS, PEER_ADDRESS
 
 TAG_KEY = bytes.fromhex('001102330455067708990abb0cdd0eff')[::-1]
 

@@ -83,14 +83,6 @@ A program installed at `$BSWORLD_UML_ROOTFS/opt/bsworld/my-shell` is selected wi
 
 ## Adding a suite
 
-Call `add_uml_controller()` from [common.py](common.py) once per Guest before `topo.start()`. It skips the test when the kernel or the root filesystem is missing. Then open each Guest with `open_uml_guest()` in an `AsyncExitStack`, so the Guests stop before the topology. [Writing tests](../../../docs/writing-tests.md#uml-guests) describes the Guest API.
+Call `add_uml_controller()` from [common.py](common.py) once per Guest before `topo.start()`. It skips the test when the kernel or the root filesystem is missing. Then, inside `topo.run(main)`, open each Guest with `open_uml_guest()` in an `AsyncExitStack`, so the Guests stop before `main()` returns. [Writing tests](../../../docs/writing-tests.md#uml-guests) describes the Guest API.
 
-BSWorld's Guest adapter, its Virtio Bluetooth and console devices, and its scheduling on the BabbleSim clock are in [src/bsworld/uml](../../../src/bsworld/uml). The time-travel calendar and the vhost-user backend are in [BSUML](../../../components/bsuml/README.md). Their unit tests run without a kernel: `pytest tests/unit/uml`, and `pytest` in `components/bsuml`.
-
-## How it works
-
-The Guest boots from the read-only root filesystem. `/init` mounts writable runtime directories and starts a shell on the Virtio console. Virtio Bluetooth carries HCI packets between the Guest's `hci0` and its Controller's H4 socket.
-
-The pytest event loop drives each Guest's clock through UML's `time-travel=ext` socket. Each Guest is scheduled on its own: when simulation time reaches its request, it runs while the test clock keeps its PHY turn, so Controllers and other PHY devices do not run until it yields. Guests due in the same microsecond run one after another. An idle Guest stops its scheduler tick, and incoming HCI packets or console input wake it.
-
-BSWorld derives each Guest's random seed from its label and passes it to the kernel as `UML_RANDOM_SEED`.
+[Simulation architecture](../../../docs/architecture.md#uml-guests) describes how a Guest boots and runs on simulation time.

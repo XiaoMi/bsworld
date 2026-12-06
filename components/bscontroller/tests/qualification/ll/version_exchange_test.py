@@ -19,6 +19,7 @@ from bscontroller.linklayer import (
     PDU_DATA_NESN_MASK,
     PDU_DATA_SN_MASK,
     PDU_HEADER_SIZE,
+    ControlOpcode,
     LlId,
 )
 from tests.qualification.cases import (
@@ -29,15 +30,17 @@ from tests.qualification.cases import (
 )
 from tests.qualification.connection import (
     PEER_VERSION,
-    Opcode,
-    _advertiser_connection_parameters,
-    _check_completion,
-    _completion,
-    _quiet_events,
-    _version_link,
-    _version_payload,
+    advertiser_connection_parameters,
+    check_completion,
+    completion,
+    pending_connection,
+    quiet_events,
+    version_link,
+    version_payload,
 )
-from tests.qualification.link import _pending_connection
+from tests.qualification.packets import airtime_us
+
+Opcode = ControlOpcode
 
 PROCEDURES = ProcedureMap()
 
@@ -54,23 +57,23 @@ VERSION_RESPONSE_DELAY_EVENTS = 10
 
 async def _exchange(tester, *, central=False, mode='requesting', duplicates=True):
     """Perform Version Exchange with the selected duplicate/delay stimuli."""
-    local = await tester.command(hci.HCI_Read_Local_Version_Information_Command())
+    local = await tester.ut.command(hci.HCI_Read_Local_Version_Information_Command())
     expected = bytes([Opcode.LL_VERSION_IND]) + struct.pack(
         '<BHH', local.lmp_version, local.company_identifier, local.lmp_subversion
     )
-    parameters = _advertiser_connection_parameters()
+    parameters = advertiser_connection_parameters()
     if central:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Set_Host_Channel_Classification_Command(
                 parameters.channel_map.to_bytes(LL_CHANNEL_MAP_SIZE, 'little')
             )
         )
-    link, _ = await _pending_connection(tester, central=central, parameters=parameters)
+    link, _ = await pending_connection(tester, central=central, parameters=parameters)
     autonomous = False
 
     def initial_reply(packet):
         nonlocal autonomous
-        version = _version_payload(packet)
+        version = version_payload(packet)
         if version is None:
             return b''
         assert version == expected
@@ -86,13 +89,14 @@ async def _exchange(tester, *, central=False, mode='requesting', duplicates=True
     packets = await _same_event(
         link, initial, missing_version_inconclusive=mode == 'collision'
     )
-    assert sum(_version_payload(packet) is not None for packet in packets) == int(
+    assert sum(version_payload(packet) is not None for packet in packets) == int(
         autonomous
     )
     requesting = mode != 'responding' and not autonomous
     if requesting:
-        await tester.command(
-            hci.HCI_Read_Remote_Version_Information_Command(link.handle)
+        await tester.ut.command(
+            hci.HCI_Read_Remote_Version_Information_Command(link.handle),
+            serving=(link,),
         )
     if not duplicates:
         assert mode in ('requesting', 'responding')
@@ -100,10 +104,10 @@ async def _exchange(tester, *, central=False, mode='requesting', duplicates=True
             await _responding_version(tester, link, expected, duplicate=False)
         elif not autonomous:
             await _requested_version(tester, link, expected)
-        await _quiet_events(link, 1)
-        event = _completion(tester)
+        await quiet_events(link, 1)
+        event = completion(tester)
         if requesting:
-            _check_completion(event, link.handle)
+            check_completion(event, link.handle)
         else:
             assert event is None, 'unsolicited Host version completion'
         await link.disconnect()
@@ -111,19 +115,19 @@ async def _exchange(tester, *, central=False, mode='requesting', duplicates=True
     if mode == 'delayed':
         if not autonomous:
             packets = await _same_event(link, [b''] if central else [b'', b''])
-        assert [_version_payload(packet) for packet in packets].count(expected) == 1
-        assert _completion(tester) is None
+        assert [version_payload(packet) for packet in packets].count(expected) == 1
+        assert completion(tester) is None
         due = (
             _last_transmission_start(link, 0)
             + VERSION_RESPONSE_DELAY_EVENTS
             * link.parameters.interval
             * LL_CONN_INTERVAL_UNIT_US
         )
-        await _quiet_events(link, VERSION_RESPONSE_DELAY_EVENTS, no_completion=True)
+        await quiet_events(link, VERSION_RESPONSE_DELAY_EVENTS, no_completion=True)
         packet = await link.exchange(VERSION_IND, llid=LlId.CONTROL, check_ack=True)
         sent = _last_transmission_start(link, len(VERSION_IND))
         assert due <= sent < due + link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-        assert _version_payload(packet) is None
+        assert version_payload(packet) is None
     elif mode == 'responding':
         await _responding_version(tester, link, expected)
     elif not autonomous:
@@ -135,7 +139,7 @@ async def _exchange(tester, *, central=False, mode='requesting', duplicates=True
         packets = await _same_event(
             link, payloads, missing_version_inconclusive=mode == 'collision'
         )
-        versions = [_version_payload(packet) for packet in packets]
+        versions = [version_payload(packet) for packet in packets]
         if not requesting and central and (versions[0] is not None):
             pytest.skip('Inconclusive: IUT sent Version Indication before the tester')
         assert versions.count(expected) == 1
@@ -147,20 +151,20 @@ async def _exchange(tester, *, central=False, mode='requesting', duplicates=True
             * link.parameters.interval
             * LL_CONN_INTERVAL_UNIT_US
         )
-    await _quiet_events(link, 1)
-    event = _completion(tester)
+    await quiet_events(link, 1)
+    event = completion(tester)
     if requesting:
-        _check_completion(event, link.handle)
+        check_completion(event, link.handle)
     else:
         assert event is None
     if mode in ('requesting', 'responding'):
         while link.anchor < due:
-            await _quiet_events(link, 1, no_completion=True)
+            await quiet_events(link, 1, no_completion=True)
         packet = await link.exchange(VERSION_IND, llid=LlId.CONTROL, check_ack=True)
         sent = _last_transmission_start(link, len(VERSION_IND))
         assert due <= sent < due + link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-        assert _version_payload(packet) is None
-    await _quiet_events(link, VERSION_RESPONSE_DELAY_EVENTS, no_completion=True)
+        assert version_payload(packet) is None
+    await quiet_events(link, VERSION_RESPONSE_DELAY_EVENTS, no_completion=True)
     await link.disconnect()
 
 
@@ -170,7 +174,7 @@ async def _requested_version(tester, link, expected):
 
     def reply(packet):
         nonlocal responded
-        version = _version_payload(packet)
+        version = version_payload(packet)
         if version is None:
             return b''
         assert version == expected
@@ -189,7 +193,7 @@ async def _requested_version(tester, link, expected):
             followup=reply,
             keep_open=lambda: not link.central and not responded,
         )
-        assert sum(_version_payload(p) is not None for p in packets) == int(responded)
+        assert sum(version_payload(p) is not None for p in packets) == int(responded)
         if responded:
             return
     pytest.skip('Observation limit: no requested Version Indication')
@@ -202,7 +206,7 @@ async def _responding_version(tester, link, expected, *, duplicate=True):
 
     def reply(packet):
         nonlocal responded, sent
-        version = _version_payload(packet)
+        version = version_payload(packet)
         if not sent:
             if link.central and version is not None:
                 pytest.skip(
@@ -232,20 +236,20 @@ async def _responding_version(tester, link, expected, *, duplicate=True):
             followup=reply,
             keep_open=lambda: not link.central and not responded,
         )
-        versions = [_version_payload(packet) for packet in packets]
+        versions = [version_payload(packet) for packet in packets]
         assert all(version in (None, expected) for version in versions)
         assert versions.count(expected) == int(responded), (
             'duplicate Version Indication'
         )
-        assert _completion(tester) is None, 'unsolicited Host version completion'
+        assert completion(tester) is None, 'unsolicited Host version completion'
         if responded:
             return
     pytest.skip('Observation limit: no Version Indication within the tester budget')
 
 
 def _last_transmission_start(link, payload_size):
-    return link.last_sent_end_us - link.tx_phy.airtime_us(
-        PDU_HEADER_SIZE + payload_size
+    return link.last_sent_end_us - airtime_us(
+        link.tx_phy, PDU_HEADER_SIZE + payload_size
     )
 
 
@@ -320,7 +324,7 @@ async def _same_event(
             if (
                 followup is not None
                 and index + 1 == len(payloads)
-                and _version_payload(packet) is not None
+                and version_payload(packet) is not None
             ):
                 payloads.append(followup)
         assert (
@@ -392,7 +396,7 @@ async def version_exchange_iut_requesting_collision_peripheral(tester):
         printed 4.3-255 through 4.3-256. Steps 1-7, repeat preamble and outcome;
         referenced Core Vol 6, Part B, Section 5.1.5.
     """
-    local = await tester.command(hci.HCI_Read_Local_Version_Information_Command())
+    local = await tester.ut.command(hci.HCI_Read_Local_Version_Information_Command())
     expected = bytes([Opcode.LL_VERSION_IND]) + struct.pack(
         '<BHH', local.lmp_version, local.company_identifier, local.lmp_subversion
     )
@@ -401,12 +405,12 @@ async def version_exchange_iut_requesting_collision_peripheral(tester):
         VERSION_COLLISION_DELAY_LIMIT * VERSION_COLLISION_REPEATS_PER_DELAY
     ):
         delay = attempt // VERSION_COLLISION_REPEATS_PER_DELAY
-        link = await _version_link(
+        link = await version_link(
             tester,
             interval=VERSION_COLLISION_INTERVAL,
             timeout=LL_SUPERVISION_TIMEOUT_MAX,
         )
-        initial = _version_payload(link.last_received)
+        initial = version_payload(link.last_received)
         if initial is not None:
             assert initial == expected
             autonomous += 1
@@ -418,8 +422,9 @@ async def version_exchange_iut_requesting_collision_peripheral(tester):
             continue
         autonomous = 0
         before = tester.radio.now_us
-        await tester.command(
-            hci.HCI_Read_Remote_Version_Information_Command(link.handle)
+        await tester.ut.command(
+            hci.HCI_Read_Remote_Version_Information_Command(link.handle),
+            serving=(link,),
         )
         assert (
             tester.radio.now_us - before
@@ -427,23 +432,23 @@ async def version_exchange_iut_requesting_collision_peripheral(tester):
         )
         versions = []
         for _ in range(delay):
-            value = _version_payload(await link.exchange())
+            value = version_payload(await link.exchange())
             if value is not None:
                 versions.append(value)
         packets = await _same_event(link, [VERSION_IND])
         assert len(packets) == 1
-        value = _version_payload(packets[0])
+        value = version_payload(packets[0])
         if value is not None:
             versions.append(value)
         assert len(versions) <= 1, 'duplicate VERSION_IND in one collision trial'
         assert all(version == expected for version in versions), 'wrong IUT version'
         if value is None:
             await link.disconnect()
-            _completion(tester)
+            completion(tester)
             continue
-        await _quiet_events(link, VERSION_RESPONSE_DELAY_EVENTS)
-        _check_completion(_completion(tester), link.handle)
-        assert _completion(tester) is None
+        await quiet_events(link, VERSION_RESPONSE_DELAY_EVENTS)
+        check_completion(completion(tester), link.handle)
+        assert completion(tester) is None
         await link.disconnect()
         return
     pytest.skip(
@@ -941,12 +946,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_version_exchange(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

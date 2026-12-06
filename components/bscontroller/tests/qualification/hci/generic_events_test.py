@@ -15,7 +15,7 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.hci.capabilities import COMMAND_BITS, EXPECTED_COMMANDS
-from tests.qualification.tester import (
+from tests.qualification.hci_tester import (
     create_connection,
     create_sync,
     extended_enable,
@@ -101,8 +101,8 @@ async def unsupported_commands_on_each_supported_controller(tester):
     )
     assert opcodes, 'no unsupported commands in the declared test matrix'
     for opcode in opcodes:
-        tester.send(bytes(hci.HCI_Command(b'', op_code=opcode)))
-        event = await tester.expect(
+        tester.ut.send(bytes(hci.HCI_Command(b'', op_code=opcode)))
+        event = await tester.ut.expect(
             lambda event: isinstance(
                 event, (hci.HCI_Command_Complete_Event, hci.HCI_Command_Status_Event)
             )
@@ -114,11 +114,11 @@ async def unsupported_commands_on_each_supported_controller(tester):
 async def _reject_mixed_command_families(tester, legacy, extended):
     """Execute both directions of a section's complete supported-command tables."""
     supported = (
-        await tester.command(hci.HCI_Read_Local_Supported_Commands_Command())
+        await tester.ut.command(hci.HCI_Read_Local_Supported_Commands_Command())
     ).supported_commands
     for first, rejected in ((legacy[0], extended), (extended[0], legacy)):
-        await tester.command(hci.HCI_Reset_Command())
-        await tester.command(first)
+        await tester.ut.command(hci.HCI_Reset_Command())
+        await tester.ut.command(first)
         for command in rejected:
             octet, bit = COMMAND_BITS[command.op_code]
             if supported[octet] & (1 << bit):
@@ -130,10 +130,10 @@ async def _reject_mixed_command_families(tester, legacy, extended):
                     if command.op_code == SYNC_TRANSFER_PARAMETERS_OPCODE
                     else ErrorCode.COMMAND_DISALLOWED_ERROR
                 )
-                await tester.command(command, status)
+                await tester.ut.command(command, status)
     # A reset must allow either family again.
-    await tester.command(hci.HCI_Reset_Command())
-    await tester.command(legacy[0])
+    await tester.ut.command(hci.HCI_Reset_Command())
+    await tester.ut.command(legacy[0])
 
 
 async def disallow_mixed_advertising_commands(tester):
@@ -301,18 +301,18 @@ async def extended_advertising_without_scan_response_data(tester):
         HCI/GEV/BV-04-C; PDF/printed page 30, steps 1-4.
         Source reference [9], Sections 7.8.55 and 7.8.56.
     """
-    await tester.command(hci.HCI_Reset_Command())
-    await tester.command(
+    await tester.ut.command(hci.HCI_Reset_Command())
+    await tester.ut.command(
         extended_parameters(
             advertising_event_properties=Properties.SCANNABLE_ADVERTISING
         )
     )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Extended_Scan_Response_Data_Command(
             0, Operation.COMPLETE_DATA, 0, b''
         )
     )
-    await tester.command(extended_enable(), ErrorCode.COMMAND_DISALLOWED_ERROR)
+    await tester.ut.command(extended_enable(), ErrorCode.COMMAND_DISALLOWED_ERROR)
 
 
 async def rfu_commands(tester):
@@ -344,7 +344,7 @@ async def rfu_commands(tester):
     opcodes = [*range(0x010), *range(0x3F0, 0x400)]
     opcodes += random.Random(0).sample(range(0x010, 0x3F0), 20)
     for ocf in opcodes:
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_Command(b'', op_code=hci.hci_command_op_code(rfu_ogf, ocf)),
             ErrorCode.UNKNOWN_HCI_COMMAND_ERROR,
         )
@@ -412,12 +412,11 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
 async def test_generic_events(
-    hci_dut, identifier, description, procedure, parameters, marks
+    hci_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(hci_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(hci_iut, identifier, description, procedure, parameters, marks)

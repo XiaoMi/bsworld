@@ -10,8 +10,8 @@ from bumble import hci
 from . import runtime
 
 
-async def run(devices):
-    device = devices['controller']
+async def controller(device, addresses):
+    """Read the local public key, then ask for a DHKey from an off-curve key."""
     reports = asyncio.Queue()
     # Bumble dispatches these LE events by name and leaves their payloads as bytes.
     device.host.on_hci_le_read_local_p_256_public_key_complete_event = (
@@ -42,5 +42,9 @@ async def run(devices):
     }
 
 
+def main():
+    runtime.main({'controller': controller}, __doc__)
+
+
 if __name__ == '__main__':
-    runtime.main(run, ('controller',), __doc__)
+    main()

@@ -226,6 +226,18 @@ class ControlProcedures:
     def pending(self) -> InstantUpdate | None:
         return self._pending
 
+    @property
+    def announced_channel_map(self) -> int:
+        """The most recently transmitted or received map (Core Vol 4, E 7.8.20)."""
+        update = self.pending
+        if (
+            update is not None
+            and update.channel_map is not None
+            and (not update.local or self._instant_transmitted)
+        ):
+            return update.channel_map
+        return self.connection.parameters.channel_map
+
     def schedule_instant(self, update: InstantUpdate) -> None:
         """Stage an update and initialize its transmission and acknowledgment state."""
         self._pending = update

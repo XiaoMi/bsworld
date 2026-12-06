@@ -270,7 +270,7 @@ class LeControllerEvents:
         if self._host_receives_le_event(event.subevent_code):
             self._emit_hci_packet(event)
         else:
-            self.ll.reject_parameters(
+            self.ll.connections.reject_parameters(
                 connection.handle, hci.HCI_ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR
             )
 
@@ -519,7 +519,7 @@ class LeControllerEvents:
 
         See Bluetooth Core 6.3, Vol 4, Part E, 7.7.65.2 and 7.7.65.13.
         """
-        extended = self.ll.active_scan_extended
+        extended = self.ll.discovery.active_scan_extended
         if extended is None:
             return
         properties = report.properties
@@ -1066,7 +1066,6 @@ class LeControllerEvents:
         size = self.controller.config.iso_packet_length
         timestamped = size >= 9
         overhead = 8 if timestamped else 4
-        packets = []
         offset = 0
         while True:
             first = offset == 0
@@ -1074,7 +1073,7 @@ class LeControllerEvents:
             fragment = sdu.data[offset : offset + capacity]
             offset += len(fragment)
             last = offset == len(sdu.data)
-            packets.append(
+            self.controller.send_hci_packet(
                 hci.HCI_IsoDataPacket(
                     connection_handle=handle,
                     data_total_length=len(fragment) + (overhead if first else 0),
@@ -1090,7 +1089,6 @@ class LeControllerEvents:
             )
             if last:
                 break
-        self.controller.send_hci_packets(packets)
 
     def on_iso_tx_reset(self, handle: int) -> None:
         self.iso_assemblies.pop(handle, None)

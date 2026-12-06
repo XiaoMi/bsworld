@@ -4,10 +4,12 @@
 """Independent Lower Tester for Periodic Advertising Sync Transfer.
 
 The Lower Tester serves one ACL connection and one periodic train on its single
-radio, in time order. LL_PERIODIC_SYNC_IND is encoded and decoded here from
-Core Vol 6, Part B, 2.4.2.27 and 2.3.4.6, without Controller codecs.
+radio, in time order. LL_PERIODIC_SYNC_IND (Core Vol 6, Part B, 2.4.2.27) is
+encoded and decoded here, and its SyncInfo (2.3.4.6) in packets.py, without
+Controller codecs.
 """
 
+import math
 import struct
 from dataclasses import dataclass
 
@@ -15,32 +17,31 @@ from bscontroller import hci
 from bscontroller.hci import HCI_LE_PERIODIC_SYNC_TIMEOUT_MIN
 from bscontroller.linklayer import (
     LL_CONN_INTERVAL_UNIT_US,
-    LL_DATA_CHANNEL_MAP_ALL,
     LL_EVENT_COUNTER_MASK,
     LL_PERIODIC_INTERVAL_UNIT_US,
-    PDU_ADV_OFFSET_UNIT_30_US,
-    PDU_ADV_OFFSET_UNIT_300_US,
-    PDU_ADV_OFFSET_VALUE_MASK,
-    PDU_ADV_SYNC_OFFSET_ADJUST_MASK,
-    PDU_ADV_SYNC_OFFSET_ADJUST_US,
-    PDU_ADV_SYNC_OFFSET_UNITS_MASK,
     PDU_DATA_LLID_MASK,
     PDU_HEADER_SIZE,
     ControlOpcode,
     LlId,
 )
 from bscontroller.radio.base import Phy
+from tests.qualification.air_tester import ROLE_LEAD_US
+from tests.qualification.packets import (
+    LOWER_CENTRAL_PUBLIC_ADDRESS,
+    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+    SyncInfo,
+    airtime_us,
+    encode_sync_info,
+)
 from tests.qualification.peer import (
     PEER_FEATURES,
     change_phy,
     establish,
     exchange_features,
+    phy_bit,
 )
-from tests.qualification.periodic import PeriodicTrain
-from tests.qualification.tester import (
-    LOWER_CENTRAL_PUBLIC_ADDRESS,
-    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-)
+from tests.qualification.periodic import PeriodicTrain, terminate_sync
+from tests.support import LE_EVENT_MASK_V1
 
 Opcode = ControlOpcode
 ErrorCode = hci.HCI_ErrorCode
@@ -61,13 +62,7 @@ RESPONSE_EVENTS = 64
 # Figure 2.48: ID, SyncInfo, connEventCount, lastPaEventCounter, SID/AType/SCA,
 # PHY, AdvA, syncConnEventCount. The opcode precedes these 34 octets.
 CTRDATA = struct.Struct('<H18sHHBB6sH')
-SYNC_INFO = struct.Struct('<HH5sI3sH')
 PERIODIC_SYNC_SIZE = 1 + CTRDATA.size
-# 2.3.4.6: the largest syncPacketWindowOffset, with Offset Adjust.
-TRANSFER_OFFSET_MAX_US = (
-    PDU_ADV_SYNC_OFFSET_ADJUST_US
-    + PDU_ADV_OFFSET_VALUE_MASK * PDU_ADV_OFFSET_UNIT_300_US
-)
 # 2.4.2.27: a lastPaEventCounter more than one event away must be within 5 s.
 COUNTER_SPAN_US = 5_000_000
 # A data channel Access Address distinct from the Lower Tester ACL.
@@ -85,10 +80,6 @@ def signed(value):
     """The nearest signed distance of a 16-bit counter difference."""
     value &= LL_EVENT_COUNTER_MASK
     return value - (LL_EVENT_COUNTER_MASK + 1) if value & 0x8000 else value
-
-
-def phy_bit(phy):
-    return 1 << (Phy(phy) - 1)
 
 
 @dataclass(frozen=True)
@@ -155,44 +146,6 @@ class SyncIndication:
         )
 
 
-@dataclass(frozen=True)
-class TransferredInfo:
-    """A decoded SyncInfo of LL_PERIODIC_SYNC_IND (2.3.4.6, 2.4.2.27)."""
-
-    delay_us: int
-    unit_us: int
-    interval: int
-    channel_map: int
-    sca: int
-    access_address: int
-    crc_init: int
-    counter: int
-
-    @classmethod
-    def decode(cls, data):
-        offset, interval, channels, aa, crc, counter = SYNC_INFO.unpack(data)
-        unit = (
-            PDU_ADV_OFFSET_UNIT_300_US
-            if offset & PDU_ADV_SYNC_OFFSET_UNITS_MASK
-            else PDU_ADV_OFFSET_UNIT_30_US
-        )
-        delay = (offset & PDU_ADV_OFFSET_VALUE_MASK) * unit
-        if offset & PDU_ADV_SYNC_OFFSET_ADJUST_MASK:
-            assert unit == PDU_ADV_OFFSET_UNIT_300_US, 'Offset Adjust with 30-us units'
-            delay += PDU_ADV_SYNC_OFFSET_ADJUST_US
-        channels = int.from_bytes(channels, 'little')
-        return cls(
-            delay,
-            unit,
-            interval,
-            channels & LL_DATA_CHANNEL_MAP_ALL,
-            channels >> 37,
-            aa,
-            int.from_bytes(crc, 'little'),
-            counter,
-        )
-
-
 def train_anchor(train, counter):
     """Anchor of any event of ``train``, on its own interval grid."""
     return (
@@ -203,33 +156,7 @@ def train_anchor(train, counter):
     )
 
 
-def encode_sync_info(train, counter, reference_us, *, sca=TRAIN_SCA):
-    """SyncInfo for event ``counter``, relative to ``reference_us`` (2.3.4.6)."""
-    delay = train_anchor(train, counter) - reference_us
-    assert 0 <= delay <= TRANSFER_OFFSET_MAX_US, delay
-    flags = 0
-    if delay >= PDU_ADV_SYNC_OFFSET_ADJUST_US:
-        delay -= PDU_ADV_SYNC_OFFSET_ADJUST_US
-        flags |= PDU_ADV_SYNC_OFFSET_ADJUST_MASK | PDU_ADV_SYNC_OFFSET_UNITS_MASK
-        unit = PDU_ADV_OFFSET_UNIT_300_US
-    elif delay >= (PDU_ADV_OFFSET_VALUE_MASK + 1) * PDU_ADV_OFFSET_UNIT_30_US:
-        flags |= PDU_ADV_SYNC_OFFSET_UNITS_MASK
-        unit = PDU_ADV_OFFSET_UNIT_300_US
-    else:
-        unit = PDU_ADV_OFFSET_UNIT_30_US
-    return SYNC_INFO.pack(
-        delay // unit | flags,
-        train.interval,
-        (train.channel_map | sca << 37).to_bytes(5, 'little'),
-        train.access_address,
-        train.crc_init.to_bytes(3, 'little'),
-        counter,
-    )
-
-
-def lower_train(
-    link, *, interval=96, phy=Phy.LE_1M, counter=0x1234, events=2, pawr=False
-):
+def lower_train(link, *, interval=96, phy=Phy.LE_1M, pawr=False):
     """A Lower Tester train phased between connection events.
 
     The anchor sits half the shorter of the two intervals after a connection
@@ -240,9 +167,9 @@ def lower_train(
     interval_us = interval * LL_PERIODIC_INTERVAL_UNIT_US
     assert interval_us % connection_us == 0 or connection_us % interval_us == 0
     return PeriodicTrain(
-        link.anchor + events * connection_us + min(connection_us, interval_us) // 2,
+        link.anchor + 2 * connection_us + min(connection_us, interval_us) // 2,
         interval,
-        counter,
+        0x1234,
         TRAIN_ACCESS_ADDRESS,
         TRAIN_CRC_INIT,
         phy=phy,
@@ -272,14 +199,43 @@ class TransferSession:
         self.announcements = 0
         self.sent = []
         self.received = []
+        # The connection is a role of its own; the session keeps up the train.
+        tester.keep(self)
 
     @property
     def interval_us(self):
         return self.link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
 
     @property
+    def handle(self):
+        """The connection's handle: the session ends with the connection."""
+        return self.link.handle
+
+    @property
     def now_us(self):
         return self.tester.radio.now_us
+
+    @property
+    def ended(self):
+        """The session ends with the connection."""
+        return self.link.ended
+
+    @property
+    def keep_us(self):
+        """When the train's next event starts, if the Lower Tester serves it."""
+        if self.train is None or self.mode not in ('transmit', 'receive'):
+            return math.inf
+        return self.train.anchor - ROLE_LEAD_US
+
+    async def keep(self):
+        """Serve the train's next event while the test waits for the IUT."""
+        if self.train.anchor <= self.now_us + PREPARATION_US:
+            # The radio served another role at this event: let it pass, so
+            # the tester serves the role due next.
+            while self.train.anchor <= self.now_us + PREPARATION_US:
+                self.train.next_event()
+            return
+        await self._train_event()
 
     def catch_up(self):
         """Skip connection events whose anchor already passed (Core 4.5.1)."""
@@ -288,13 +244,24 @@ class TransferSession:
             self.link.counter = (self.link.counter + 1) & LL_EVENT_COUNTER_MASK
 
     def _budget(self):
-        airtime = self.train.phy.airtime_us(PDU_HEADER_SIZE + 64)
+        """Radio time for one train event before the next connection event.
+
+        The IUT schedules its own train clear of its connection events, so an
+        IUT train event that runs late only costs the Lower Tester that
+        connection event (see catch_up).
+        """
+        airtime = airtime_us(self.train.phy, PDU_HEADER_SIZE + 64)
         if self.train.pawr is not None and self.mode == 'transmit':
             airtime += (self.train.pawr[0] - 1) * self.train.pawr[1] * 1250
-        return airtime + (3000 if self.mode == 'receive' else 300)
+        return airtime + 300
 
     async def _fill(self):
-        limit = self.link.anchor - GUARD_US
+        # The Lower Tester's own train keeps clear of the connection. An IUT
+        # train event may end just before the IUT's next connection event:
+        # the Lower Tester takes it if it starts in time (see _budget).
+        limit = self.link.anchor - (
+            GUARD_US if self.mode == 'transmit' else PREPARATION_US
+        )
         if self.announce is not None and self.train is not None:
             # After the previous connection event; the varying phase keeps a
             # long Coded preamble from always meeting the same IUT receive-window
@@ -315,15 +282,18 @@ class TransferSession:
             if anchor <= self.now_us + PREPARATION_US or self.mode == 'silent':
                 self.train.next_event()
                 continue
-            counter = self.train.counter
-            if self.mode == 'transmit':
-                adi = self.adi(counter) if self.adi is not None else None
-                await self.train.transmit(self.tester, self.data(counter), adi=adi)
-                self.sent.append(counter)
-            else:
-                payload = await self.train.receive(self.tester, required=False)
-                if payload is not None:
-                    self.received.append((counter, payload))
+            await self._train_event()
+
+    async def _train_event(self):
+        counter = self.train.counter
+        if self.mode == 'transmit':
+            adi = self.adi(counter) if self.adi is not None else None
+            await self.train.transmit(self.tester, self.data(counter), adi=adi)
+            self.sent.append(counter)
+        else:
+            payload = await self.train.receive(self.tester, required=False)
+            if payload is not None:
+                self.received.append((counter, payload))
 
     async def step(self, payload=b'', *, llid=LlId.CONTINUATION):
         """Serve train events before the next connection event, then that event."""
@@ -358,9 +328,10 @@ class TransferSession:
             await self.step()
         assert self.link.sn != sent, 'LL Control PDU not acknowledged'
 
-    async def expect_control(self, opcode, *, events=32):
-        """Return an IUT control PDU with its connection event counter and anchor."""
-        for _ in range(events):
+    async def expect_control(self, opcode):
+        """Return an IUT control PDU, with the counter and anchor of the
+        connection event in which the IUT first sent it."""
+        for _ in range(32):
             packet = await self.step()
             if (
                 packet is not None
@@ -368,31 +339,35 @@ class TransferSession:
                 and len(packet.pdu) > PDU_HEADER_SIZE
                 and packet.pdu[PDU_HEADER_SIZE] == opcode
             ):
-                return (
-                    packet.pdu[PDU_HEADER_SIZE:],
-                    (self.link.counter - 1) & LL_EVENT_COUNTER_MASK,
-                    self.link.anchor - self.interval_us,
-                )
+                counter, anchor = self.link.first_sent
+                return packet.pdu[PDU_HEADER_SIZE:], counter, anchor
         raise AssertionError(f'LL control {Opcode(opcode).name} not received')
 
     async def until(self, predicate, *, events):
         """Serve connection events until an HCI event matches; None otherwise."""
         for _ in range(events):
-            if (event := self.tester.take(predicate)) is not None:
+            if (event := self.tester.ut.take(predicate)) is not None:
                 return event
             await self.step()
-        return self.tester.take(predicate)
+        return self.tester.ut.take(predicate)
 
     async def command(self, command, status=ErrorCode.SUCCESS):
-        """An HCI command between connection events, then keep the link grid."""
-        result = await self.tester.command(command, status)
+        """An HCI command, serving the connection and the train meanwhile."""
+        result = await self.tester.ut.command(
+            command, status, serving=(self.link, self)
+        )
         self.catch_up()
         return result
+
+    async def terminate(self, handle):
+        """Terminate sync ``handle``, serving the connection and the train."""
+        await terminate_sync(self.tester, handle, serving=(self.link, self))
+        self.catch_up()
 
     def take_all(self, kind):
         found = []
         while (
-            event := self.tester.take(lambda item: isinstance(item, kind))
+            event := self.tester.ut.take(lambda item: isinstance(item, kind))
         ) is not None:
             found.append(event)
         return found
@@ -438,11 +413,25 @@ class TransferSession:
         """
         self.catch_up()
         train = self.train
-        counter = train.counter if counter is None else counter & LL_EVENT_COUNTER_MASK
         reference = self.link.anchor + event_offset * self.interval_us
+        if counter is None:
+            # A train the session does not serve still runs on its schedule.
+            while train.anchor < reference:
+                train.next_event()
+        counter = train.counter if counter is None else counter & LL_EVENT_COUNTER_MASK
+        sync_info = encode_sync_info(
+            train_anchor(train, counter) - reference,
+            in_advertising_pdu=False,
+            interval=train.interval,
+            channel_map=train.channel_map,
+            access_address=train.access_address,
+            crc_init=train.crc_init,
+            counter=counter,
+            sca=TRAIN_SCA,
+        )
         return SyncIndication(
             identifier,
-            encode_sync_info(train, counter, reference),
+            sync_info,
             (self.link.counter + event_offset) & LL_EVENT_COUNTER_MASK,
             ((counter - 1) if last is None else last) & LL_EVENT_COUNTER_MASK,
             sid,
@@ -458,7 +447,7 @@ class TransferSession:
 
 def transferred_anchor(indication, counter, anchor, interval_us):
     """Tnominal of the described event on the receiving connection grid."""
-    info = TransferredInfo.decode(indication.sync_info)
+    info = SyncInfo.decode(indication.sync_info)
     return (
         anchor + signed(indication.event - counter) * interval_us + info.delay_us,
         info,
@@ -527,10 +516,8 @@ async def transfer_link(
         # the remote form expects; its Host starts the procedure instead.
         await change_phy(tester, link, phy, local=central)
     if pawr:
-        from tests.support import LE_EVENT_MASK_V1
-
         mask = LE_EVENT_MASK_V1 | sum(1 << (code - 1) for code in (0x24, 0x25, 0x26))
-        await tester.masks(le=mask)
+        await tester.ut.masks(le=mask, serving=(link,))
     return link
 
 
@@ -543,7 +530,7 @@ async def disconnect(tester, link):
     reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
     session = TransferSession(tester, link)
     await session.send_control(bytes([Opcode.LL_TERMINATE_IND, reason]))
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await tester.ut.event(hci.HCI_Disconnection_Complete_Event)
     assert (event.connection_handle, event.reason) == (link.handle, reason)
 
 

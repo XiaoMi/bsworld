@@ -26,7 +26,9 @@ from tests.qualification.iso import (
     expect_iso_credits,
     framed_sdu,
     iso_packet,
+    received_sdu,
 )
+from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 from tests.support import LE_EVENT_MASK_ALL
 
 ErrorCode = hci.HCI_ErrorCode
@@ -65,17 +67,20 @@ def _set_cig(*, count=1, **changes):
 
 
 async def _expect_cig_error(tester, link, command, allowed):
-    result = await tester.command(command, (ErrorCode.SUCCESS, *allowed))
+    result = await tester.ut.command(
+        command, (ErrorCode.SUCCESS, *allowed), serving=(link,)
+    )
     if result.status != ErrorCode.SUCCESS:
         return
-    response = await tester.command(
+    response = await tester.ut.command(
         hci.HCI_LE_Create_CIS_Command(
             result.connection_handle, (link.handle,) * len(result.connection_handle)
         ),
         (ErrorCode.SUCCESS, *allowed),
+        serving=(link,),
     )
     if response.status == ErrorCode.SUCCESS:
-        event = await tester.event(hci.HCI_LE_CIS_Established_Event)
+        event = await tester.ut.event(hci.HCI_LE_CIS_Established_Event, serving=(link,))
         assert event.connection_handle in result.connection_handle
         assert event.status in allowed
 
@@ -112,27 +117,35 @@ async def central_cis_non_test_command(tester):
         Core Vol 4, Part E, 7.1.6, 7.8.97 and 7.8.101.
     """
     link = await connect_cis_acl(tester, central=True)
-    await tester.masks(le=LE_EVENT_MASK_ALL)
+    await tester.ut.masks(le=LE_EVENT_MASK_ALL, serving=(link,))
     unknown = ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
     cancelled = ErrorCode.OPERATION_CANCELLED_BY_HOST_ERROR
     reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
     local_reason = ErrorCode.CONNECTION_TERMINATED_BY_LOCAL_HOST_ERROR
     timing = {'sdu_interval_c_to_p': 100_000, 'sdu_interval_p_to_c': 100_000}
-    capacity = await tester.command(_set_cig(count=16, **timing))
+    capacity = await tester.ut.command(_set_cig(count=16, **timing), serving=(link,))
     assert capacity.cig_id == 1 and len(set(capacity.connection_handle)) == 16
-    await tester.command(
+    await tester.ut.command(
         _set_cig(count=16, cis_id=tuple(range(16, 32)), **timing),
         ErrorCode.CONNECTION_LIMIT_EXCEEDED_ERROR,
+        serving=(link,),
     )
-    assert (await tester.command(hci.HCI_LE_Remove_CIG_Command(1))).cig_id == 1
+    assert (
+        await tester.ut.command(hci.HCI_LE_Remove_CIG_Command(1), serving=(link,))
+    ).cig_id == 1
     for direction in ('phy_c_to_p', 'phy_p_to_c'):
-        await tester.command(_set_cig(**{direction: (0,)}), (INVALID, UNSUPPORTED))
-        await tester.command(_set_cig(**{direction: (0xF8,)}), UNSUPPORTED)
-    await tester.command(
+        await tester.ut.command(
+            _set_cig(**{direction: (0,)}), (INVALID, UNSUPPORTED), serving=(link,)
+        )
+        await tester.ut.command(
+            _set_cig(**{direction: (0xF8,)}), UNSUPPORTED, serving=(link,)
+        )
+    await tester.ut.command(
         _set_cig(
             framing=1, max_transport_latency_c_to_p=10, max_transport_latency_p_to_c=10
         ),
         (UNSUPPORTED, INVALID),
+        serving=(link,),
     )
     configure = _set_cig(
         framing=1,
@@ -140,7 +153,7 @@ async def central_cis_non_test_command(tester):
         max_transport_latency_p_to_c=50,
         max_sdu_p_to_c=(10,),
     )
-    configured = await tester.command(configure)
+    configured = await tester.ut.command(configure, serving=(link,))
     assert configured.cig_id == 1
     (handle,) = configured.connection_handle
     create = hci.HCI_LE_Create_CIS_Command((handle,), (link.handle,))
@@ -150,17 +163,21 @@ async def central_cis_non_test_command(tester):
         hci.HCI_LE_CIS_Established_V2_Event,
         hci.HCI_Disconnection_Complete_Event,
     )
-    result = await tester.command(disconnect, (ErrorCode.SUCCESS, DISALLOWED))
+    result = await tester.ut.command(
+        disconnect, (ErrorCode.SUCCESS, DISALLOWED), serving=(link,)
+    )
     if result.status == ErrorCode.SUCCESS:
-        event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+        event = await tester.ut.event(
+            hci.HCI_Disconnection_Complete_Event, serving=(link,)
+        )
         assert event.status == DISALLOWED
 
     for reject in (False, True):
-        await tester.command(create)
+        await tester.ut.command(create, serving=(link,))
         request = await link.control(ControlOpcode.LL_CIS_REQ)
         if not reject:
-            await tester.command(configure, DISALLOWED)
-        await tester.command(disconnect)
+            await tester.ut.command(configure, DISALLOWED, serving=(link,))
+        await tester.ut.command(disconnect, serving=(link,))
         if reject:
             late_pdu = bytes(
                 (
@@ -176,19 +193,21 @@ async def central_cis_non_test_command(tester):
             assert rejected == bytes(
                 (ControlOpcode.LL_REJECT_EXT_IND, ControlOpcode.LL_CIS_RSP, cancelled)
             )
-        established = await tester.event(lifecycle_events[:2])
+        established = await tester.ut.event(lifecycle_events[:2], serving=(link,))
         assert (established.status, established.connection_handle) == (
             cancelled,
             handle,
         )
-        disconnected = await tester.event(hci.HCI_Disconnection_Complete_Event)
+        disconnected = await tester.ut.event(
+            hci.HCI_Disconnection_Complete_Event, serving=(link,)
+        )
         assert (
             disconnected.status,
             disconnected.connection_handle,
             disconnected.reason,
         ) == (ErrorCode.SUCCESS, handle, local_reason)
         await link.exchange()
-        assert tester.take(lambda event: isinstance(event, lifecycle_events)) is None
+        assert tester.ut.take(lambda event: isinstance(event, lifecycle_events)) is None
 
     requests = []
     _, air, established = await establish_configured_cis(
@@ -211,29 +230,32 @@ async def central_cis_non_test_command(tester):
         int.from_bytes(request[12:15], 'little'),
         request[6] >> 7,
     )
-    await data_path(tester, handle, 0)
+    await data_path(tester, handle, 0, serving=(link, air))
     payload = bytes(range(10))
-    tester.send(bytes(iso_packet(handle, 0, payload)))
-    air.skip_elapsed()
-    for _ in range(2 * air.nse):
-        packet = await air.exchange(expect_rx=None)
-        if packet is not None and packet.pdu[2:]:
-            break
-    else:
-        raise AssertionError('CIS did not transmit the framed SDU')
+    tester.ut.send(bytes(iso_packet(handle, 0, payload)))
+    # HCI defines no latency: the IUT frames the SDU in some later event.
+    _, packet = await air.until_payload(header=lambda _: 0)
     assert packet.pdu[0] & 0x43 == 2
     assert packet.pdu[2:4] == bytes((2, len(payload) + 3))
     assert packet.pdu[7:] == payload
 
     setup = hci.HCI_LE_Setup_ISO_Data_Path_Command
     path = (0, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b'')
-    await tester.command(setup(handle, *path), DISALLOWED)
-    await tester.command(setup(0x0EFF, *path), unknown)
-    await tester.command(create, ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR)
-    await tester.command(hci.HCI_LE_Remove_CIG_Command(0xEF), unknown)
-    await tester.command(hci.HCI_LE_Accept_CIS_Request_Command(handle), DISALLOWED)
-    await tester.command(
-        hci.HCI_LE_Reject_CIS_Request_Command(handle, reason), DISALLOWED
+    await tester.ut.command(setup(handle, *path), DISALLOWED, serving=(link, air))
+    await tester.ut.command(setup(0x0EFF, *path), unknown, serving=(link, air))
+    await tester.ut.command(
+        create, ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR, serving=(link, air)
+    )
+    await tester.ut.command(
+        hci.HCI_LE_Remove_CIG_Command(0xEF), unknown, serving=(link, air)
+    )
+    await tester.ut.command(
+        hci.HCI_LE_Accept_CIS_Request_Command(handle), DISALLOWED, serving=(link, air)
+    )
+    await tester.ut.command(
+        hci.HCI_LE_Reject_CIS_Request_Command(handle, reason),
+        DISALLOWED,
+        serving=(link, air),
     )
 
 
@@ -272,17 +294,20 @@ async def invalid_cig_parameters(tester):
         {'max_sdu_c_to_p': (0xF000,)},
         {'max_sdu_p_to_c': (0xF000,)},
     ):
-        await tester.command(_set_cig(**changes), INVALID)
+        await tester.ut.command(_set_cig(**changes), INVALID, serving=(link,))
     for phy in ('phy_c_to_p', 'phy_p_to_c'):
-        await tester.command(_set_cig(**{phy: (0xF0,)}), UNSUPPORTED)
+        await tester.ut.command(
+            _set_cig(**{phy: (0xF0,)}), UNSUPPORTED, serving=(link,)
+        )
 
     parameters = bytearray(_set_cig(count=26).parameters)
     parameters[14] = 0x20
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_Command(
             bytes(parameters), op_code=hci.HCI_LE_SET_CIG_PARAMETERS_COMMAND
         ),
         INVALID,
+        serving=(link,),
     )
     await _expect_cig_error(
         tester,
@@ -358,8 +383,8 @@ async def unsupported_test_burst_or_flush(tester, *, bn, ft):
     Reference:
         HCI.TS.p39, 4.15.1.6, HCI/CIS/BI-14-C and BI-15-C, Table 4.102.
     """
-    await connect_cis_acl(tester, central=True)
-    await tester.command(
+    link = await connect_cis_acl(tester, central=True)
+    await tester.ut.command(
         hci.HCI_LE_Set_CIG_Parameters_Test_Command(
             cig_id=1,
             sdu_interval_c_to_p=20_000,
@@ -382,6 +407,7 @@ async def unsupported_test_burst_or_flush(tester, *, bn, ft):
             bn_p_to_c=(bn,),
         ),
         UNSUPPORTED,
+        serving=(link,),
     )
 
 
@@ -402,8 +428,8 @@ async def unsegmented_framing_unsupported(tester):
     Reference:
         HCI.TS.p39, 4.15.1, HCI/CIS/BI-18-C.
     """
-    await connect_cis_acl(tester, central=True)
-    await tester.command(_set_cig(framing=2), UNSUPPORTED)
+    link = await connect_cis_acl(tester, central=True)
+    await tester.ut.command(_set_cig(framing=2), UNSUPPORTED, serving=(link,))
 
 
 async def cis_request_timeout(tester):
@@ -427,9 +453,11 @@ async def cis_request_timeout(tester):
         HCI.TS.p39, 4.15.1, HCI/CIS/BI-07-C; Core Vol 4, Part E, 6.7.
     """
     link = await connect_cis_acl(tester)
-    await tester.command(hci.HCI_Write_Connection_Accept_Timeout_Command(0x00A0))
+    await tester.ut.command(
+        hci.HCI_Write_Connection_Accept_Timeout_Command(0x00A0), serving=(link,)
+    )
     await link.exchange(cis_request((link.counter + 8) & 0xFFFF), llid=LlId.CONTROL)
-    request = await tester.event(hci.HCI_LE_CIS_Request_Event)
+    request = await tester.ut.event(hci.HCI_LE_CIS_Request_Event, serving=(link,))
     assert request.acl_connection_handle == link.handle
     # The lower tester stores the exclusive end; the PHY's receive callback
     # sees the last occupied microsecond.
@@ -438,11 +466,13 @@ async def cis_request_timeout(tester):
         await link.exchange()
     await tester.wait(deadline_us - tester.radio.now_us - 1)
     assert (
-        tester.take(lambda event: isinstance(event, hci.HCI_LE_CIS_Established_Event))
+        tester.ut.take(
+            lambda event: isinstance(event, hci.HCI_LE_CIS_Established_Event)
+        )
         is None
     )
     await tester.wait(2_000)
-    result = tester.take(
+    result = tester.ut.take(
         lambda event: isinstance(event, hci.HCI_LE_CIS_Established_Event)
     )
     assert result is not None
@@ -472,24 +502,27 @@ async def reject_max_sdu_in_wrong_direction(tester):
     Reference:
         HCI.TS.p39, 4.15.1, HCI/CIS/BI-10-C, Figure 4.158.
     """
-    await connect_cis_acl(tester, central=True)
+    link = await connect_cis_acl(tester, central=True)
     receive = _set_cig(cig_id=0, max_sdu_c_to_p=(0,), max_sdu_p_to_c=(42,))
     send = _set_cig(cig_id=0, max_sdu_c_to_p=(42,), max_sdu_p_to_c=(0,))
-    result = await tester.command(receive)
+    result = await tester.ut.command(receive, serving=(link,))
     (handle,) = result.connection_handle
-    await data_path(tester, handle, 1)
-    await tester.command(send, DISALLOWED)
-    removed = await tester.command(hci.HCI_LE_Remove_ISO_Data_Path_Command(handle, 2))
+    await data_path(tester, handle, 1, serving=(link,))
+    await tester.ut.command(send, DISALLOWED, serving=(link,))
+    removed = await tester.ut.command(
+        hci.HCI_LE_Remove_ISO_Data_Path_Command(handle, 2), serving=(link,)
+    )
     assert removed.connection_handle == handle
-    result = await tester.command(send)
+    result = await tester.ut.command(send, serving=(link,))
     (handle,) = result.connection_handle
-    await data_path(tester, handle, 0)
-    await tester.command(receive, DISALLOWED)
+    await data_path(tester, handle, 0, serving=(link,))
+    await tester.ut.command(receive, DISALLOWED, serving=(link,))
 
 
 async def _verify_two_configured_streams(
     tester, link, handles, *, sizes, interval, framed
 ):
+    established = []
     for cis_id, (handle, size) in enumerate(zip(handles, sizes, strict=True), start=1):
 
         def check_request(request):
@@ -501,9 +534,10 @@ async def _verify_two_configured_streams(
             assert int.from_bytes(request[9:12], 'little') == interval
             assert int.from_bytes(request[12:15], 'little') == interval
 
-        await establish_configured_cis(
-            tester, link, handle, check_request=check_request
+        _, air, _ = await establish_configured_cis(
+            tester, link, handle, check_request=check_request, serving=established
         )
+        established.append(air)
 
 
 async def reject_duplicate_and_modify_cis(tester):
@@ -533,14 +567,15 @@ async def reject_duplicate_and_modify_cis(tester):
     link = await connect_cis_acl(tester, central=True)
     handles = []
     for cis_id, size, rtn in ((1, 251, 3), (2, 251, 3), (2, 100, 4)):
-        result = await tester.command(
+        result = await tester.ut.command(
             _set_cig(
                 cis_id=(cis_id,),
                 max_sdu_c_to_p=(size,),
                 max_sdu_p_to_c=(size,),
                 rtn_c_to_p=(rtn,),
                 rtn_p_to_c=(rtn,),
-            )
+            ),
+            serving=(link,),
         )
         assert result.cig_id == 1
         (handle,) = result.connection_handle
@@ -549,12 +584,15 @@ async def reject_duplicate_and_modify_cis(tester):
         else:
             assert handle not in handles
             handles.append(handle)
-    duplicate = await tester.command(
+    duplicate = await tester.ut.command(
         hci.HCI_LE_Create_CIS_Command((handles[0],) * 2, (link.handle,) * 2),
         (ErrorCode.SUCCESS, INVALID),
+        serving=(link,),
     )
     if duplicate.status == ErrorCode.SUCCESS:
-        result = await tester.event(hci.HCI_LE_CIS_Established_Event)
+        result = await tester.ut.event(
+            hci.HCI_LE_CIS_Established_Event, serving=(link,)
+        )
         assert (result.connection_handle, result.status) == (handles[0], INVALID)
     await _verify_two_configured_streams(
         tester, link, handles, sizes=(251, 100), interval=20_000, framed=False
@@ -597,11 +635,13 @@ async def cigs_preserved_after_parameter_failure(tester):
         'rtn_c_to_p': (4, 4),
         'rtn_p_to_c': (4, 4),
     }
-    await tester.command(_set_cig(**initial, phy_c_to_p=(0, 0)), (INVALID, UNSUPPORTED))
-    result = await tester.command(_set_cig(**initial))
+    await tester.ut.command(
+        _set_cig(**initial, phy_c_to_p=(0, 0)), (INVALID, UNSUPPORTED), serving=(link,)
+    )
+    result = await tester.ut.command(_set_cig(**initial), serving=(link,))
     assert result.cig_id == 1
     assert len(result.connection_handle) == 2
-    await tester.command(
+    await tester.ut.command(
         _set_cig(
             count=3,
             cis_id=(1, 2, 3),
@@ -619,6 +659,7 @@ async def cigs_preserved_after_parameter_failure(tester):
             phy_p_to_c=(0, 1, 1),
         ),
         (INVALID, UNSUPPORTED),
+        serving=(link,),
     )
     await _verify_two_configured_streams(
         tester,
@@ -651,7 +692,7 @@ async def disconnect_after_rejected_cis(tester):
         HCI.TS.p39, 4.15.1, HCI/CIS/BI-16-C, Figure 4.162, Table 4.103.
     """
     link = await connect_cis_acl(tester, central=True)
-    result = await tester.command(
+    result = await tester.ut.command(
         _set_cig(
             cis_id=(1,),
             framing=1,
@@ -663,27 +704,33 @@ async def disconnect_after_rejected_cis(tester):
             max_transport_latency_p_to_c=200,
             rtn_c_to_p=(4,),
             rtn_p_to_c=(4,),
-        )
+        ),
+        serving=(link,),
     )
     assert result.cig_id == 1
     (handle,) = result.connection_handle
-    await tester.command(hci.HCI_LE_Create_CIS_Command((handle,), (link.handle,)))
+    await tester.ut.command(
+        hci.HCI_LE_Create_CIS_Command((handle,), (link.handle,)), serving=(link,)
+    )
     request = await link.control(ControlOpcode.LL_CIS_REQ)
     assert request[2] == 1
     reason = ErrorCode.CONNECTION_REJECTED_DUE_TO_LIMITED_RESOURCES_ERROR
     await link.exchange(
         bytes((ControlOpcode.LL_REJECT_EXT_IND, CIS_REQ, reason)), llid=LlId.CONTROL
     )
-    result = await tester.event(hci.HCI_LE_CIS_Established_Event)
+    result = await tester.ut.event(hci.HCI_LE_CIS_Established_Event, serving=(link,))
     assert (result.connection_handle, result.status) == (handle, reason)
-    response = await tester.command(
+    response = await tester.ut.command(
         hci.HCI_Disconnect_Command(
             handle, ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
         ),
         (ErrorCode.SUCCESS, DISALLOWED),
+        serving=(link,),
     )
     if response.status == ErrorCode.SUCCESS:
-        event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+        event = await tester.ut.event(
+            hci.HCI_Disconnection_Complete_Event, serving=(link,)
+        )
         assert (event.connection_handle, event.status) == (handle, DISALLOWED)
 
 
@@ -713,24 +760,29 @@ async def reject_early_tx_sync(tester, *, central):
     Reference:
         HCI.TS.p39, 4.15.1.3, HCI/CIS/BI-03-C and BI-04-C, Table 4.96.
     """
-    _, air, event = await establish_peer_cis(tester, central=central)
+    link, air, event = await establish_peer_cis(tester, central=central)
     handle = event.connection_handle
-    await data_path(tester, handle, 0)
+    await data_path(tester, handle, 0, serving=(link, air))
+    # The Lower Tester kept the CIS up meanwhile: the IUT may have closed
+    # the current event, so step 1 takes the first subevent of the next.
+    air.start_event()
     packet = await air.exchange()
     assert packet.pdu[1] == 0
     assert packet.pdu[0] & 0x40 or packet.pdu[0] & 0x03 == 1
-    await tester.command(hci.HCI_LE_Read_ISO_TX_Sync_Command(handle), DISALLOWED)
+    await tester.ut.command(
+        hci.HCI_LE_Read_ISO_TX_Sync_Command(handle), DISALLOWED, serving=(link, air)
+    )
 
 
 async def _receive_unframed_iso_data(air, data):
-    for _ in range(2 * air.nse):
-        packet = await air.exchange()
-        if packet.pdu[1]:
-            assert not packet.pdu[0] & 0x40
-            assert packet.pdu[0] & 0x03 == 0
-            assert packet.pdu[1:] == bytes((len(data),)) + data
-            return
-    raise AssertionError('CIS carried no SDU after HCI ISO input')
+    """Serve the CIS until the IUT sends the Host's SDU ``data``.
+
+    HCI defines no latency: the IUT sends it in some later event.
+    """
+    _, packet = await air.until_payload(header=lambda _: 0)
+    assert not packet.pdu[0] & 0x40
+    assert packet.pdu[0] & 0x03 == 0
+    assert packet.pdu[1:] == bytes((len(data),)) + data
 
 
 async def ignore_iso_reserved_header_bits(tester, *, central):
@@ -756,21 +808,20 @@ async def ignore_iso_reserved_header_bits(tester, *, central):
     Reference:
         HCI.TS.p39, 4.15.1.2, HCI/CIS/BI-01-C and BI-02-C, Tables 4.93–95.
     """
-    _, air, event = await establish_peer_cis(
+    link, air, event = await establish_peer_cis(
         tester,
         central=central,
         interval_us=100_000,
         test_nse=3,
         sdu_sizes=(8, 0) if central else (0, 8),
     )
-    await data_path(tester, event.connection_handle, 0)
+    await data_path(tester, event.connection_handle, 0, serving=(link, air))
     data = b'ISO data'
     wire = bytearray(bytes(iso_packet(event.connection_handle, 17, data)))
     wire[2] |= 0x80
     wire[4] |= 0xC0
     wire[8] |= 0x30
-    tester.send(bytes(wire))
-    air.skip_elapsed()
+    tester.ut.send(bytes(wire))
     await _receive_unframed_iso_data(air, data)
 
 
@@ -798,16 +849,20 @@ async def unframed_tx_sync_time_offset(tester):
         HCI.TS.p39, 4.15.1, HCI/CIS/BV-06-C, Figure 4.154;
         LL.TS.p28, 4.10.2.3.
     """
-    _, air, event = await establish_peer_cis(tester, central=True, test_nse=3)
+    link, air, event = await establish_peer_cis(tester, central=True, test_nse=3)
     handle = event.connection_handle
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
-    await data_path(tester, handle, 0)
+    buffers = await tester.ut.command(
+        hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(link, air)
+    )
+    await data_path(tester, handle, 0, serving=(link, air))
     data = b'iso tx sync'
     wire = iso_packet(handle, 23, data)
     assert wire.data_total_length <= buffers.iso_data_packet_length
-    tester.send(bytes(wire))
+    tester.ut.send(bytes(wire))
     await _receive_unframed_iso_data(air, data)
-    sync = await tester.command(hci.HCI_LE_Read_ISO_TX_Sync_Command(handle))
+    sync = await tester.ut.command(
+        hci.HCI_LE_Read_ISO_TX_Sync_Command(handle), serving=(link, air)
+    )
     assert (sync.connection_handle, sync.packet_sequence_number, sync.time_offset) == (
         handle,
         23,
@@ -834,19 +889,27 @@ async def read_tx_sync_on_receive_only_cis(tester, *, central):
     Reference:
         HCI.TS.p39, 4.15.1.4, HCI/CIS/BV-07-C and BV-08-C, Table 4.100.
     """
-    _, _, event = await establish_peer_cis(tester, central=central, receive_only=True)
+    link, air, event = await establish_peer_cis(
+        tester, central=central, receive_only=True
+    )
     assert (event.bn_c_to_p if central else event.bn_p_to_c) == 0
-    await tester.command(
-        hci.HCI_LE_Read_ISO_TX_Sync_Command(event.connection_handle), DISALLOWED
+    await tester.ut.command(
+        hci.HCI_LE_Read_ISO_TX_Sync_Command(event.connection_handle),
+        DISALLOWED,
+        serving=(link, air),
     )
 
 
-async def _receive_timestamped_sdu(tester, expected):
+async def _receive_timestamped_sdu(tester, handle, expected, *, serving=()):
     received = bytearray()
     timestamp = None
     while len(received) < len(expected):
-        packet = await tester.event(hci.HCI_IsoDataPacket)
         first = not received
+        packet = (
+            await received_sdu(tester, handle, serving=serving)
+            if first
+            else await tester.ut.event(hci.HCI_IsoDataPacket, serving=serving)
+        )
         received.extend(packet.iso_sdu_fragment)
         last = len(received) == len(expected)
         assert packet.pb_flag == ((2 if last else 0) if first else (3 if last else 1))
@@ -895,25 +958,33 @@ async def optional_iso_timestamps(tester, *, central):
         HCI.TS.p39, 4.15.1.5, HCI/CIS/BV-09-C and BV-10-C, Table 4.101;
         Core Vol 4, Part E, 5.4.5.
     """
-    _, air, event = await establish_peer_cis(
+    link, air, event = await establish_peer_cis(
         tester, central=central, test_nse=3, framed=True
     )
     handle = event.connection_handle
-    await data_path(tester, handle, 0)
-    await data_path(tester, handle, 1)
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    await data_path(tester, handle, 0, serving=(link, air))
+    await data_path(tester, handle, 1, serving=(link, air))
+    buffers = await tester.ut.command(
+        hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(link, air)
+    )
     capacity = buffers.iso_data_packet_length - 8
     sdus = tuple(
         bytes((sequence * 246 + offset) % 256 for offset in range(246))
         for sequence in range(2)
     )
     # Drive both peer SDUs before polling the HCI queue. Polling advances the
-    # same PHY clock and can otherwise jump across the next CIS anchor.
+    # same PHY clock and can otherwise jump across the next CIS anchor. The
+    # Lower Tester kept the CIS up meanwhile, and the IUT may have closed the
+    # current event: start from the next.
+    air.start_event()
     for sdu in sdus:
         await air.exchange(framed_sdu(sdu), header=0x02 | ((air.counter & 1) << 3))
         while air.subevent:
             air.step()
-    stamps = [await _receive_timestamped_sdu(tester, sdu) for sdu in sdus]
+    stamps = [
+        await _receive_timestamped_sdu(tester, handle, sdu, serving=(link, air))
+        for sdu in sdus
+    ]
     if all(stamp is not None for stamp in stamps):
         # Each of the two advertised SCA values is at most 500 ppm.
         elapsed = (stamps[1] - stamps[0]) & 0xFFFFFFFF
@@ -929,14 +1000,18 @@ async def optional_iso_timestamps(tester, *, central):
         if last:
             packet.pb_flag = 0
             packet.iso_sdu_length = len(sdu)
-        tester.send(bytes(packet))
+        tester.ut.send(bytes(packet))
         if last:
-            tester.send(bytes(hci.HCI_IsoDataPacket(handle, len(last), last, 3)))
+            tester.ut.send(bytes(hci.HCI_IsoDataPacket(handle, len(last), last, 3)))
         air.skip_elapsed()
-        for _ in range(3 * air.nse):
-            pdu = (await air.exchange(header=0x40 | nesn)).pdu
-            if not pdu[1]:
+        # HCI defines no latency: the IUT sends the SDU some events later.
+        deadline = tester.radio.now_us + HCI_REPLY_TIMEOUT_US
+        while tester.radio.now_us < deadline:
+            # The IUT may close an event early (Core Vol 6, Part B, 4.5.13.4).
+            packet = await air.exchange(header=0x40 | nesn, expect_rx=None)
+            if packet is None or not packet.pdu[1]:
                 continue
+            pdu = packet.pdu
             assert pdu[0] & 0x03 == 2
             assert pdu[2:4] == bytes((2, len(sdu) + 3))
             nesn = 0 if pdu[0] & 0x08 else 0x04
@@ -971,19 +1046,20 @@ async def reject_invalid_peripheral_commands(tester):
     Reference:
         HCI.TS.p39, 4.15.1, HCI/CIS/BI-08-C, Figure 4.156.
     """
-    link, _, event = await establish_peer_cis(tester, central=False)
+    link, air, event = await establish_peer_cis(tester, central=False)
     handle = event.connection_handle
     unknown_handle = 0x0EFF
     unknown = ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
-    await data_path(tester, handle, 1)
+    await data_path(tester, handle, 1, serving=(link, air))
     for candidate, status in ((handle, DISALLOWED), (unknown_handle, unknown)):
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Setup_ISO_Data_Path_Command(
                 candidate, 1, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b''
             ),
             status,
+            serving=(link, air),
         )
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Create_CIS_Command((handle,), (link.handle,)),
         (
             ErrorCode.UNKNOWN_HCI_COMMAND_ERROR,
@@ -991,8 +1067,13 @@ async def reject_invalid_peripheral_commands(tester):
             ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR,
             DISALLOWED,
         ),
+        serving=(link, air),
     )
-    await tester.command(hci.HCI_LE_Accept_CIS_Request_Command(unknown_handle), unknown)
+    await tester.ut.command(
+        hci.HCI_LE_Accept_CIS_Request_Command(unknown_handle),
+        unknown,
+        serving=(link, air),
+    )
 
 
 async def premature_cis_request_commands(tester):
@@ -1023,29 +1104,32 @@ async def premature_cis_request_commands(tester):
         HCI.TS.p39, 4.15.1, HCI/CIS/BI-06-C, Figure 4.155.
     """
 
-    async def before_accept(handle):
-        await tester.masks(le=LE_EVENT_MASK_ALL)
-        await tester.command(
+    async def before_accept(ut, handle):
+        await ut.command(hci.HCI_Set_Event_Mask_Command(bytes([0xFF] * 8)))
+        await ut.command(
+            hci.HCI_LE_Set_Event_Mask_Command(LE_EVENT_MASK_ALL.to_bytes(8, 'little'))
+        )
+        await ut.command(
             hci.HCI_LE_Setup_ISO_Data_Path_Command(
                 handle, 1, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b''
             ),
             DISALLOWED,
         )
 
-    async def repeat_decision(handle):
-        await tester.command(hci.HCI_LE_Accept_CIS_Request_Command(handle), DISALLOWED)
-        await tester.command(
+    async def repeat_decision(ut, handle):
+        await ut.command(hci.HCI_LE_Accept_CIS_Request_Command(handle), DISALLOWED)
+        await ut.command(
             hci.HCI_LE_Reject_CIS_Request_Command(
                 handle, ErrorCode.CONNECTION_REJECTED_DUE_TO_LIMITED_RESOURCES_ERROR
             ),
             DISALLOWED,
         )
 
-    _, _, event = await establish_peer_cis(
+    link, air, event = await establish_peer_cis(
         tester,
         central=False,
         before_accept=before_accept,
-        after_response=repeat_decision,
+        after_accept=repeat_decision,
     )
     if isinstance(event, hci.HCI_LE_CIS_Established_V2_Event):
         assert (
@@ -1056,7 +1140,9 @@ async def premature_cis_request_commands(tester):
             event.sdu_interval_p_to_c,
             event.framing,
         ) == (5000, 251, 251, 20_000, 20_000, 0)
-    await repeat_decision(event.connection_handle)
+    await tester.serve(
+        link, air, until=tester.ut.perform(repeat_decision, event.connection_handle)
+    )
 
 
 async def reject_authenticated_payload_timeout(tester, *, central):
@@ -1081,15 +1167,19 @@ async def reject_authenticated_payload_timeout(tester, *, central):
         Core Vol 4, Part E, 7.3.93–94.
     """
     link = await connect_cis_acl(tester, central=central, encrypted=True)
-    _, _, event = await establish_peer_cis(
+    _, air, event = await establish_peer_cis(
         tester, central=central, link=link, test_nse=3
     )
     handle = event.connection_handle
-    await tester.command(
-        hci.HCI_Read_Authenticated_Payload_Timeout_Command(handle), DISALLOWED
+    await tester.ut.command(
+        hci.HCI_Read_Authenticated_Payload_Timeout_Command(handle),
+        DISALLOWED,
+        serving=(link, air),
     )
-    await tester.command(
-        hci.HCI_Write_Authenticated_Payload_Timeout_Command(handle, 3000), DISALLOWED
+    await tester.ut.command(
+        hci.HCI_Write_Authenticated_Payload_Timeout_Command(handle, 3000),
+        DISALLOWED,
+        serving=(link, air),
     )
 
 
@@ -1114,8 +1204,8 @@ async def disconnect_before_cis_establishment(tester):
         HCI.TS.p39, 4.15.1, HCI/CIS/BI-09-C, Figure 4.157.
     """
 
-    async def disconnect(handle):
-        await tester.command(
+    async def disconnect(ut, handle):
+        await ut.command(
             hci.HCI_Disconnect_Command(
                 handle, ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
             ),
@@ -1150,14 +1240,18 @@ async def inactive_cig_commands(tester, *, remove):
     Reference:
         HCI.TS.p39, 4.15.1, HCI/CIS/BV-13-C and BI-13-C, Figures 4.160–161.
     """
-    link, _, event = await establish_peer_cis(tester, central=True)
+    link, air, event = await establish_peer_cis(tester, central=True)
     handle = event.connection_handle
     reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
-    await tester.command(hci.HCI_Disconnect_Command(handle, reason))
+    await tester.ut.command(
+        hci.HCI_Disconnect_Command(handle, reason), serving=(link, air)
+    )
     terminate = await link.control(ControlOpcode.LL_CIS_TERMINATE_IND)
     assert terminate == bytes((ControlOpcode.LL_CIS_TERMINATE_IND, 1, 1, reason))
     await link.exchange()
-    event = await tester.event(hci.HCI_Disconnection_Complete_Event)
+    event = await tester.ut.event(
+        hci.HCI_Disconnection_Complete_Event, serving=(link, air)
+    )
     assert (event.status, event.connection_handle) == (ErrorCode.SUCCESS, handle)
     configure = _set_cig(
         cis_id=(1,),
@@ -1167,13 +1261,13 @@ async def inactive_cig_commands(tester, *, remove):
         rtn_p_to_c=(3,),
     )
     if not remove:
-        await tester.command(configure, DISALLOWED)
+        await tester.ut.command(configure, DISALLOWED, serving=(link,))
         return
-    removed = await tester.command(hci.HCI_LE_Remove_CIG_Command(1))
+    removed = await tester.ut.command(hci.HCI_LE_Remove_CIG_Command(1), serving=(link,))
     assert removed.cig_id == 1
-    configured = await tester.command(configure)
+    configured = await tester.ut.command(configure, serving=(link,))
     assert configured.cig_id == 1
-    removed = await tester.command(hci.HCI_LE_Remove_CIG_Command(1))
+    removed = await tester.ut.command(hci.HCI_LE_Remove_CIG_Command(1), serving=(link,))
     assert removed.cig_id == 1
 
 
@@ -1335,19 +1429,17 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
-    collect_cases(PROCEDURES, radio_cases=PROCEDURES, radio=True),
+    collect_cases(PROCEDURES),
 )
 async def test_connected_isochronous(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
-async def test_cis_credits_follow_establishment_and_disconnection(air_dut):
+async def test_cis_credits_follow_establishment_and_disconnection(air_iut):
     """Check packet-based flow control across two uses of one Central CIS handle.
 
     Initial Condition:
@@ -1368,55 +1460,72 @@ async def test_cis_credits_follow_establishment_and_disconnection(air_dut):
     Reference:
         Core Vol 4, Part E, Sections 4.3, 7.7.19 and 7.8.109.
     """
-    tester = air_dut
+    tester = air_iut
     link = await connect_cis_acl(tester, central=True)
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    buffers = await tester.ut.command(
+        hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(link,)
+    )
     assert buffers.total_num_iso_data_packets >= 2
-    result = await tester.command(_set_cig(cis_id=(1,)))
+    result = await tester.ut.command(_set_cig(cis_id=(1,)), serving=(link,))
     (handle,) = result.connection_handle
-    await data_path(tester, handle, 0)
+    await data_path(tester, handle, 0, serving=(link,))
     completed = hci.HCI_Number_Of_Completed_Packets_Event
     established = hci.HCI_LE_CIS_Established_Event
 
+    async def read_buffers(ut, handle):
+        """IUT step before the CIS's first packet: every HCI event up to it
+        has reached the Host once Read Buffer Size v2 returns."""
+        await ut.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+
+    async def send_and_read(ut, handle):
+        """IUT step: send one packet before establishment, then read."""
+        ut.send(iso_packet(handle, 4, b'e'))
+        await read_buffers(ut, handle)
+
     async def check_first_event(air, credits):
-        await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
-        assert tester.take(lambda event: isinstance(event, completed)) is None
+        # The Upper Tester read its buffers before the CIS's first packet.
+        assert tester.ut.take(lambda event: isinstance(event, completed)) is None
         first = await air.exchange()
         assert first.pdu[1] == 0
-        event = await tester.expect(
-            lambda event: isinstance(event, (established, completed))
+        event = await tester.ut.expect(
+            lambda event: isinstance(event, (established, completed)),
+            serving=(link, air),
         )
         assert isinstance(event, established)
         assert (event.status, event.connection_handle) == (0, handle)
-        await expect_iso_credits(tester, handle, credits)
+        await expect_iso_credits(tester, handle, credits, serving=(link, air))
 
-    tester.send(bytes(iso_packet(handle, 0, b'a')))
-    tester.send(bytes(iso_packet(handle, 1, b'b')))
-    await tester.command(hci.HCI_LE_Create_CIS_Command([handle], [link.handle]))
+    tester.ut.send(bytes(iso_packet(handle, 0, b'a')))
+    tester.ut.send(bytes(iso_packet(handle, 1, b'b')))
+    await tester.ut.command(
+        hci.HCI_LE_Create_CIS_Command([handle], [link.handle]), serving=(link,)
+    )
     await link.control(CIS_REQ)
     reason = ErrorCode.CONNECTION_REJECTED_DUE_TO_LIMITED_RESOURCES_ERROR
     await link.exchange(
         bytes((ControlOpcode.LL_REJECT_EXT_IND, CIS_REQ, reason)), llid=LlId.CONTROL
     )
-    event = await tester.event(established)
+    event = await tester.ut.event(established, serving=(link,))
     assert (event.status, event.connection_handle) == (reason, handle)
 
     _, air, _ = await establish_configured_cis(
-        tester, link, handle, exchange_first=False
+        tester, link, handle, exchange_first=False, before_first_packet=read_buffers
     )
     await check_first_event(air, 2)
-    await disconnect_cis(tester, link, handle)
-    tester.send(bytes(iso_packet(handle, 2, b'c')))
-    await tester.command(
+    await disconnect_cis(tester, link, handle, air)
+    tester.ut.send(bytes(iso_packet(handle, 2, b'c')))
+    await tester.ut.command(
         hci.HCI_LE_Create_CIS_Command([handle], [0x0EFF]),
         ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+        serving=(link,),
     )
-    tester.send(bytes(iso_packet(handle, 3, b'd')))
+    tester.ut.send(bytes(iso_packet(handle, 3, b'd')))
 
+    # HCI defines no latency: the Upper Tester sends the packet before the
+    # CIS's first packet, after Create CIS.
     _, air, _ = await establish_configured_cis(
-        tester, link, handle, exchange_first=False
+        tester, link, handle, exchange_first=False, before_first_packet=send_and_read
     )
-    tester.send(bytes(iso_packet(handle, 4, b'e')))
     await check_first_event(air, 1)
-    await disconnect_cis(tester, link, handle)
-    assert tester.take(lambda event: isinstance(event, completed)) is None
+    await disconnect_cis(tester, link, handle, air)
+    assert tester.ut.take(lambda event: isinstance(event, completed)) is None

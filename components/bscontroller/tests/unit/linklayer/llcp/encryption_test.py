@@ -803,7 +803,7 @@ def test_periph_host_admission(peripheral):
         - The unknown-handle call returns UNKNOWN_CONNECTION_IDENTIFIER.
     """
     assert peripheral.host('supply_key', LTK) == ErrorCode.COMMAND_DISALLOWED_ERROR
-    unknown = peripheral.controller.le_procedures.ll.supply_key(0x0EFF, LTK)
+    unknown = peripheral.controller.le_procedures.ll.connections.supply_key(0x0EFF, LTK)
     assert unknown == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
 
 
@@ -1365,7 +1365,9 @@ def test_authenticated_timeout_host_command(central):
         == ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR
     )
     assert (
-        central.controller.le_procedures.ll.set_authenticated_timeout(0x0EFF, 1)
+        central.controller.le_procedures.ll.connections.set_authenticated_timeout(
+            0x0EFF, 1
+        )
         == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
     )
 

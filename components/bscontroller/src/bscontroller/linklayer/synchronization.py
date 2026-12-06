@@ -285,6 +285,7 @@ class SynchronizationManager:
             sync,
             subevent,
             local_sca=link.sleep_clock_accuracy,
+            wanted=partial(self.current, sync),
         )
         if received is None:
             self.subevent_failed(sync, subevent)
@@ -336,6 +337,7 @@ class SynchronizationManager:
             response,
             link.with_radiative_power(response.pdu).encode(),
             link.transmit,
+            partial(self.current, sync),
         )
 
     def _pawr(self, acad: bytes) -> PawrSync | None:
@@ -405,7 +407,7 @@ class SynchronizationManager:
         if not config.enabled or phy is None:
             return
         try:
-            info = SyncInfo.decode(indication.sync_info, transfer=True)
+            info = SyncInfo.decode(indication.sync_info)
         except ValueError:
             return
         if not indication_valid(indication, info, connection):
@@ -461,12 +463,27 @@ class SynchronizationManager:
         )
         self.transfers[handle] = sync
 
-    def _owned(self, sync: PeriodicSync) -> bool:
+    def current(self, sync: PeriodicSync) -> bool:
+        """Whether ``sync`` is still a role of this manager: synchronizing, from
+        Create Sync or a transfer, or synchronized.
+        """
         return (
-            self.pending is sync
-            or self.active.get(sync.handle) is sync
+            self.acquiring(sync)
+            or self.synchronized(sync)
             or self.transfers.get(sync.handle) is sync
         )
+
+    def acquiring(self, sync: PeriodicSync) -> bool:
+        """Whether ``sync`` is still Create Sync's pending role, which scanning
+        serves.
+        """
+        return self.pending is sync
+
+    def synchronized(self, sync: PeriodicSync) -> bool:
+        """Whether ``sync`` is still the established train the Host knows by its
+        handle: only it reports to the Host or accepts a connection.
+        """
+        return self.active.get(sync.handle) is sync
 
     def _refresh(self, sync: PeriodicSync, packet: Received, subevent: int) -> None:
         """Retime the train from a received packet: for PAwR, the event anchor
@@ -496,7 +513,7 @@ class SynchronizationManager:
         Host responses due in its subevent (4.4.2.12.2).
         """
         sync, packet = result.sync, result.packet
-        if not self._owned(sync):
+        if not self.current(sync):
             return False
         if not sync.established and sync.excludes(result.pdu.cte):
             if self.transfers.get(sync.handle) is sync:
@@ -525,7 +542,7 @@ class SynchronizationManager:
         """An AUX_CONNECT_REQ sent in place of an AUX_SYNC_SUBEVENT_IND keeps the
         train's timing and supervision, but carries no data (4.4.2.12.2).
         """
-        if not self._owned(sync):
+        if not self.current(sync):
             return False
         if sync.established:
             self._refresh(sync, packet, subevent)
@@ -653,7 +670,7 @@ class SynchronizationManager:
     def subevent_completed(self, sync: PeriodicSync) -> None:
         """Move to the next synchronized subevent; the event ends after the last."""
         pawr = sync.pawr
-        if pawr is None or not self._owned(sync):
+        if pawr is None or not self.current(sync):
             return
         pawr.cursor += 1
         if pawr.cursor >= len(pawr.subevents):
@@ -694,7 +711,7 @@ class SynchronizationManager:
         subevent: int | None = None,
     ) -> None:
         # A callback may remove this context before the next fragment arrives.
-        if self.active.get(sync.handle) is sync and sync.reports_enabled:
+        if self.synchronized(sync) and sync.reports_enabled:
             self.link.listener.on_periodic_report(
                 sync,
                 data,
@@ -724,9 +741,5 @@ class SynchronizationManager:
         previous report but makes nothing a duplicate, so the next copy of its
         data is reported, as for an incomplete advertising report (4.4.3.5).
         """
-        if (
-            adi is not None
-            and self.active.get(sync.handle) is sync
-            and sync.reports_enabled
-        ):
+        if adi is not None and self.synchronized(sync) and sync.reports_enabled:
             sync.reported_adi = adi if status == DataStatus.COMPLETE else None

@@ -89,7 +89,7 @@ class ChannelAttenuation(Generic[_Endpoint]):
     """PHY channel attenuation model (lib_2G4Channel_multiatt).
 
     default_attenuation_db: applied to all NxN device pairs not covered by
-        timed_paths or matrix_file.
+        static_paths, timed_paths, or matrix_file.
     extra_attenuation_db: additional attenuation stacked on top of every path.
     matrix_file: path to a static NxN attenuation matrix file. Mutually
         exclusive with static_paths and timed_paths (use one mode or the other).
@@ -122,33 +122,19 @@ class ChannelAttenuation(Generic[_Endpoint]):
 def write_attenuation_matrix(
     out_dir: Path,
     *,
-    static_paths: Iterable[StaticAttenuation[int] | tuple[int, int, float]],
-    timed_paths: Iterable[
-        TimedAttenuation[int] | tuple[int, int, list[int], list[float]]
-    ],
+    static_paths: Iterable[StaticAttenuation[int]],
+    timed_paths: Iterable[TimedAttenuation[int]],
 ) -> Path:
     """Serialize directed paths whose endpoints are resolved PHY device IDs."""
-    lines = []
-    for path in static_paths:
-        tx, rx, db = (
-            (path.tx, path.rx, path.attenuation_db)
-            if isinstance(path, StaticAttenuation)
-            else path
-        )
-        lines.append(f'{tx} {rx} : {db}')
+    lines = [f'{path.tx} {path.rx} : {path.attenuation_db}' for path in static_paths]
     out_dir.mkdir(parents=True, exist_ok=True)
     for index, path in enumerate(timed_paths):
-        tx, rx, times, levels = (
-            (path.tx, path.rx, path.times_us, path.attenuation_db)
-            if isinstance(path, TimedAttenuation)
-            else path
-        )
-        curve = out_dir / f'timed_att_{tx}_{rx}_{index}.txt'
+        curve = out_dir / f'timed_att_{path.tx}_{path.rx}_{index}.txt'
         with curve.open('w') as output:
-            for at_us, db in zip(times, levels, strict=True):
+            for at_us, db in zip(path.times_us, path.attenuation_db, strict=True):
                 output.write(f'{at_us}    {db}\n')
         # The native PHY reads these paths from its own working directory.
-        lines.append(f'{tx} {rx} : "{curve.resolve()}"')
+        lines.append(f'{path.tx} {path.rx} : "{curve.resolve()}"')
     matrix = out_dir / 'att_matrix.txt'
     matrix.write_text('\n'.join(lines) + '\n')
     return matrix

@@ -42,7 +42,7 @@ def advertise(host, **changes):
     host.cmd(extended_parameters())
     host.cmd(parameters(**changes))
     host.cmd(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
-    host.in_loop(host.link.roles.advertising.prepare)
+    host.in_loop(host.link.roles.advertising.update)
     host.events.clear()
     return host.link.advertisers[0]
 

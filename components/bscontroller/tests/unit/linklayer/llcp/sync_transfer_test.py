@@ -546,7 +546,7 @@ def test_sync_transfer_describes_received_train(iut, role):
     target = anchor_of(dut, fields)
     assert target <= dut.connection.anchor_us + 70_000 < target + fields['unit']
     assert (fields['last'], fields['counter']) == (7, 8)
-    info = SyncInfo.decode(payload[3:21], transfer=True)
+    info = SyncInfo.decode(payload[3:21])
     assert info.sca == 2 and info.channel_map == 0x1F00FF
     assert (fields['sca'], fields['phy'], fields['atype'], fields['sid']) == (
         5,

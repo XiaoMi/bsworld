@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bscontroller"
-version = "0.1.6"
+version = "0.1.7"
 description = "Standalone Bluetooth LE controller with discrete simulation time"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0 AND ISC"
 license-files = ["LICENSE", "NOTICE"]
-dependencies = ["bs2g4phy>=0.1,<0.2", "bsclock>=0.1,<0.2", "cryptography>=44.0.3"]
+dependencies = ["bs2g4phy>=0.1.2,<0.2", "bsclock>=0.2,<0.3", "cryptography>=44.0.3"]
 
 [project.urls]
 Homepage = "https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller"
@@ -19,9 +19,6 @@ Issues = "https://github.com/XiaoMi/bsworld/issues"
 [project.optional-dependencies]
 bumble = ["bumble==0.0.236"]
 test = ["pytest>=8.4", "pytest-asyncio>=1.4", "pytest-xdist>=3", "ruff==0.14.10", "build>=1"]
-
-[project.scripts]
-bscontroller = "bscontroller.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

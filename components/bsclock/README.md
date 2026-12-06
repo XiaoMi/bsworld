@@ -1,6 +1,6 @@
 # BSClock
 
-BSClock runs Python `asyncio` applications on simulation time. Use it to test a timer-driven service, a protocol host, or a simulator control loop with an application-supplied clock. With a BabbleSim device clock, the Python loop can share the same simulation timeline as native radio participants.
+BSClock runs Python `asyncio` on simulation time. The time comes from a clock: `BabbleSimClock` shares the timeline of a [BabbleSim](https://babblesim.github.io/) PHY through [BS2G4PHY](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy), and any discrete-event scheduler of your own can supply one by implementing `SimulationClock`.
 
 ## Install the Python package
 
@@ -12,31 +12,29 @@ python3 -m venv .venv
 python -m pip install bsclock
 ```
 
-## Verify the installation
+## Run on your own scheduler
 
-The timer sample checks that an asyncio callback and sleep complete at the expected times on an application-supplied clock.
+A discrete-event scheduler supplies the loop's time by implementing `SimulationClock`: its `advance_to_us()` runs the scheduler's own events up to the target, then grants the target. The scheduler sample runs an asyncio callback and a sleep next to one event of a minimal scheduler, and prints the simulation time of each.
 
-Download [timers.py](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/samples/timers.py) or use `samples/timers.py` from the source distribution.
+Download [scheduler.py](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/samples/scheduler.py) or use `samples/scheduler.py` from the source distribution.
 
 ```sh
-python timers.py
+python scheduler.py
 ```
 
 ```text
 Callback at 2000 us
+Scheduler event at 3000 us
 Sleep completed at 5000 us
 ```
 
-## Share time with a BabbleSim PHY
+## Run on a BabbleSim PHY
 
-The BabbleSim sample starts a PHY with a time-only participant. After the first grant, it runs an asyncio timer on the PHY's timeline.
+The BabbleSim sample runs an asyncio timer on a PHY's timeline through a `BabbleSimClock`. Follow the [native PHY setup](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#build-the-native-phy) to build BabbleSim with the BLE modem and default `NtNcable` channel.
 
-Follow the [native PHY setup](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#build-the-native-phy) to build BabbleSim with the BLE modem and default `NtNcable` channel.
-
-Download [babblesim_clock.py](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/samples/babblesim_clock.py) or use `samples/babblesim_clock.py` from the source distribution. It also needs BS2G4PHY.
+Download [babblesim_clock.py](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/samples/babblesim_clock.py) or use `samples/babblesim_clock.py` from the source distribution.
 
 ```sh
-python -m pip install bs2g4phy
 export BSIM_OUT_PATH="$HOME/babblesim/build"
 python babblesim_clock.py
 ```
@@ -49,24 +47,28 @@ PHY log: babblesim-clock-logs/phy.log
 
 ## API Reference
 
-Import `SimulationClock`, `SimulationEventLoop` and `DEFAULT_MAX_STEP_US` from `bsclock`. Clock timestamps and step sizes are integer microseconds. The standard asyncio timer interface uses seconds.
+Import `SimulationClock`, `SimulationEventLoop`, `BabbleSimClock`, `DEFAULT_MAX_IDLE_STEP_US` and `MICROSECONDS_PER_SECOND` from `bsclock`. Clock timestamps and step sizes are integer microseconds. The standard asyncio timer interface uses seconds; `MICROSECONDS_PER_SECOND` (1,000,000) converts between them.
 
 ### SimulationClock
 
-`SimulationClock` is a protocol that an application-supplied clock can implement by providing these members.
+An application-supplied clock implements the `SimulationClock` protocol with these members.
 
 | Member | Use |
 | --- | --- |
 | `now_us: int` | Current absolute simulation time in microseconds. |
 | `def advance_to_us(self, target_us: int) -> int` | Advance to an absolute simulation time, update `now_us`, and return the granted timestamp. A clock backed by another simulator may block while it waits for the grant. |
 
-`loop.time()` reads `now_us` while the clock is bound and returns it in seconds. `advance_to_us()` must return a value greater than the time before the call. Otherwise the loop raises `RuntimeError('simulation clock did not advance')`.
+`advance_to_us()` must return a value greater than the time before the call. Otherwise the loop raises `RuntimeError('simulation clock did not advance')`.
 
-With `bs2g4phy.PhySimulation`, reserve the clock with `simulation.add_clock()`. Start the PHY, connect your other participants, and call `await simulation.synchronize()` to obtain the first grant. Bind the clock after synchronization and unbind it before the simulation closes.
+### BabbleSimClock
+
+A `BabbleSimClock` is a BabbleSim PHY participant that only waits. Reserve its endpoint with `simulation.add_device()` before the PHY starts and pass it to `BabbleSimClock(endpoint, step_timeout_seconds=bs2g4phy.BSIM_IO_TIMEOUT_SECONDS)`. Inside the simulation, call `clock.connect()`, start the other participants, wait for their registration with `simulation.synchronize()`, then take the first grant at time 0 with `clock.synchronize()`. `advance_to_us(target_us)` blocks the calling thread until the PHY grants the target, for at most `step_timeout_seconds` of wall time, and updates `now_us`. Stop the loop running on the clock before `clock.close()`: the PHY waits for every participant that is still connected. Give each other participant whose I/O blocks its own thread.
 
 ### SimulationEventLoop
 
-Pass `SimulationEventLoop` as the loop factory to `asyncio.Runner`. Use `functools.partial` to set constructor arguments. Bind your clock with `loop.bind_clock(clock)` and call `loop.unbind_clock()` before the clock closes.
+A `SimulationEventLoop` runs on one clock for its whole life. Create it once the clock is ready to grant time, and close it before the clock closes. Do work that needs wall time, such as starting and stopping the simulation, before and after the loop runs, or on a plain asyncio loop. Stop the work running on the loop while the clock can still advance. If the clock raises, the error propagates out of the loop, and any later wait asks the same clock again.
+
+Pass `SimulationEventLoop` with its clock as the loop factory to `asyncio.Runner`. Use `functools.partial` to set constructor arguments.
 
 ```python
 import asyncio
@@ -74,30 +76,30 @@ import functools
 
 from bsclock import SimulationEventLoop
 
-with asyncio.Runner(loop_factory=functools.partial(SimulationEventLoop, max_step_us=100)) as runner:
-    runner.run(main(runner.get_loop()))
+with asyncio.Runner(
+    loop_factory=functools.partial(SimulationEventLoop, clock, max_idle_step_us=100)
+) as runner:
+    runner.run(main())
 ```
 
 ```text
-SimulationEventLoop(max_step_us=DEFAULT_MAX_STEP_US, *, realtime=False, on_idle=None)
+SimulationEventLoop(clock, max_idle_step_us=DEFAULT_MAX_IDLE_STEP_US)
 ```
 
-While a clock is bound, the loop dispatches ready callbacks and I/O at the current simulation time before advancing the clock. When idle, it advances toward the next timer deadline in steps of at most `max_step_us`. With no pending timer, it still advances by `max_step_us` on each idle iteration. As a result, simulation time passes while a task waits on I/O, a future, or a thread. Because that wait lasts a variable amount of wall time, work in threads or executors (such as `asyncio.to_thread()`) and waits on external I/O make a run nondeterministic.
+The loop dispatches ready callbacks and I/O at the current simulation time before advancing the clock. When idle, it advances toward the next timer deadline in steps of at most `max_idle_step_us`. With no pending timer, it still advances by `max_idle_step_us` on each idle iteration. As a result, simulation time passes while a task waits on I/O, a future, or a thread. Because that wait lasts a variable amount of wall time, work in threads or executors (such as `asyncio.to_thread()`) and waits on external I/O make a run nondeterministic.
 
 | Parameter | Use |
 | --- | --- |
-| `max_step_us` | Positive maximum idle step in integer microseconds. `DEFAULT_MAX_STEP_US` is 1,000 µs. |
-| `realtime` | With `True`, the loop waits for wall time to reach each target before advancing the clock, and handles I/O that becomes ready during the wait at the current simulation time. With the default `False`, it advances without waiting for wall time. |
-| `on_idle` | Optional synchronous callback of type `Callable[[int \| None], bool]`. See [idle scheduling](https://github.com/XiaoMi/bsworld/tree/main/components/bsclock#schedule-work-before-advancing-time). |
+| `clock` | The `SimulationClock` the loop runs on. |
+| `max_idle_step_us` | Positive maximum idle step in integer microseconds. `DEFAULT_MAX_IDLE_STEP_US` is 1,000 µs. |
 
 | Member | Use |
 | --- | --- |
-| `clock: SimulationClock \| None` | Bound clock, or `None` while the loop uses wall time. |
-| `max_step_us: int` | Configured maximum idle step in microseconds. |
-| `def bind_clock(self, clock: SimulationClock) -> None` | Bind a clock before scheduling application timers. Raises `RuntimeError` if a clock is already bound or there are active timers. |
-| `def unbind_clock(self) -> None` | Resume at wall-clock speed from the current simulation time. Pending timers keep their deadlines. |
-| `def time(self) -> float` | Return the current loop time in seconds. Use this as the base for absolute timer deadlines. |
-| `def run_forever(self) -> None` | Run the event loop until stopped. If an exception escapes the loop while a clock is bound, the loop cancels pending timers, unbinds the clock, and propagates the exception. |
+| `clock: SimulationClock` | The clock the loop runs on. |
+| `max_idle_step_us: int` | Configured maximum idle step in microseconds. |
+| `now_us: int` | The loop's current time in microseconds: `clock.now_us`. A subclass with its own notion of the current time overrides it. |
+| `def time(self) -> float` | Return `now_us` in seconds. Use this as the base for absolute timer deadlines. |
+| `uses_simulation_time: bool` | Always `True`, read-only: on this loop, simulation time passes while a task waits. A library that does not import BSClock can recognize the loop with `getattr(loop, 'uses_simulation_time', False)`; a nonblocking BS2G4PHY connection refuses requests on it. |
 
 #### Timer deadlines
 
@@ -110,13 +112,29 @@ def call_at(
 
 `when` is an absolute timestamp in seconds on the loop's clock. Pass any callback arguments through `args` and an optional `contextvars.Context` through `context`. The returned handle can cancel the callback.
 
-While a simulation clock is bound, align deadlines to integer microseconds. The same precision applies to delays passed to `loop.call_later()` and `asyncio.sleep()`. The loop tolerates floating-point roundoff and raises `ValueError` for deadlines between ticks.
+Align deadlines to integer microseconds. The same precision applies to delays passed to `loop.call_later()` and `asyncio.sleep()`. The loop tolerates floating-point roundoff and raises `ValueError` for deadlines between ticks.
 
-#### Schedule work before advancing time
+#### Pass time another way
 
-`on_idle(deadline_us)` runs before an idle wait or clock advance when asyncio has no ready callbacks or I/O. `deadline_us` is the next timer's absolute simulation deadline in microseconds, or `None` when the loop has no bound clock or pending timer.
+When nothing is ready at the current time, the loop calls `idle(timeout)`. `timeout` is the time to the next timer in seconds, or `None` when no timer is pending. The default advances the clock by `idle_step_us(timeout)`, which is `max_idle_step_us` cut at the next timer, and 0 when that timer is due now. A subclass that passes simulation time another way overrides `idle()`. It may schedule work at the current time, or wait on wall time and return early when I/O becomes ready: `io_fileno()` is readable while the loop has I/O ready, so select it, with any descriptor of your own. Call `super().idle(timeout)` to advance the clock as usual.
 
-Return `True` after scheduling ready work so it can run at the current time. Return `False` to let the loop continue its usual wait or advance.
+```text
+def idle(self, timeout: float | None) -> None
+def idle_step_us(self, timeout: float | None) -> int
+def io_fileno(self) -> int
+```
+
+```python
+import select
+
+
+class PacedLoop(SimulationEventLoop):
+    def idle(self, timeout):
+        # Wait up to 1 ms of wall time for I/O.
+        if select.select([self.io_fileno()], [], [], 0.001)[0]:
+            return  # Handle the I/O at the current simulation time.
+        super().idle(timeout)
+```
 
 ## Develop from source
 
@@ -132,6 +150,8 @@ Run the tests and build the distributions.
 python -m pytest
 python -m build
 ```
+
+The tests in `tests/integration` run event loops on real `BabbleSimClock`s. They skip unless `BSIM_OUT_PATH` points to a BabbleSim build with the `ext_2G4_phy_v1`, `ext_2G4_modem_BLE_simple` and `ext_2G4_channel_NtNcable` outputs.
 
 ## License
 

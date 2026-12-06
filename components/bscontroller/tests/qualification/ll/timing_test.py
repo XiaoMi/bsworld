@@ -39,32 +39,58 @@ from bscontroller.linklayer import (
     PDU_HEADER_SIZE,
     AdvertisingMode,
     AdvertisingPduType,
+    ControlOpcode,
     LlId,
 )
-from bscontroller.linklayer.timing import LL_CLOCK_JITTER_US, LL_LOCAL_SCA_PPM
-from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND, Phy
+from bscontroller.radio.base import Phy
+from tests.qualification.air_tester import (
+    ADVERTISING_EVENT_US,
+    IFS_TOLERANCE_US,
+    follow_auxiliary,
+)
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
     procedure_cases,
     verify_case,
 )
-from tests.qualification.link import (
+from tests.qualification.connection import (
+    check_parameter_update,
+    data_pdu,
+    pending_connection,
+    wire_event,
+)
+from tests.qualification.discovery import (
     ADVERTISING_SID,
     AUXILIARY_CHANNEL,
     AUXILIARY_OFFSET_US,
     REPORT_DELIVERY_US,
-    SCAN_RESPONSE_IFS_TOLERANCE_US,
-    SCANNING_ADVERTISING_INTERVAL_US,
     SCANNING_SCAN_INTERVAL,
-    Opcode,
-    _check_parameter_update,
-    _data_pdu,
-    _pending_connection,
-    _scanning_check_reports,
-    _scanning_Flags,
-    _ScanRound,
-    _wire_event,
+    ExtendedEventType,
+    ScanRound,
+    scanning_check_reports,
+)
+from tests.qualification.hci_tester import (
+    extended_enable,
+    extended_parameters,
+    legacy_parameters,
+    scan_parameters,
+    set_extended_data,
+)
+from tests.qualification.packets import (
+    IUT_ADDRESS,
+    IXIT_IUT_SCA_PPM,
+    LOWER_CENTRAL_PUBLIC_ADDRESS,
+    LOWER_DATA_ACCESS_ADDRESS,
+    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+    PEER_ADDRESS,
+    LinkParameters,
+    airtime_us,
+    aux_pointer,
+    decode_extended,
+    ext_pdu,
+    request_pdu,
+    window_widening,
 )
 from tests.qualification.peer import (
     PEER_FEATURES,
@@ -72,24 +98,8 @@ from tests.qualification.peer import (
     establish,
     exchange_iut_features,
 )
-from tests.qualification.tester import (
-    DUT_ADDRESS,
-    LOWER_CENTRAL_PUBLIC_ADDRESS,
-    LOWER_DATA_ACCESS_ADDRESS,
-    LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
-    LinkParameters,
-    aux_pointer,
-    decode_extended,
-    ext_pdu,
-    extended_enable,
-    extended_parameters,
-    follow_auxiliary,
-    legacy_parameters,
-    request_pdu,
-    scan_parameters,
-    set_extended_data,
-)
+
+Opcode = ControlOpcode
 
 PEER_PUBLIC = hci.Address(bytes(PEER_ADDRESS), hci.AddressType.PUBLIC_DEVICE)
 # Source Correction: the common one-channel map in 4.3.3.1 needs two channels.
@@ -114,14 +124,14 @@ async def _scan_request_timing(tester, *, phy, offset, legacy=False):
     """Shared integer-us stimulus; section-specific callers document its limitation."""
     primary_phy = Phy.LE_CODED if phy == Phy.LE_CODED else Phy.LE_1M
     if legacy:
-        await tester.command(
+        await tester.ut.command(
             legacy_parameters(advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL)
         )
-        await tester.command(hci.HCI_LE_Set_Advertising_Data_Command(b'\x04\tIUT'))
-        await tester.command(hci.HCI_LE_Set_Scan_Response_Data_Command(b'\xaa'))
-        await tester.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(b'\x04\tIUT'))
+        await tester.ut.command(hci.HCI_LE_Set_Scan_Response_Data_Command(b'\xaa'))
+        await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
     else:
-        await tester.command(
+        await tester.ut.command(
             extended_parameters(
                 advertising_event_properties=Properties.SCANNABLE_ADVERTISING,
                 primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
@@ -130,7 +140,7 @@ async def _scan_request_timing(tester, *, phy, offset, legacy=False):
             )
         )
         await set_extended_data(tester, b'\xaa', response=True)
-        await tester.command(extended_enable())
+        await tester.ut.command(extended_enable())
     responses = 0
     for _ in range(100):
         if legacy:
@@ -157,7 +167,7 @@ async def _scan_request_timing(tester, *, phy, offset, legacy=False):
                 packet.pdu[PDU_HEADER_SIZE] >> PDU_ADV_EXT_HEADER_LENGTH_BITS
                 == AdvertisingMode.SCANNABLE
             )
-            assert fields['address'] == bytes(DUT_ADDRESS)
+            assert fields['address'] == bytes(IUT_ADDRESS)
         await tester.transmit(
             channel,
             request_pdu(AdvertisingPduType.SCAN_REQ, scanner=PEER_PUBLIC),
@@ -171,17 +181,14 @@ async def _scan_request_timing(tester, *, phy, offset, legacy=False):
             assert len(response.pdu) >= PDU_HEADER_SIZE
             assert response.pdu[1] == len(response.pdu) - PDU_HEADER_SIZE
             assert response.phy == phy
-            assert (
-                abs(response.start_us - end - LL_IFS_US)
-                <= SCAN_RESPONSE_IFS_TOLERANCE_US
-            )
+            assert abs(response.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
             if legacy:
                 assert (
                     response.pdu[0] & PDU_ADV_TYPE_MASK == AdvertisingPduType.SCAN_RSP
                 )
                 assert response.pdu[
                     PDU_ADV_ADDRESS_OFFSET:PDU_ADV_SECOND_ADDRESS_OFFSET
-                ] == bytes(DUT_ADDRESS)
+                ] == bytes(IUT_ADDRESS)
                 assert response.pdu[PDU_ADV_SECOND_ADDRESS_OFFSET:] == b'\xaa'
             else:
                 assert (
@@ -189,7 +196,7 @@ async def _scan_request_timing(tester, *, phy, offset, legacy=False):
                     == AdvertisingPduType.ADV_EXT_IND
                 )
                 fields = decode_extended(response.pdu)
-                assert fields['address'] == bytes(DUT_ADDRESS)
+                assert fields['address'] == bytes(IUT_ADDRESS)
                 assert (
                     response.pdu[PDU_HEADER_SIZE] >> PDU_ADV_EXT_HEADER_LENGTH_BITS
                     == AdvertisingMode.NONCONNECTABLE_NONSCANNABLE
@@ -197,7 +204,7 @@ async def _scan_request_timing(tester, *, phy, offset, legacy=False):
                 assert fields['data'] == b'\xaa'
             responses += 1
     assert responses >= 95
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Advertising_Enable_Command(0) if legacy else extended_enable(0)
     )
 
@@ -212,7 +219,7 @@ def _coded_response_offset_us(range_m):
 async def _auxiliary_scan_timing(tester, *, phy, latest=False):
     """Receive one hundred responses at integer-us subsets of scanner timing edges."""
     primary_phy = Phy.LE_CODED if phy == Phy.LE_CODED else Phy.LE_1M
-    await tester.command(
+    await tester.ut.command(
         scan_parameters(
             extended=True,
             scanning_phys=1 << primary_phy - 1,
@@ -221,10 +228,10 @@ async def _auxiliary_scan_timing(tester, *, phy, latest=False):
             scan_windows=[SCANNING_SCAN_INTERVAL],
         )
     )
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(1, 0, 0, 0))
     generator = random.Random(0)
     received = 0
-    round_ = _ScanRound(1)
+    round_ = ScanRound(1)
     response_offset = (
         _coded_response_offset_us(tester.scan_max_coded_range_m) if latest else -2
     )
@@ -237,7 +244,7 @@ async def _auxiliary_scan_timing(tester, *, phy, latest=False):
         )
         distance = (
             (
-                primary_phy.airtime_us(len(primary))
+                airtime_us(primary_phy, len(primary))
                 + LL_MAFS_US
                 + PDU_ADV_OFFSET_UNIT_30_US
                 - 1
@@ -271,7 +278,7 @@ async def _auxiliary_scan_timing(tester, *, phy, latest=False):
             assert request.valid_crc and request.pdu == request_pdu(
                 AdvertisingPduType.SCAN_REQ,
                 LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-                scanner=DUT_ADDRESS,
+                scanner=IUT_ADDRESS,
             )
             assert abs(request.start_us - end - LL_IFS_US) <= 2
             await tester.transmit(
@@ -281,7 +288,7 @@ async def _auxiliary_scan_timing(tester, *, phy, latest=False):
                 phy=phy,
             )
             await tester.wait(REPORT_DELIVERY_US)
-            assert _scanning_check_reports(
+            assert scanning_check_reports(
                 tester,
                 round_,
                 b'\xaa',
@@ -289,10 +296,10 @@ async def _auxiliary_scan_timing(tester, *, phy, latest=False):
                 primary_phy,
                 phy,
                 (),
-                properties=_scanning_Flags.SCANNABLE_ADVERTISING
-                | _scanning_Flags.SCAN_RESPONSE,
+                properties=ExtendedEventType.SCANNABLE_ADVERTISING
+                | ExtendedEventType.SCAN_RESPONSE,
                 report_filter=lambda report: (
-                    report.event_type & _scanning_Flags.SCAN_RESPONSE
+                    report.event_type & ExtendedEventType.SCAN_RESPONSE
                 ),
             ) == (True, True)
             received += 1
@@ -302,13 +309,13 @@ async def _auxiliary_scan_timing(tester, *, phy, latest=False):
             max(
                 0,
                 start
-                + SCANNING_ADVERTISING_INTERVAL_US
+                + ADVERTISING_EVENT_US
                 + generator.randrange(LL_ADV_DELAY_MAX_US + 1)
                 - tester.radio.now_us,
             )
         )
     assert received == 100
-    await tester.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
+    await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 
 async def earliest_latest_transmission_to_advertiser(tester, *, offset):
@@ -561,7 +568,7 @@ async def adjusting_anchor_point(tester):
             link.counter + LL_INSTANT_MIN_LISTENING_EVENTS & LL_EVENT_COUNTER_MASK,
         )
         await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
-        await _check_parameter_update(
+        await check_parameter_update(
             tester,
             link,
             update,
@@ -573,7 +580,7 @@ async def adjusting_anchor_point(tester):
             await link.exchange()
             assert not any(
                 isinstance(event, hci.HCI_LE_Connection_Update_Complete_Event)
-                for event in tester.events
+                for event in tester.ut.events
             )
     await link.disconnect()
 
@@ -676,20 +683,14 @@ async def earliest_latest_transmission_start_to_peripheral(tester, *, latest):
                 channel_map=COMMON_CHANNEL_MAP,
                 hop_sca=5 | LL_SCA_500_PPM << PDU_ADV_CONNECT_SCA_SHIFT,
             )
-            link, end = await _pending_connection(
+            link, end = await pending_connection(
                 tester, central=False, parameters=parameters
             )
             link.anchor += missed * parameters.interval * LL_CONN_INTERVAL_UNIT_US
             link.counter = missed
             elapsed = link.anchor - end
-            widening = (
-                LL_CLOCK_JITTER_US
-                + (
-                    elapsed * (LL_SCA_PPM[LL_SCA_500_PPM] + LL_LOCAL_SCA_PPM)
-                    + PHY_TIME_UNITS_PER_SECOND
-                    - 1
-                )
-                // PHY_TIME_UNITS_PER_SECOND
+            widening = window_widening(
+                elapsed, LL_SCA_PPM[LL_SCA_500_PPM] + IXIT_IUT_SCA_PPM
             )
             link.anchor += (
                 parameters.window_size * LL_CONN_INTERVAL_UNIT_US + widening - 1
@@ -787,8 +788,8 @@ async def shortest_longest_connection_interval(tester, *, offset):
         good = 0
         for _ in range(10):
             link.anchor += offset
-            packet, _ = await _wire_event(
-                link, lambda _: _data_pdu(link.sn, link.nesn), required=False
+            packet, _ = await wire_event(
+                link, lambda _: data_pdu(link.sn, link.nesn), required=False
             )
             if packet is None:
                 pytest.skip(
@@ -881,7 +882,7 @@ async def earliest_latest_transmissions_to_peripheral(tester, *, offset):
         channel = link.channel
         await tester.transmit(
             channel,
-            bytes([_data_pdu(link.sn, link.nesn)[0] | PDU_DATA_MD_MASK, 0]),
+            bytes([data_pdu(link.sn, link.nesn)[0] | PDU_DATA_MD_MASK, 0]),
             start_us=link.anchor,
             **link.radio_parameters,
         )
@@ -893,7 +894,7 @@ async def earliest_latest_transmissions_to_peripheral(tester, *, offset):
         _accept_empty_response(link, response)
         await tester.transmit(
             channel,
-            _data_pdu(link.sn, link.nesn),
+            data_pdu(link.sn, link.nesn),
             start_us=response.end_us + LL_IFS_US + offset,
             **link.radio_parameters,
         )
@@ -975,7 +976,7 @@ async def earliest_latest_transmissions_to_central(tester, *, offset):
         all Steps 1-4 including 2A.1/2B.1, pass verdict and Notes;
         PDF 1080-1081, printed 4.4-54..55. Source reference [3] 4.2.
     """
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Host_Channel_Classification_Command(
             COMMON_CHANNEL_MAP.to_bytes(LL_CHANNEL_MAP_SIZE, 'little')
         )
@@ -998,7 +999,7 @@ async def earliest_latest_transmissions_to_central(tester, *, offset):
         _accept_empty_response(link, packet)
         await tester.transmit(
             link.channel,
-            _data_pdu(link.sn, link.nesn),
+            data_pdu(link.sn, link.nesn),
             start_us=packet.end_us + LL_IFS_US + offset,
             **link.radio_parameters,
         )
@@ -1009,7 +1010,7 @@ async def earliest_latest_transmissions_to_central(tester, *, offset):
     assert int(bool(packet.pdu[0] & PDU_DATA_NESN_MASK)) == sent_sn ^ 1
     assert not any(
         isinstance(event, hci.HCI_Disconnection_Complete_Event)
-        for event in tester.events
+        for event in tester.ut.events
     )
     await link.disconnect()
 
@@ -1023,12 +1024,7 @@ SCA_RESPONSE_INTERVALS = 20
 
 def _sca_window(elapsed_us, sca, other_ppm=0):
     """Sleep-clock drift and jitter budget at the PHY's integer-us resolution."""
-    ppm = LL_SCA_PPM[sca] + other_ppm
-    return (
-        LL_CLOCK_JITTER_US
-        + (elapsed_us * ppm + PHY_TIME_UNITS_PER_SECOND - 1)
-        // PHY_TIME_UNITS_PER_SECOND
-    )
+    return window_widening(elapsed_us, LL_SCA_PPM[sca] + other_ppm)
 
 
 class SleepClockPeer(PeerLink):
@@ -1064,11 +1060,12 @@ async def _sca_link(tester, *, central):
     return link
 
 
-async def _sca_command(tester, action, *, allow_limit=False):
+async def _sca_command(tester, action, *, allow_limit=False, serving=()):
     statuses = (hci.HCI_ErrorCode.SUCCESS, hci.HCI_ErrorCode.LIMIT_REACHED_ERROR)
-    result = await tester.command(
+    result = await tester.ut.command(
         hci.HCI_LE_Modify_Sleep_Clock_Accuracy_Command(action),
         statuses if allow_limit else statuses[0],
+        serving=serving,
     )
     return result.status
 
@@ -1086,7 +1083,9 @@ async def _improve_clock(tester, link, *, repeat):
     """Exercise the optional request and the limit reached alternative."""
     advertised = []
     for _ in range(8 if repeat else 1):
-        status = await _sca_command(tester, SCA_CHANGE_TO_BETTER, allow_limit=True)
+        status = await _sca_command(
+            tester, SCA_CHANGE_TO_BETTER, allow_limit=True, serving=(link,)
+        )
         if status == hci.HCI_ErrorCode.LIMIT_REACHED_ERROR:
             break
         request = await link.control(Opcode.LL_CLOCK_ACCURACY_REQ, required=False)
@@ -1152,14 +1151,14 @@ async def initiate_sleep_clock_accuracy_update(tester, *, central):
     link = await _sca_link(tester, central=central)
     if central:
         initial = link.parameters.hop_sca >> PDU_ADV_CONNECT_SCA_SHIFT
-        await _sca_command(tester, SCA_CHANGE_TO_BETTER)
+        await _sca_command(tester, SCA_CHANGE_TO_BETTER, serving=(link,))
         changed = _sca_value(await link.control(Opcode.LL_CLOCK_ACCURACY_REQ))
         assert changed > initial
         await link.exchange(_sca_pdu(Opcode.LL_CLOCK_ACCURACY_RSP), llid=LlId.CONTROL)
         await _sca_data(link, 10, sca=changed)
     else:
         initial = await _improve_clock(tester, link, repeat=False)
-        await _sca_command(tester, SCA_CHANGE_TO_WORSE)
+        await _sca_command(tester, SCA_CHANGE_TO_WORSE, serving=(link,))
         changed = _sca_value(await link.control(Opcode.LL_CLOCK_ACCURACY_REQ))
         assert changed < initial
         await link.exchange(
@@ -1262,9 +1261,11 @@ async def respond_without_reducing_sleep_clock_accuracy(tester, *, central):
     """
     link = await _sca_link(tester, central=central)
     baseline = await _improve_clock(tester, link, repeat=central)
-    await tester.command(hci.HCI_LE_Set_Data_Length_Command(link.handle, 80, 800))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Data_Length_Command(link.handle, 80, 800), serving=(link,)
+    )
     await link.control(Opcode.LL_LENGTH_REQ)
-    await _sca_command(tester, SCA_CHANGE_TO_WORSE)
+    await _sca_command(tester, SCA_CHANGE_TO_WORSE, serving=(link,))
     packet = await link.exchange(
         _sca_pdu(Opcode.LL_CLOCK_ACCURACY_REQ, LL_SCA_500_PPM), llid=LlId.CONTROL
     )
@@ -1336,14 +1337,18 @@ async def change_sleep_clock_accuracy_timing(tester, *, improve):
     if improve:
         # The IUT starts at its nominal accuracy. Set up the least accurate
         # virtual clock and complete that procedure before the measured change.
-        await _sca_command(tester, SCA_CHANGE_TO_WORSE)
+        await _sca_command(tester, SCA_CHANGE_TO_WORSE, serving=(link,))
         initial = _sca_value(await link.control(Opcode.LL_CLOCK_ACCURACY_REQ))
         assert initial == LL_SCA_500_PPM
         await link.exchange(_sca_pdu(Opcode.LL_CLOCK_ACCURACY_RSP), llid=LlId.CONTROL)
     else:
         initial = await _improve_clock(tester, link, repeat=True)
         assert initial == SCA_20_PPM
-    await _sca_command(tester, SCA_CHANGE_TO_BETTER if improve else SCA_CHANGE_TO_WORSE)
+    await _sca_command(
+        tester,
+        SCA_CHANGE_TO_BETTER if improve else SCA_CHANGE_TO_WORSE,
+        serving=(link,),
+    )
     requested = _sca_value(await link.control(Opcode.LL_CLOCK_ACCURACY_REQ))
     assert (requested > initial) if improve else (requested < initial)
     await _sca_data(link, 50, sca=requested if improve else initial)
@@ -1898,10 +1903,9 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
     collect_cases(PROCEDURES),
 )
-async def test_timing(air_dut, identifier, description, procedure, parameters, marks):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+async def test_timing(air_iut, identifier, description, procedure, parameters, marks):
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)

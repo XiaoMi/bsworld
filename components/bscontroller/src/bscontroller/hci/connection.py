@@ -95,12 +95,14 @@ class LeConnectionCommands(LeControllerContext):
             # Preserve the admission error if this command also conflicts
             # with a connection or an initiation already in progress.
             return (
-                self.ll.initiating_status(command.peer_address, bool(filter_policy))
+                self.ll.discovery.initiating_status(
+                    command.peer_address, bool(filter_policy)
+                )
                 or UNSUPPORTED
             )
         # Commit after validation. Keep the first window in the common fields
         # and retain the full per-PHY configuration for the selected air PHY.
-        return self.ll.start_initiating(
+        return self.ll.discovery.start_initiating(
             InitiatingConfig(
                 self._address(command.own_address_type),
                 command.peer_address,
@@ -182,7 +184,7 @@ class LeConnectionCommands(LeControllerContext):
             if any(none)
             or handle > HCI_LE_ADV_HANDLE_MAX
             or subevent >= LL_PAWR_SUBEVENTS_MAX
-            else self.ll.pawr_initiating_status(
+            else self.ll.discovery.pawr_initiating_status(
                 handle, subevent, command.initiating_phys
             )
         )
@@ -252,7 +254,7 @@ class LeConnectionCommands(LeControllerContext):
         '''
         See Bluetooth spec Vol 4, Part E - 7.8.13 LE Create Connection Cancel Command
         '''
-        item = self.ll.cancel_initiating()
+        item = self.ll.discovery.cancel_initiating()
         if item is None:
             return hci.HCI_StatusReturnParameters(DISALLOWED)
         self._emit_hci_packet(
@@ -271,14 +273,16 @@ class LeConnectionCommands(LeControllerContext):
         return hci.HCI_StatusReturnParameters(SUCCESS)
 
     def on_hci_disconnect_command(self, command):
-        status = self.ll.disconnect(command.connection_handle, command.reason)
+        status = self.ll.connections.disconnect(
+            command.connection_handle, command.reason
+        )
         return status
 
     def on_hci_read_rssi_command(self, command):
         '''
         See Bluetooth spec Vol 4, Part E - 7.5.4 Read RSSI Command
         '''
-        connection = self.ll.connection_snapshot(command.handle)
+        connection = self.ll.connections.connection_snapshot(command.handle)
         return hci.HCI_Read_RSSI_ReturnParameters(
             (
                 SUCCESS
@@ -293,7 +297,7 @@ class LeConnectionCommands(LeControllerContext):
 
     def on_hci_le_request_peer_sca_command(self, command):
         """Read the peer's sleep clock accuracy (Core Vol 4, Part E, 7.8.108)."""
-        return self.ll.request_peer_sca(command.connection_handle)
+        return self.ll.connections.request_peer_sca(command.connection_handle)
 
     def on_hci_le_modify_sleep_clock_accuracy_command(self, command):
         """Change the modeled sleep clock for testing (Core Vol 4, Part E, 7.8.94)."""
@@ -302,7 +306,7 @@ class LeConnectionCommands(LeControllerContext):
         )
 
     def on_hci_le_enable_encryption_command(self, command):
-        return self.ll.enable_encryption(
+        return self.ll.connections.enable_encryption(
             command.connection_handle,
             command.random_number,
             command.encrypted_diversifier,
@@ -318,7 +322,7 @@ class LeConnectionCommands(LeControllerContext):
         )
 
     def _supply_long_term_key(self, command, key):
-        status = self.ll.supply_key(command.connection_handle, key)
+        status = self.ll.connections.supply_key(command.connection_handle, key)
         return hci.HCI_StatusAndConnectionHandleReturnParameters(
             status, command.connection_handle
         )
@@ -341,7 +345,9 @@ class LeConnectionCommands(LeControllerContext):
         See Bluetooth spec Vol 4, Part E - 7.3.93 Read Authenticated Payload Timeout
         Command
         '''
-        status, timeout_us = self.ll.authenticated_timeout(command.connection_handle)
+        status, timeout_us = self.ll.connections.authenticated_timeout(
+            command.connection_handle
+        )
         return hci.HCI_Read_Authenticated_Payload_Timeout_ReturnParameters(
             status,
             command.connection_handle,
@@ -349,7 +355,7 @@ class LeConnectionCommands(LeControllerContext):
         )
 
     def on_hci_write_authenticated_payload_timeout_command(self, command):
-        status = self.ll.set_authenticated_timeout(
+        status = self.ll.connections.set_authenticated_timeout(
             command.connection_handle,
             command.authenticated_payload_timeout
             * HCI_AUTHENTICATED_PAYLOAD_TIMEOUT_UNIT_US,
@@ -416,10 +422,10 @@ class LeConnectionCommands(LeControllerContext):
         return SUCCESS
 
     def on_hci_le_read_remote_features_command(self, command):
-        return self.ll.read_remote_features(command.connection_handle)
+        return self.ll.connections.read_remote_features(command.connection_handle)
 
     def on_hci_le_read_all_remote_features_command(self, command):
-        return self.ll.read_remote_features(
+        return self.ll.connections.read_remote_features(
             command.connection_handle, command.pages_requested
         )
 
@@ -433,10 +439,10 @@ class LeConnectionCommands(LeControllerContext):
         return self.on_hci_le_set_host_feature_command(command)
 
     def on_hci_read_remote_version_information_command(self, command):
-        return self.ll.read_remote_version(command.connection_handle)
+        return self.ll.connections.read_remote_version(command.connection_handle)
 
     def on_hci_le_connection_update_command(self, command):
-        return self.ll.request_connection_update(
+        return self.ll.connections.request_connection_update(
             command.connection_handle,
             command.connection_interval_min,
             command.connection_interval_max,
@@ -460,7 +466,7 @@ class LeConnectionCommands(LeControllerContext):
 
     def on_hci_le_subrate_request_command(self, command):
         """Request a subrate change for an ACL (Core Vol 4, Part E, 7.8.124)."""
-        return self.ll.request_subrate(
+        return self.ll.connections.request_subrate(
             command.connection_handle,
             command.subrate_min,
             command.subrate_max,
@@ -485,7 +491,7 @@ class LeConnectionCommands(LeControllerContext):
 
     def on_hci_le_connection_rate_request_command(self, command):
         """Request new connection timing (Core Vol 4, Part E, 7.8.154)."""
-        return self.ll.request_connection_rate(
+        return self.ll.connections.request_connection_rate(
             command.connection_handle, self._connection_rate_parameters(command)
         )
 
@@ -503,7 +509,7 @@ class LeConnectionCommands(LeControllerContext):
 
     def on_hci_le_frame_space_update_command(self, command):
         """Request new frame spacing (Core Vol 4, Part E, 7.8.151)."""
-        return self.ll.request_frame_space(
+        return self.ll.connections.request_frame_space(
             command.connection_handle,
             command.frame_space_min,
             command.frame_space_max,
@@ -512,7 +518,7 @@ class LeConnectionCommands(LeControllerContext):
         )
 
     def on_hci_le_remote_connection_parameter_request_reply_command(self, command):
-        status = self.ll.reply_parameters(
+        status = self.ll.connections.reply_parameters(
             command.connection_handle,
             command.interval_min,
             command.interval_max,
@@ -526,7 +532,9 @@ class LeConnectionCommands(LeControllerContext):
     def on_hci_le_remote_connection_parameter_request_negative_reply_command(
         self, command
     ):
-        status = self.ll.reject_parameters(command.connection_handle, command.reason)
+        status = self.ll.connections.reject_parameters(
+            command.connection_handle, command.reason
+        )
         return hci.HCI_StatusAndConnectionHandleReturnParameters(
             status, command.connection_handle
         )
@@ -542,17 +550,17 @@ class LeConnectionCommands(LeControllerContext):
         '''
         See Bluetooth spec Vol 4, Part E - 7.8.20 LE Read Channel Map Command
         '''
-        connection = self.ll.connection_snapshot(command.connection_handle)
+        channel_map = self.ll.connections.announced_channel_map(
+            command.connection_handle
+        )
         return hci.HCI_LE_Read_Channel_Map_ReturnParameters(
             (
                 SUCCESS
-                if connection
+                if channel_map is not None
                 else hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
             ),
             command.connection_handle,
-            (connection.parameters.channel_map if connection else 0).to_bytes(
-                LL_CHANNEL_MAP_SIZE, 'little'
-            ),
+            (channel_map or 0).to_bytes(LL_CHANNEL_MAP_SIZE, 'little'),
         )
 
     @staticmethod
@@ -578,7 +586,7 @@ class LeConnectionCommands(LeControllerContext):
         '''
         See Bluetooth spec Vol 4, Part E - 7.8.47 LE Read PHY Command
         '''
-        connection = self.ll.connection_snapshot(command.connection_handle)
+        connection = self.ll.connections.connection_snapshot(command.connection_handle)
         return hci.HCI_LE_Read_PHY_ReturnParameters(
             (
                 SUCCESS
@@ -617,7 +625,7 @@ class LeConnectionCommands(LeControllerContext):
             if command.phy_options == HCI_LE_PHY_OPTIONS_S2_PREFERRED
             else PHY_CODED_S8_FACTOR
         )
-        return self.ll.request_phy(command.connection_handle, *phys, coding)
+        return self.ll.connections.request_phy(command.connection_handle, *phys, coding)
 
     def on_hci_acl_data_packet(self, packet):
         if packet.connection_handle not in self.controller.le_connections:
@@ -632,7 +640,7 @@ class LeConnectionCommands(LeControllerContext):
             return
         if not self.acl_buffers.acquire(packet.connection_handle, len(packet.data)):
             return
-        self.ll.send_acl(
+        self.ll.connections.send_acl(
             packet.connection_handle,
             packet.pb_flag == hci.HCI_ACL_PB_CONTINUATION,
             packet.data,
@@ -640,7 +648,9 @@ class LeConnectionCommands(LeControllerContext):
         )
 
     def on_hci_read_automatic_flush_timeout_command(self, command):
-        status, timeout_us = self.ll.acl_flush_timeout(command.connection_handle)
+        status, timeout_us = self.ll.connections.acl_flush_timeout(
+            command.connection_handle
+        )
         return hci.HCI_Read_Automatic_Flush_Timeout_ReturnParameters(
             status,
             command.connection_handle,
@@ -649,7 +659,7 @@ class LeConnectionCommands(LeControllerContext):
 
     def on_hci_write_automatic_flush_timeout_command(self, command):
         status = (
-            self.ll.set_acl_flush_timeout(
+            self.ll.connections.set_acl_flush_timeout(
                 command.connection_handle,
                 command.flush_timeout * HCI_AUTOMATIC_FLUSH_TIMEOUT_UNIT_US,
             )
@@ -661,7 +671,7 @@ class LeConnectionCommands(LeControllerContext):
         )
 
     def on_hci_le_set_data_length_command(self, command):
-        status = self.ll.set_data_length(
+        status = self.ll.connections.set_data_length(
             command.connection_handle, command.tx_octets, command.tx_time
         )
         return hci.HCI_StatusAndConnectionHandleReturnParameters(

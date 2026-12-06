@@ -13,8 +13,7 @@
 # limitations under the License.
 #
 """ProcessManager: spawn each child into its own session group so cleanup can
-take down the whole process tree, log into a per-process file, and kill in
-reverse spawn order on shutdown.
+take down the whole process tree, and kill in reverse spawn order on shutdown.
 """
 
 from __future__ import annotations
@@ -22,10 +21,12 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import RLock
 from types import FrameType
+from typing import IO
 
 from ..errors import BSWorldSetupError
 from ..log import log, warn
@@ -38,8 +39,6 @@ class Proc:
     name: str
     popen: subprocess.Popen
     log_path: Path
-    log_fh: object  # file object kept alive while the child runs
-    owns_log_fh: bool = True
 
     @property
     def pid(self) -> int:
@@ -52,6 +51,7 @@ class Proc:
 @dataclass
 class ProcessManager:
     procs: list[Proc] = field(default_factory=list)
+    _lock: RLock = field(default_factory=RLock, init=False, repr=False, compare=False)
     _signals_installed: bool = False
     _signal_handler: SignalHandler | None = field(default=None, init=False, repr=False)
     _previous_signal_handlers: dict[signal.Signals, SignalHandler] = field(
@@ -65,19 +65,13 @@ class ProcessManager:
         *,
         cwd: Path,
         log_dir: Path,
-        stdin: int | None = None,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        log_fh: object | None = None,
+        log_fh: IO,
         env: dict[str, str] | None = None,
-        pass_fds: Sequence[int] = (),
     ) -> Proc:
-        """Spawn a background process.
+        """Spawn a background process with stdout and stderr on ``log_fh``.
 
-        stdout/stderr can be pre-opened fds, such as a FIFO write end;
-        if omitted, stdout+stderr are redirected into log_fh directly.
-        pass_fds keeps further descriptors open in the child, at the same
-        numbers.
+        The caller owns ``log_fh``. On an unexpected exit, cleanup reports the
+        tail of ``<log_dir>/<name>.log``.
         """
         if not Path(cmd[0]).exists():
             raise BSWorldSetupError(f"missing executable: {cmd[0]}")
@@ -87,59 +81,41 @@ class ProcessManager:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"{name}.log"
 
-        owns_log_fh = False
-        if log_fh is None:
-            log_fh = open(log_path, "w", buffering=1)
-            owns_log_fh = True
-            if stdout is None:
-                stdout = log_fh
-            if stderr is None:
-                stderr = subprocess.STDOUT
-
         argv = [str(c) for c in cmd]
         log(f"spawn {name}: {' '.join(argv)} (cwd={cwd})")
         log(f"    log -> {log_path}")
 
-        try:
+        # Start and register the child as one step: a cleanup in another
+        # thread meanwhile waits for it, and then stops this child too.
+        with self._lock:
             popen = subprocess.Popen(
                 argv,
                 cwd=str(cwd),
-                stdin=stdin if stdin is not None else subprocess.DEVNULL,
-                stdout=stdout,
-                stderr=stderr,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
                 start_new_session=True,
                 close_fds=True,
-                pass_fds=pass_fds,
                 env=env,
             )
-        except Exception:
-            if owns_log_fh:
-                try:
-                    log_fh.close()
-                except Exception:
-                    pass
-            raise
+            proc = Proc(name=name, popen=popen, log_path=log_path)
+            self.procs.append(proc)
         log(f"    pid={popen.pid}")
-
-        proc = Proc(
-            name=name,
-            popen=popen,
-            log_path=log_path,
-            log_fh=log_fh,
-            owns_log_fh=owns_log_fh,
-        )
-        self.procs.append(proc)
         return proc
 
     def stop(self, proc: Proc) -> None:
         """Stop one owned process while keeping other PHY participants alive."""
-        if proc not in self.procs:
-            return
+        # Claim the child before blocking on its exit. Signal cleanup may
+        # run on the main thread while the guest's thread stops this child.
+        with self._lock:
+            try:
+                self.procs.remove(proc)
+            except ValueError:
+                return
         self._report_exit(proc)
         if proc.alive():
             self._kill_session(proc.pid, signal.SIGKILL)
-        self._wait_and_close(proc)
-        self.procs.remove(proc)
+        self._wait(proc)
 
     def _report_exit(self, proc: Proc) -> None:
         rc = proc.popen.poll()
@@ -148,16 +124,11 @@ class ProcessManager:
             self._dump_tail(proc, lines=20)
 
     @staticmethod
-    def _wait_and_close(proc: Proc) -> None:
+    def _wait(proc: Proc) -> None:
         try:
             proc.popen.wait(timeout=5)
         except subprocess.TimeoutExpired:
             warn(f"{proc.name}: process did not exit after SIGKILL")
-        if proc.owns_log_fh:
-            try:
-                proc.log_fh.close()
-            except Exception as exc:
-                warn(f"{proc.name}: failed to close log file: {exc}")
 
     def _dump_tail(self, proc: Proc, *, lines: int) -> None:
         try:
@@ -172,20 +143,22 @@ class ProcessManager:
             log(line.rstrip("\n"), tag=proc.name)
 
     def cleanup(self) -> None:
-        if not self.procs:
+        with self._lock:
+            procs = self.procs
+            self.procs = []
+        if not procs:
             return
-        for proc in self.procs:
+        for proc in procs:
             self._report_exit(proc)
-        living = sum(1 for proc in self.procs if proc.alive())
+        living = sum(1 for proc in procs if proc.alive())
         if living:
             log(f"stopping {living} background process(es)")
-        for proc in reversed(self.procs):
+        for proc in reversed(procs):
             if proc.alive():
                 log(f"    kill {proc.name} (pid={proc.pid})")
                 self._kill_session(proc.pid, signal.SIGKILL)
-        for proc in self.procs:
-            self._wait_and_close(proc)
-        self.procs.clear()
+        for proc in procs:
+            self._wait(proc)
 
     @staticmethod
     def _kill_session(pid: int, sig: int) -> None:

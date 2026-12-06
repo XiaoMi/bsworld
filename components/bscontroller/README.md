@@ -4,7 +4,7 @@ BSController is a software Bluetooth LE Controller for developing and testing Ho
 
 ## Install the Python package
 
-Follow the [BS2G4PHY native build guide](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#build-the-native-phy) and build the additional `multiatt` target for `bscontroller serve`, the samples, and the RF tests.
+Follow the [BS2G4PHY native build guide](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#build-the-native-phy) and build the additional `multiatt` target for the samples and the RF tests.
 
 Install BSController from PyPI in your project environment.
 
@@ -16,33 +16,20 @@ python -m pip install bscontroller
 
 See [Develop from source](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#develop-from-source) to install a repository checkout.
 
-## Verify the installation
+## Serve HCI to other processes
 
-The HCI Reset sample starts a Controller on the native PHY, sends an H4 command over a Unix socket, and checks the Command Complete response.
+The serve sample starts a BabbleSim PHY and serves H4 HCI on a Unix socket, for a Host in another process. Point the Host at the socket path. Each Controller bridges its socket to the Host transport on its own loop, and reads the socket every simulated millisecond.
 
-Download [hci_reset.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/hci_reset.py) or use `samples/hci_reset.py` from the source distribution. Run it with `BSIM_OUT_PATH` set to the BabbleSim build.
-
-```sh
-export BSIM_OUT_PATH=/path/to/babblesim/build
-python hci_reset.py
-```
-
-```text
-HCI Reset Command Complete: 04 0e 04 01 03 0c 00
-```
-
-## Standalone Controller
-
-`bscontroller serve` starts a BabbleSim PHY and exposes H4 HCI on a Unix socket. Point the Host at the socket path. Set `BSIM_OUT_PATH` to your BabbleSim build or pass `--bsim-dir`. Without either, `serve` exits with status 1.
+Download [serve.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/serve.py) or use `samples/serve.py` from the source distribution. Set `BSIM_OUT_PATH` to your BabbleSim build or pass `--bsim-dir`. Without either, it exits with status 1.
 
 ```sh
 export BSIM_OUT_PATH=/path/to/babblesim/build
-bscontroller serve --hci-socket /tmp/radio.sock
+python serve.py --hci-socket /tmp/radio.sock
 ```
 
 Pass multiple paths to `--hci-socket`, such as `--hci-socket /tmp/radio0.sock /tmp/radio1.sock`, to run Controllers on a shared PHY. Each socket gets its own Controller, named `hci0`, `hci1`, and so on. Public addresses increment from `--address`, which defaults to `F0:F1:F2:F3:F4:01`.
 
-Each socket accepts one Host connection. When that Host disconnects, its Controller stops and removes the socket. `serve` exits after the last Controller stops. To reconnect a Host, start `serve` again. If a socket path already exists, `serve` exits with status 1.
+Each socket accepts one Host connection, which ends when that Host disconnects. `serve.py` exits once every Host has disconnected, and removes the sockets. To reconnect a Host, start `serve.py` again. If a socket path already exists, it exits with status 1.
 
 `--log-dir` receives the PHY log `phy.log` and defaults to `/tmp/<sim-id>`. `--sim-id` names the simulation and defaults to `bscontroller_` followed by 12 random hex digits. Add [`--capture-air`](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#hci-and-radio-captures) to also record HCI and radio traffic there.
 
@@ -54,10 +41,10 @@ Simulation time advances as fast as the machine allows by default. For a Host th
 
 ```sh
 sudo apt-get install -y bluez socat
-bscontroller serve --hci-socket /tmp/radio0.sock /tmp/radio1.sock --realtime
+python serve.py --hci-socket /tmp/radio0.sock /tmp/radio1.sock --realtime
 ```
 
-Once `serve` lists both sockets, use `socat` to create a pseudo-terminal for each socket, then attach each terminal as an HCI UART device with BlueZ's `btattach`. Run each command in its own terminal.
+Once `serve.py` lists both sockets, use `socat` to create a pseudo-terminal for each socket, then attach each terminal as an HCI UART device with BlueZ's `btattach`. Run each command in its own terminal.
 
 ```sh
 socat PTY,link=/tmp/bscontroller-tty0,rawer UNIX-CONNECT:/tmp/radio0.sock
@@ -66,7 +53,7 @@ sudo btattach -B "$(readlink -f /tmp/bscontroller-tty0)" -P h4
 sudo btattach -B "$(readlink -f /tmp/bscontroller-tty1)" -P h4
 ```
 
-Each `btattach` registers one Controller as an adapter with the running `bluetoothd`. Start `bluetoothctl` and enter these commands to advertise from the second Controller and scan from the first. BlueZ may number the adapters differently from `serve`, so select them by address. Stopping `socat` closes the socket connection and stops that Controller.
+Each `btattach` registers one Controller as an adapter with the running `bluetoothd`. Start `bluetoothctl` and enter these commands to advertise from the second Controller and scan from the first. BlueZ may number the adapters differently from `serve.py`, so select them by address. Stopping `socat` closes that socket connection.
 
 ```text
 list
@@ -80,30 +67,31 @@ scan le
 
 ## Using BSController from Python
 
-Create one `RadioController` per Host while a `SimulationEventLoop` is running, then run the Host inside `async with RadioSession(simulation, controllers):` with a `bs2g4phy.PhySimulation`. On entry the session starts the PHY and the Controllers. On exit it stops them. [hci_reset.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/hci_reset.py) is a complete example. `RadioController(name, public_address='00:00:00:00:00:00', ...)` takes these parameters, all keyword-only after `public_address`.
+Create one `RadioController` per Host and a `bs2g4phy.PhySimulation`, then enter `with RadioSession(simulation, controllers) as session:`. Entry starts the PHY and the Controllers, and exit stops them; both block on wall time. In between, `session.run(main)` runs `main()` on a `SimulationEventLoop` on the session clock, a `bsclock.BabbleSimClock`.
+
+Each Host runs in its Controller's thread. `main()` reaches that thread with `await controller.call(function, *args)`, which runs a coroutine on the Controller's loop and returns its result, and `post(function, *args)`, which queues a plain call; there the Host uses `port = await controller.host_port()` and `connection = port.attach(host_sink)`. Send complete H4 packets with `connection.on_packet(packet)` and detach with `connection.close()`. The [Bumble Host samples](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#bumble-host-samples) work this way. To serve a Host in another process, bridge a socket to `host_port()` on the Controller's loop, as [serve.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/serve.py) does. `RadioController(name, public_address='00:00:00:00:00:00', ...)` takes these parameters, all keyword-only after `public_address`.
 
 | Parameter | Use |
 | --- | --- |
 | `name` | Name used in logs and to select the `controllers` entry of a [configuration](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#configuration). |
 | `public_address` | Public address in `AA:BB:CC:DD:EE:FF` format. Give each Controller a distinct address. |
-| `hci_socket` | Unix-socket path for an external H4 Host. Omit it to exchange H4 packets in-process through `set_packet_sink()` and `on_packet()`. |
 | `hci_snoop_file`, `rf_pcap_file`, `ellisys_capture` | Capture outputs. See [HCI and Radio Captures](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#hci-and-radio-captures). |
 | `config` | A `ControllerConfig`, a configuration mapping, or a JSON file path. `None` selects the built-in defaults. |
-| `max_step_us`, `tx_filter` | Positive maximum idle clock step (default 1,000 µs), and an optional `Callable[[bytes], bytes]` that replaces each outgoing PDU before CRC generation, transmission and capture. |
+| `inbox_poll_us` | The inbox poll period, a positive integer in simulation microseconds. The Controller reads input from other threads once per period, so the period bounds that input's latency, and no wait for the PHY lasts longer. The default is 100,000 µs (`DEFAULT_INBOX_POLL_US`); `serve.py` uses 1,000 µs for Hosts in other processes. |
 
 ### Bumble Host samples
 
-Follow the [sample setup](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller/samples#run-a-sample), then run `python -m samples.advertise_scan` from the same directory to start an advertiser and an observer, each on its own Controller. The [sample guide](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller/samples) also covers GATT, periodic advertising, ISO, and concurrent roles.
+Follow the [sample setup](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller/samples#run-a-sample), then run `python -m samples.advertise_scan` from the same directory to start an advertiser and an observer, each on its own Controller. The [sample guide](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller/samples) also covers GATT, multiple connections, periodic advertising, ISO, and connection procedures.
 
 ### Advanced use
 
-The docstrings describe the lower-level APIs. `RadioController` covers the in-process H4 transport, `start()`, `close()`, `terminated`, and topologies that reserve PHY endpoints themselves. `RadioSession` covers endpoint reservation and Host clock binding (`with_clock`). `ControllerConfig` documents `merged()`, `from_mapping()`, `load()`, `resolve()` and `template()`, and `EllisysCapture` its lifetime. `bscontroller.hci` holds the HCI packet classes, `H4Parser`, `LeFeature` and `LeFeatureMask`. `Radio`, `Phy` and `Received` form the Link Layer's radio interface. `SimulationEventLoop` is the BSClock event loop, described in the [BSClock API Reference](https://github.com/XiaoMi/bsworld/tree/main/components/bsclock#api-reference).
+The docstrings describe the lower-level APIs. `RadioController` covers the in-thread Host (`host_port()`, `call()` and `post()`), the blocking `start()` and `close()`, and topologies that reserve PHY endpoints themselves. A Host in the Controller's thread keeps its timers during a long TX or RX: the PHY pauses the transaction at the Host's next timer, and HCI the Host sends there reaches the Controller at once. `RadioSession` covers endpoint reservation, the Host clock and `run(max_idle_step_us=...)`. Topologies with a preallocated layout can pass `controller_endpoints` and `clock_endpoint`. `bscontroller.hci` holds the HCI packet classes, `H4Parser`, `LeFeature` and `LeFeatureMask`.
 
 ## HCI and radio captures
 
-Run `bscontroller serve` with `--capture-air --log-dir /tmp/bscontroller` to save HCI and radio captures for each Controller and a shared Ellisys trace. From Python, set `hci_snoop_file` and `rf_pcap_file` on each `RadioController`, and pass one `EllisysCapture(path)` as `ellisys_capture` to each Controller whose transmissions belong in the shared trace. Close the `EllisysCapture` after the Controllers stop, for example after leaving `RadioSession`. All capture timestamps use simulation time.
+Run `serve.py` with `--capture-air --log-dir /tmp/bscontroller` to save HCI and radio captures for each Controller and a shared Ellisys trace. From Python, set `hci_snoop_file` and `rf_pcap_file` on each `RadioController`, and pass one `EllisysCapture(path)` as `ellisys_capture` to each Controller whose transmissions belong in the shared trace. Close the `EllisysCapture` after the Controllers stop, for example after leaving `RadioSession`. All capture timestamps use simulation time.
 
-| File from `serve` | Format and contents |
+| File from `serve.py` | Format and contents |
 |---|---|
 | `hciN.btsnoop` | BTSnoop v1 with H4 datalink type 1002. Records each HCI packet with its length and direction. Open it with [Wireshark](https://www.wireshark.org/) or `btmon -r`. |
 | `radioN.pcapng` | PCAPNG with Bluetooth LE Link Layer records and a radio pseudo-header. Holds the Controller's transmissions and the packets the PHY returned while it was receiving, each marked inbound or outbound, with CRC status and, for received packets, RSSI. Open it with Wireshark. |
@@ -156,7 +144,7 @@ All ACL connections share the ACL buffers, and all ISO streams share a separate 
 
 When scan duplicate filtering is enabled, the limit counts advertising and scan-response records separately. At capacity, a new record evicts the least recently seen entry.
 
-Use `defaults` for settings shared by all Controllers and `controllers` for overrides by Controller name. `serve` names its Controllers `hci0`, `hci1`, and so on.
+Use `defaults` for settings shared by all Controllers and `controllers` for overrides by Controller name. `serve.py` names its Controllers `hci0`, `hci1`, and so on.
 
 ```json
 {
@@ -167,11 +155,11 @@ Use `defaults` for settings shared by all Controllers and `controllers` for over
 
 Keys accept camelCase and snake_case, and values must be integers. Settings in `defaults` override the built-in values, and `controllers.<name>` overrides the shared settings for that Controller. `ControllerConfig.load()` and `ControllerConfig.from_mapping()` also accept keyword overrides with the highest priority. An unknown key or invalid value logs a warning and keeps the previous value for that key.
 
-Export the built-in defaults to a file, edit it and pass it to `serve`.
+Export the built-in defaults to a file, edit it and pass it to `serve.py`.
 
 ```sh
-bscontroller config > bsc.json        # every default, ready to edit
-bscontroller serve --hci-socket /tmp/radio0.sock /tmp/radio1.sock --config bsc.json
+python -c 'from bscontroller import ControllerConfig; print(ControllerConfig.template())' > bsc.json
+python serve.py --hci-socket /tmp/radio0.sock /tmp/radio1.sock --config bsc.json
 ```
 
 From Python, pass the file path, an equivalent mapping or a `ControllerConfig` as `config`, for example `RadioController('hci0', 'F0:F1:F2:F3:F4:01', config='bsc.json')`. A file or mapping applies the `controllers` entry matching the Controller name. Direct construction with snake_case fields, such as `ControllerConfig(max_connections=2)`, raises `ValueError` for an invalid value.
@@ -259,7 +247,7 @@ The HCI layer exchanges packets with the Host. The Link Layer implements the Con
 
 The Link Layer has separate managers for advertising, scanning, initiating connections, synchronization, ACL connections, and isochronous groups. Each ACL connection keeps its own control-procedure state, encryption state and event executor. A single scheduler coordinates radio use across the roles. BSController computes LE channel frequencies, frame bounds, airtime and CRCs. The BabbleSim adapter passes the radio parameters to `bs2g4phy`, which handles FIFO I/O, native receive statuses and the two modem transactions used for LE Coded PHY.
 
-Each `RadioController` owns a worker thread with its own event loop and PHY connection. In socket mode, its `H4Server` opens the Unix socket and frames the byte stream into H4 packets. The worker begins processing Host commands once its radio has synchronized with the PHY. `PhySimulation` allocates device IDs and manages the native PHY and interference processes. `RadioSession` coordinates the Controller workers and reserves a time-only PHY participant when it manages the Host clock.
+Each `RadioController` owns a worker thread with its own event loop and PHY connection, and its Host runs on that loop. The worker begins processing Host commands once its radio has synchronized with the PHY. `PhySimulation` allocates device IDs and manages the native PHY and interference processes. `RadioSession` coordinates the Controller workers and reserves a time-only PHY participant for the Host clock.
 
 The PHY grants execution to one participant at a time. BSClock exposes PHY timestamps as asyncio seconds. See [Run a simulation](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#run-a-simulation) for device allocation and grant order, and the BS2G4PHY [Advanced use](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#advanced-use) section for the lower-level PHY APIs.
 

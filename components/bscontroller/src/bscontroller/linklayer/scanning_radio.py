@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING
 
 from bscontroller.address import Address, AddressType
@@ -68,26 +69,44 @@ class _Observation:
 async def receive_scan_event(link: RadioLink, event: ScanEvent) -> None:
     """Execute a prepared window without deciding the scanning role's lifetime."""
     if event.channel is None:
-        await link.advance_idle_to_us(event.end_us)
+        await link.idle_toward_us(event.end_us)
         return
     # A single RX can serve both scanning and periodic sync acquisition. Each
     # recipient must still own its request when the primary or auxiliary PDU arrives.
+    scanning, synchronization = link.roles.scanning, link.roles.synchronization
+    initiator = event.initiator
     scanner = link.scan
     sync = link.sync if scanner is not None else None
+    primary_initiator = scanning.primary_initiator
+
+    def wanted() -> bool:
+        """Keep receiving while the selected role still uses this window.
+
+        A scan or primary initiation that starts after the slice was planned
+        changes the plan.
+        """
+        if initiator is not None:
+            return scanning.current(initiator) and (
+                link.scan is None or link.scan is scanner
+            )
+        return scanning.primary_initiator is primary_initiator and (
+            (scanner is not None and scanning.current(scanner))
+            or (sync is not None and synchronization.acquiring(sync))
+        )
+
     packet = await link.radio.receive(
         event.channel,
         event.end_us,
         phy=event.phy,
-        deadline_us=link.resource.deadline_us,
+        deadline_us=link.resource.grant.deadline_us,
+        wanted=wanted,
+        interrupt_at_us=link.resource.grant.interrupt_at_us,
     )
-    if not packet or not packet.pdu:
+    if not packet or not packet.pdu or not wanted():
         return
-    initiator = event.initiator
-    if initiator is not None and initiator is not link.initiating:
-        return
-    if scanner is not link.scan:
+    if scanner is not None and not scanning.current(scanner):
         scanner = None
-    if sync is not link.sync:
+    if sync is not None and not synchronization.acquiring(sync):
         sync = None
     if packet.pdu[0] & PDU_ADV_TYPE_MASK in (
         AdvertisingPduType.ADV_EXT_IND,
@@ -142,7 +161,8 @@ async def scan_packet(
     # Monitoring is independent of the scanner's Filter Accept List
     # (Core Vol 6, Part B, 4.4.3.8).
     link.monitoring.received(identity, packet.rssi)
-    if link.scan is not scan or (
+    scanning = link.roles.scanning
+    if not scanning.current(scan) or (
         scan.filter_policy & ScanningFilterPolicy.FILTER_ACCEPT_LIST
         and identity not in link.accept_list
     ):
@@ -185,7 +205,7 @@ async def scan_packet(
         None,
     )
     if (
-        link.scan is not scan
+        not scanning.current(scan)
         or not scan.active
         or pdu[0] & PDU_ADV_TYPE_MASK
         not in (AdvertisingPduType.ADV_IND, AdvertisingPduType.ADV_SCAN_IND)
@@ -206,13 +226,14 @@ async def scan_packet(
             identity,
         )
         request = scan_request(scan.address, address)
-        end_us = await link.transmit(channel, request, start_us=start_us)
-        if link.scan is not scan:
+        wanted = partial(scanning.current, scan)
+        end_us = await link.transmit(channel, request, start_us=start_us, wanted=wanted)
+        if end_us is None:
             return
         response = await link.receive_response(
-            channel, end_us, deadline_us=link.resource.deadline_us
+            channel, end_us, deadline_us=link.resource.grant.deadline_us, wanted=wanted
         )
-        if link.scan is not scan:
+        if not wanted():
             return
         success = bool(
             response
@@ -261,6 +282,7 @@ async def scan_extended(
         return
     decision = primary.kind == AdvertisingPduType.ADV_DECISION_IND
     primary_addresses_valid = decision or (not primary.mode and packet.phy == Phy.LE_1M)
+    scanning, synchronization = link.roles.scanning, link.roles.synchronization
     primary_identity = None
     if (
         initiator is None
@@ -276,22 +298,35 @@ async def scan_extended(
             # A valid addressed primary PDU is an observation even if its
             # auxiliary PDU is missed (Vol 6, Part B, 4.4.3.8).
             link.monitoring.received(primary_identity, packet.rssi)
-            if link.scan is not scan and (sync is None or sync is not link.sync):
+            if not scanning.current(scan) and (
+                sync is None or not synchronization.acquiring(sync)
+            ):
                 return
+
+    def wanted() -> bool:
+        """Whether a role still follows this primary PDU."""
+        return (
+            (initiator is not None and scanning.current(initiator))
+            or (scan is not None and scanning.current(scan))
+            or (sync is not None and synchronization.acquiring(sync))
+        )
+
     ext, received, channel = primary, packet, None
     if primary.aux_ptr:
         channel = primary.aux_ptr.channel
-        received = await follow_auxiliary(link.radio, link.resource, packet, primary)
+        received = await follow_auxiliary(
+            link.radio, link.resource.grant, packet, primary, wanted=wanted
+        )
         if received is None:
             return
-        if initiator is not None and initiator is not link.initiating:
+        if initiator is not None and not scanning.current(initiator):
             return
-        if scan is not link.scan:
+        if scan is not None and not scanning.current(scan):
             scan = None
         if (
             initiator is None
             and scan is None
-            and (sync is None or sync is not link.sync)
+            and (sync is None or not synchronization.acquiring(sync))
         ):
             return
         ext = _decode_auxiliary(link, primary, received, primary_addresses_valid)
@@ -341,13 +376,21 @@ async def scan_extended(
         return
     sid = ext.adi >> PDU_ADV_ADI_DID_BITS if ext.adi is not None else None
     info = ext.sync_info
-    if sync is not None and link.sync is sync and info is not None and sid is not None:
-        link.roles.synchronization.acquired(
+    # A zero offset leaves the information incomplete; wait for a later
+    # advertisement (Vol 6, Part B, 4.4.3.4).
+    if (
+        sync is not None
+        and synchronization.acquiring(sync)
+        and info is not None
+        and info.offset_us
+        and sid is not None
+    ):
+        synchronization.acquired(
             SyncInfoReceived(identity, sid, info, received, address, ext.acad)
         )
     if (
         scan is None
-        or link.scan is not scan
+        or not scanning.current(scan)
         or (
             scan.filter_policy & ScanningFilterPolicy.FILTER_ACCEPT_LIST
             and identity not in link.accept_list
@@ -458,19 +501,16 @@ async def _report_advertisement(
 ) -> None:
     """Report the received advertisement and any response to an active scan."""
     ext, channel = observed.pdu, observed.channel
-
-    def scanning():
-        return link.scan is scan
-
+    wanted = partial(link.roles.scanning.current, scan)
     advertisement = await collect_chain(
         link.radio,
-        link.resource,
+        link.resource.grant,
         observed.packet,
         ext,
-        is_current=scanning,
+        wanted=wanted,
         primary_tx_power=observed.primary_tx_power,
     )
-    if not scanning():
+    if not wanted():
         return
     if target is not None:
         target = link.privacy.report_target(
@@ -502,7 +542,7 @@ async def _report_advertisement(
 
     report(observed.packet, advertisement)
     if (
-        not scanning()
+        not wanted()
         or not scan.active
         or ext.mode != AdvertisingMode.SCANNABLE
         or not target_matches
@@ -515,9 +555,9 @@ async def _report_advertisement(
     if result is not None:
         packet, response = result
         response_data = await collect_chain(
-            link.radio, link.resource, packet, response, is_current=scanning
+            link.radio, link.resource.grant, packet, response, wanted=wanted
         )
-        if scanning():
+        if wanted():
             report(packet, response_data, response=True)
 
 
@@ -536,18 +576,25 @@ async def _request_scan_response(
     scan.address = link.privacy.local_address(
         scan.own_address_type, scan.identity_address or scan.address, identity
     )
+
+    wanted = partial(link.roles.scanning.current, scan)
     end_us = await link.transmit(
         channel,
         scan_request(scan.address, address),
         start_us=start_us,
         phy=received.phy,
+        wanted=wanted,
     )
-    if link.scan is not scan:
+    if end_us is None:
         return None
     response = await link.receive_response(
-        channel, end_us, received.phy, deadline_us=link.resource.deadline_us
+        channel,
+        end_us,
+        received.phy,
+        deadline_us=link.resource.grant.deadline_us,
+        wanted=wanted,
     )
-    if link.scan is not scan:
+    if not wanted():
         return None
     try:
         rsp = ExtendedPdu.decode(response.pdu) if response else None

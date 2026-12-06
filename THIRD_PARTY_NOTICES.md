@@ -27,7 +27,7 @@ BSWorld uses the upstream BabbleSim sources with each component's license files.
 ## Bumble
 
 - Source: https://github.com/google/bumble
-- Usage: Python Bluetooth Host stack for [Bumble test peers](tests/integration/uml/bumble_peer.py) and [BSController samples](components/bscontroller/samples/README.md)
+- Usage: Python Bluetooth Host stack for [BSWorld's Bumble Hosts](src/bsworld/bumble.py), [Bumble test peers](tests/integration/uml/bumble_peer.py) and [BSController samples](components/bscontroller/samples/README.md)
 - License: Apache License 2.0
 
 BSWorld uses Bumble's public Python and HCI transport APIs.

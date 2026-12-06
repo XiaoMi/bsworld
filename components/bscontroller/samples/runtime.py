@@ -1,7 +1,14 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Start a BabbleSim PHY and connect each sample Host to its Controller."""
+"""Start a BabbleSim PHY and run a Bumble Host program on each Controller.
+
+Each Host works like a device of its own. Its program runs in its
+Controller's thread as ``program(device, addresses)``: ``device`` is its
+Bumble ``Device``, ``addresses`` maps each device name to its public address,
+and the devices work together only over the air. The launcher starts every
+program at once and prints what each returns.
+"""
 
 import argparse
 import asyncio
@@ -9,20 +16,37 @@ import json
 import sys
 import uuid
 from contextlib import AsyncExitStack, ExitStack
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from bs2g4phy import ChannelAttenuation, PhySimulation
 from bumble.device import Device
 from bumble.hci import Address
-from bumble.transport import open_transport
+from bumble.host import Host as BumbleHost
 
-from bscontroller import (
-    EllisysCapture,
-    RadioController,
-    RadioSession,
-    SimulationEventLoop,
-)
+from bscontroller import EllisysCapture, RadioController, RadioSession
+
+
+async def _power_on(name, controller):
+    port = await controller.host_port()
+    host = BumbleHost()
+    device = Device(name=name, address=Address(controller.public_address), host=host)
+    connection = port.attach(host)
+    host.set_packet_sink(connection)
+    try:
+        await device.power_on()
+    except BaseException:
+        connection.close()
+        raise
+    return device, connection
+
+
+async def _power_off(device, connection):
+    try:
+        await device.power_off()
+    finally:
+        connection.close()
 
 
 def positive_int(value):
@@ -47,18 +71,17 @@ def argument_parser(description):
     return parser
 
 
-async def _run(scenario, names, args, sim_id, log_dir, socket_dir, capture):
+def _run(programs, args, sim_id, log_dir, capture):
     controllers = [
         RadioController(
             name,
             f'F0:F1:F2:{index >> 16 & 255:02X}:'
             f'{index >> 8 & 255:02X}:{index & 255:02X}',
-            hci_socket=socket_dir / f'{index}.sock',
             hci_snoop_file=log_dir / f'{name}.snoop',
             rf_pcap_file=log_dir / f'{name}.pcapng' if capture else None,
             ellisys_capture=capture,
         )
-        for index, name in enumerate(names, 1)
+        for index, name in enumerate(programs, 1)
     ]
     simulation = PhySimulation(
         sim_id,
@@ -76,46 +99,57 @@ async def _run(scenario, names, args, sim_id, log_dir, socket_dir, capture):
                 'hci': f'{name}.snoop',
                 'radio': f'{name}.pcapng',
             }
-            for name, (endpoint, controller) in zip(names, session.controllers)
+            for name, (endpoint, controller) in zip(programs, session.controllers)
         ]
         (log_dir / 'devices.json').write_text(
             json.dumps(
                 {
                     'sim_id': sim_id,
-                    'clock_dev_id': simulation.clock_dev_id,
+                    'clock_dev_id': session.clock.dev_id,
                     'devices': devices_info,
                 },
                 indent=2,
             )
             + '\n'
         )
-    async with AsyncExitStack() as stack:
-        await stack.enter_async_context(session)
-        async with asyncio.timeout(args.timeout):
-            devices = {}
-            for name, controller in zip(names, controllers):
-                transport = await stack.enter_async_context(
-                    await open_transport(f'unix:{controller.hci_socket}')
-                )
-                device = Device.with_hci(
-                    name,
-                    Address(controller.public_address),
-                    transport.source,
-                    transport.sink,
-                )
-                stack.push_async_callback(device.power_off)
-                await device.power_on()
-                devices[name] = device
-            result = await scenario(devices)
-            if capture:
-                (log_dir / 'result.json').write_text(
-                    json.dumps(result, indent=2) + '\n'
-                )
-            print(json.dumps(result, sort_keys=True))
+    with session:
+        session.run(partial(_main, programs, controllers, args, log_dir, capture))
 
 
-def run(scenario, names, args):
-    """Run one finite example with actual Hosts and radios; clean up on failure."""
+async def _main(programs, controllers, args, log_dir, capture):
+    addresses = {
+        name: Address(controller.public_address, Address.PUBLIC_DEVICE_ADDRESS)
+        for name, controller in zip(programs, controllers)
+    }
+    async with AsyncExitStack() as stack, asyncio.timeout(args.timeout):
+        devices = []
+        for name, controller in zip(programs, controllers):
+            device, connection = await controller.call(_power_on, name, controller)
+            stack.push_async_callback(controller.call, _power_off, device, connection)
+            devices.append(device)
+        calls = [
+            controller.call(program, device, addresses)
+            for program, controller, device in zip(
+                programs.values(), controllers, devices
+            )
+        ]
+        try:
+            results = await asyncio.gather(*calls)
+        finally:
+            # A failed program ends the others before their Devices power off.
+            for call in calls:
+                call.cancel()
+    result = {
+        name: value for name, value in zip(programs, results) if value is not None
+    }
+    if capture:
+        (log_dir / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(result, sort_keys=True))
+
+
+def run(programs, args):
+    """Run each Host's program, ``{name: program}``, on actual radios; clean up
+    on failure."""
     sim_id = f'bscontroller_{Path(sys.argv[0]).stem}_{uuid.uuid4().hex[:12]}'
     with ExitStack() as resources:
         temporary = Path(
@@ -128,11 +162,10 @@ def run(scenario, names, args):
             if args.log_dir
             else None
         )
-        with asyncio.Runner(loop_factory=SimulationEventLoop) as runner:
-            runner.run(_run(scenario, names, args, sim_id, log_dir, temporary, capture))
+        _run(programs, args, sim_id, log_dir, capture)
         if args.log_dir:
             print(f'Logs: {log_dir}')
 
 
-def main(scenario, names, description):
-    run(scenario, names, argument_parser(description).parse_args())
+def main(programs, description):
+    run(programs, argument_parser(description).parse_args())

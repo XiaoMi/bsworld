@@ -77,7 +77,7 @@ async def open_uml_guest(
 ) -> UmlGuest:
     """Boot a guest on a started topology and wait for its root console."""
     kernel, rootfs = _artifacts()
-    guest = stack.enter_context(
+    guest = await stack.enter_async_context(
         UmlGuest(
             topo,
             controller,

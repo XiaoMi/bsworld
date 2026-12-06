@@ -18,6 +18,7 @@ from tests.qualification.cases import (
 from tests.qualification.iso import (
     BigTrain,
     FramedSource,
+    IsoSource,
     acquire_broadcaster,
     acquire_periodic_receiver,
     acquire_receiver,
@@ -29,6 +30,7 @@ from tests.qualification.iso import (
     terminate_broadcaster,
     valid_identity,
 )
+from tests.qualification.packets import airtime_us
 
 
 async def broadcast_setup(tester, *, encrypted):
@@ -78,28 +80,29 @@ async def broadcast_setup(tester, *, encrypted):
         complete.phy,
     ) == (3, 1, 0, 3, 32, 1)
     assert big.nse == 3 and big.bn == 1 and big.irc == 3 and not big.pto
-    mpt = big.phy.airtime_us(2 + big.max_pdu + (4 if encrypted else 0))
+    mpt = airtime_us(big.phy, 2 + big.max_pdu + (4 if encrypted else 0))
     assert big.sub_interval >= mpt + 150
     assert (big.nse - 1) * big.sub_interval + mpt + 150 <= big.interval_us
     empty, control = await big.receive(tester)
     assert control is None and all(not data for _, data in empty.values())
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    buffers = await tester.ut.command(
+        hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(big,)
+    )
     assert buffers.iso_data_packet_length == 251
     handle = complete.connection_handle[0]
-    await data_path(tester, handle, 0)
+    await data_path(tester, handle, 0, serving=(big,))
     big.align(tester.radio.now_us)
     generator = random.Random(17)
     matches = 0
     for sequence in range(50):
         data = generator.randbytes(32)
-        tester.send(bytes(iso_packet(handle, sequence, data)))
-        payloads, control = await big.receive(tester)
-        assert control is None
-        matches += payloads.get((1, (big.counter - 1) * big.bn)) == (0, data)
+        tester.ut.send(bytes(iso_packet(handle, sequence, data)))
+        event = await big.sdu_event(tester, check=_no_control)
+        matches += event.payloads.get((1, event.counter * big.bn)) == (0, data)
     assert matches >= 48
     completed = 0
     while (
-        event := tester.take(
+        event := tester.ut.take(
             lambda value: isinstance(value, hci.HCI_Number_Of_Completed_Packets_Event)
         )
     ) is not None:
@@ -111,6 +114,10 @@ async def broadcast_setup(tester, *, encrypted):
             if stream == handle
         )
     assert completed == 50
+
+
+def _no_control(event):
+    assert event.control is None
 
 
 async def _send_event(tester, peer, payloads, **options):
@@ -125,7 +132,7 @@ async def _received_sdus(tester, peer, handle):
     await tester.wait(max(0, next_anchor - tester.radio.now_us - 1))
     packets = []
     while (
-        packet := tester.take(lambda p: isinstance(p, hci.HCI_IsoDataPacket))
+        packet := tester.ut.take(lambda p: isinstance(p, hci.HCI_IsoDataPacket))
     ) is not None:
         assert packet.connection_handle == handle and packet.packet_status_flag in (
             0,
@@ -195,13 +202,14 @@ async def receiver_setup(tester, *, encrypted):
         )
         assert synchronized.status == 0
         handle = synchronized.connection_handle[0]
-        await tester.command(
+        await tester.ut.command(
             hci.HCI_LE_Setup_ISO_Data_Path_Command(
                 handle, 0, 0, hci.CodingFormat(hci.CodecID.TRANSPARENT), 0, b''
             ),
             0x0C,
+            serving=(peer,),
         )
-        await data_path(tester, handle, 1)
+        await data_path(tester, handle, 1, serving=(peer,))
         sent = [generator.randbytes(32) for _ in range(50)]
         for data in sent:
             await _send_event(tester, peer, {1: (0, data)})
@@ -217,7 +225,9 @@ async def receiver_setup(tester, *, encrypted):
         )
         if encrypted:
             await _send_event(tester, peer, {1: (0, b'MIC failure')}, mic_error=True)
-            lost = await tester.event(hci.HCI_LE_BIG_Sync_Lost_Event)
+            lost = await tester.ut.event(
+                hci.HCI_LE_BIG_Sync_Lost_Event, serving=(peer,)
+            )
             assert lost.big_handle == 0 and lost.reason == 0x3D
         await finish_receiver(tester, peer, terminate=not encrypted)
 
@@ -240,10 +250,11 @@ async def receiver_loss(tester):
     Reference:
         LL.TS.p28, LL/BIS/SNC/BV-11-C, Steps 1–2; Core Vol 4, E, 7.7.65.30.
     """
-    _, event = await acquire_receiver(tester)
+    peer, event = await acquire_receiver(tester)
     assert event.status == 0
+    peer.stop()
     await tester.wait(110000)
-    lost = await tester.event(hci.HCI_LE_BIG_Sync_Lost_Event)
+    lost = await tester.ut.event(hci.HCI_LE_BIG_Sync_Lost_Event)
     assert lost.big_handle == 0 and lost.reason == 8
 
 
@@ -269,7 +280,7 @@ async def reserved_big_opcodes(tester):
     """
     peer, event = await acquire_receiver(tester)
     assert event.status == 0
-    await data_path(tester, event.connection_handle[0], 1)
+    await data_path(tester, event.connection_handle[0], 1, serving=(peer,))
     for index, opcode in enumerate(range(0xF6, 0x100)):
         for number in range(20):
             data = bytes([opcode, number]) * 16
@@ -280,12 +291,14 @@ async def reserved_big_opcodes(tester):
                 control=bytes([opcode]) if number == 0 else None,
                 cssn=(index + 1) % 8,
             )
-            received = await tester.event(hci.HCI_IsoDataPacket)
+            received = await peer.received_sdu(tester)
             assert (
                 received.packet_status_flag == 0 and received.iso_sdu_fragment == data
             )
         assert (
-            tester.take(lambda value: isinstance(value, hci.HCI_LE_BIG_Sync_Lost_Event))
+            tester.ut.take(
+                lambda value: isinstance(value, hci.HCI_LE_BIG_Sync_Lost_Event)
+            )
             is None
         )
 
@@ -321,7 +334,7 @@ async def reserved_big_phy(tester):
     while peer.advertiser.train.counter < start + 20:
         await peer.step(tester, omit_bis=True)
     assert (
-        tester.take(
+        tester.ut.take(
             lambda value: isinstance(
                 value, hci.HCI_LE_Periodic_Advertising_Report_Event
             )
@@ -329,7 +342,7 @@ async def reserved_big_phy(tester):
         is not None
     )
     assert (
-        tester.take(
+        tester.ut.take(
             lambda value: isinstance(
                 value,
                 (
@@ -405,40 +418,49 @@ async def broadcaster_channel_map(tester, *, encrypted):
     """
     big, complete = await acquire_broadcaster(tester, encrypted=encrypted)
     handle = complete.connection_handle[0]
-    await data_path(tester, handle, 0)
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
+    await data_path(tester, handle, 0, serving=(big,))
+    # The Upper Tester supplies an SDU for each BIG event from here on.
+    source = await IsoSource(
+        tester,
+        handle,
+        lambda sequence: bytes([sequence & 255]) * 32,
+        sdu_interval_us=big.interval_us,
+        iso_interval_us=big.interval_us,
+        buffers=await tester.ut.command(
+            hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(big,)
+        ),
+        serving=(big,),
+    ).start()
+    await tester.ut.command(
+        hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0), serving=(big,)
+    )
     big.align(tester.radio.now_us)
     # Start the request after a complete observed event, leaving a full interval
     # for its HCI response before the first new control transmission.
     await big.receive(tester)
     new_map = 0x0AAAAAAAAA
-    await tester.command(
+    await tester.ut.command(
         hci.HCI_LE_Set_Host_Channel_Classification_Command(
             new_map.to_bytes(5, 'little')
-        )
+        ),
+        serving=(big,),
     )
-    sequence = 0
-
-    def supply():
-        nonlocal sequence
-        tester.send(bytes(iso_packet(handle, sequence, bytes([sequence & 255]) * 32)))
-        sequence += 1
-
-    await big.receive_control(
-        tester, b'\0' + new_map.to_bytes(5, 'little'), supply=supply
-    )
+    await big.receive_control(tester, b'\0' + new_map.to_bytes(5, 'little'))
     updated_cssn = big.last_cssn
     big.channel_map = new_map
     valid = 0
     for _ in range(20):
-        data = bytes([sequence & 255]) * 32
-        tester.send(bytes(iso_packet(handle, sequence, data)))
-        sequence += 1
         payloads, control = await big.receive(tester)
         assert control is None and big.last_cssn == updated_cssn
-        valid += (0, data) in payloads.values()
+        # The events before Instant went unchecked.
+        valid += any(
+            source.seek(data) is not None for llid, data in payloads.values() if data
+        )
+    await source.stop()
     assert valid >= 19
-    await tester.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    await tester.ut.command(
+        hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0), serving=(big,)
+    )
     updated = BigTrain.from_periodic(await periodic_packet(tester))
     assert updated is not None and updated.channel_map == new_map
     await terminate_broadcaster(tester, big)
@@ -492,23 +514,25 @@ async def non_test_broadcast(tester, *, phy):
         empty, _ = await big.receive(tester)
         assert all(not data for _, data in empty.values())
         assert (
-            await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+            await tester.ut.command(
+                hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(big,)
+            )
         ).iso_data_packet_length == 251
         handle = complete.connection_handle[0]
-        await data_path(tester, handle, 0)
+        await data_path(tester, handle, 0, serving=(big,))
         big.align(tester.radio.now_us)
         for sequence in range(20):
             data = (pair * 16)[: big.max_sdu]
-            tester.send(bytes(iso_packet(handle, sequence, data)))
-            payloads, _ = await big.receive(tester)
-            llid, payload = payloads[(1, (big.counter - 1) * big.bn)]
+            tester.ut.send(bytes(iso_packet(handle, sequence, data)))
+            event = await big.sdu_event(tester)
+            llid, payload = event.payloads[(1, event.counter * big.bn)]
             assert llid == (2 if framed else 0)
             if framed:
                 assert payload[0] & 3 == 2
                 payload = payload[5:]
             assert payload == data
         if not framed:
-            await configure_periodic(tester, 1)
+            await configure_periodic(tester, 1, serving=(big,))
             big.align(tester.radio.now_us)
         await terminate_broadcaster(tester, big)
 
@@ -562,15 +586,17 @@ async def force_framed_broadcast(tester, *, phy):
     assert complete.transport_latency_big == big.transport_latency_us <= 800000
     empty, _ = await big.receive(tester)
     assert all(not data for _, data in empty.values())
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    buffers = await tester.ut.command(
+        hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(big,)
+    )
     assert buffers.iso_data_packet_length == 251
     handle = complete.connection_handle[0]
-    await data_path(tester, handle, 0)
+    await data_path(tester, handle, 0, serving=(big,))
     big.align(tester.radio.now_us)
     data = b'\x7c\xde' * 16
-    tester.send(bytes(iso_packet(handle, 0, data)))
-    payloads, _ = await big.receive(tester)
-    llid, payload = payloads[(1, (big.counter - 1) * big.bn)]
+    tester.ut.send(bytes(iso_packet(handle, 0, data)))
+    event = await big.sdu_event(tester)
+    llid, payload = event.payloads[(1, event.counter * big.bn)]
     assert llid == 2 and payload[0] & 3 == 2 and payload[5:] == data
 
 
@@ -603,17 +629,28 @@ async def framing_parameter(tester, *, framed):
         tester, framed=framed, interval=16, sdu_interval=20000
     )
     assert big.framed == framed and big.mode == 0
-    buffers = await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
-    await data_path(tester, complete.connection_handle[0], 0)
+    buffers = await tester.ut.command(
+        hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(big,)
+    )
+    await data_path(tester, complete.connection_handle[0], 0, serving=(big,))
     big.align(tester.radio.now_us)
     data = random.Random(37).randbytes(
         min(buffers.iso_data_packet_length - 4, 4095, big.max_sdu)
     )
-    tester.send(bytes(iso_packet(complete.connection_handle[0], 0, data)))
-    payloads, _ = await big.receive(tester)
-    llid, payload = payloads[(1, (big.counter - 1) * big.bn)]
+    tester.ut.send(bytes(iso_packet(complete.connection_handle[0], 0, data)))
+    event = await big.sdu_event(tester)
+    llid, payload = event.payloads[(1, event.counter * big.bn)]
     assert llid == (2 if framed else 0)
     assert (payload[5:] if framed else payload) == data
+
+
+async def _supply_rounds(ut, rounds, lead, interval_us):
+    """Upper Tester steps: the Host sends the first ``lead`` of ``rounds`` of HCI
+    ISO packets at once, then one round each ``interval_us``."""
+    start_us = ut.now_us
+    for index, packets in enumerate(rounds):
+        await ut.sleep_until(start_us + max(0, index - lead + 1) * interval_us)
+        ut.send(*packets)
 
 
 async def maximum_broadcast_groups(tester, *, encrypted):
@@ -650,6 +687,8 @@ async def maximum_broadcast_groups(tester, *, encrypted):
     """
     groups = []
     for number in range(4):
+        # The Lower Tester goes on observing the BIGs created before.
+        created = tuple(entry[0] for entry in groups)
         big, complete = await acquire_broadcaster(
             tester,
             encrypted=encrypted,
@@ -661,6 +700,7 @@ async def maximum_broadcast_groups(tester, *, encrypted):
             irc=1,
             max_sdu=16,
             max_pdu=16,
+            serving=created,
         )
         assert (
             big.interval,
@@ -671,9 +711,13 @@ async def maximum_broadcast_groups(tester, *, encrypted):
             big.max_pdu,
         ) == (81, 101250, 1, 1, 16, 16)
         assert (
-            await tester.command(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+            await tester.ut.command(
+                hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(*created, big)
+            )
         ).iso_data_packet_length == 251
-        await data_path(tester, complete.connection_handle[0], 0)
+        await data_path(
+            tester, complete.connection_handle[0], 0, serving=(*created, big)
+        )
         groups.append((big, complete.connection_handle[0], number))
     for (first, _, _), (second, _, _) in combinations(groups, 2):
         assert ((first.seed ^ second.seed) & 0xFFFF).bit_count() >= 2
@@ -685,33 +729,47 @@ async def maximum_broadcast_groups(tester, *, encrypted):
         assert (big.seed >> 22 & 1) == (big.seed >> 16 & 1) != (big.seed >> 15 & 1)
         assert not big.seed & 1 << 25 and big.seed & 1 << 23
         big.align(tester.radio.now_us)
-    sequence = 0
 
-    def supply():
-        nonlocal sequence
-        for _, handle, number in groups:
-            tester.send(bytes(iso_packet(handle, sequence, bytes([number + 1]) * 16)))
-        sequence += 1
+    def packets(sequence):
+        return [
+            bytes(iso_packet(handle, sequence, bytes([number + 1]) * 16))
+            for _, handle, number in groups
+        ]
 
-    # Keep a short continuous stream queued: a Host write just before an anchor
-    # may reach the Controller after that event's radio preparation boundary.
-    supply()
-    supply()
-    await tester.wait(max(big.interval_us for big, _, _ in groups))
+    # The Upper Tester keeps a short continuous stream queued, as an audio
+    # Host does: a Host write just before an anchor may reach the Controller
+    # after that event's radio preparation boundary. HCI defines no latency:
+    # the Lower Tester observes the groups once the IUT has the first SDUs.
+    bigs = tuple(big for big, _, _ in groups)
+    rounds = [packets(sequence) for sequence in range(7)]
+    feed = tester.ut.perform(
+        _supply_rounds, rounds, 2, max(big.interval_us for big in bigs)
+    )
+    await tester.ut.running(feed, serving=bigs)
     for _ in range(5):
-        for big, _, _ in groups:
+        for big in bigs:
             big.align(tester.radio.now_us)
-        supply()
         for big, _, number in sorted(groups, key=lambda entry: entry[0].anchor):
             big.align(tester.radio.now_us)
             payloads, _ = await big.receive(tester)
             assert (0, bytes([number + 1]) * 16) in payloads.values()
+    await tester.ut.finish(feed, serving=bigs)
+    sequence = len(rounds)
+
+    def supply():
+        nonlocal sequence
+        for packet in packets(sequence):
+            tester.ut.send(packet)
+        sequence += 1
 
     while groups:
         big, _, number = groups[0]
+        others = tuple(entry[0] for entry in groups[1:])
         big.align(tester.radio.now_us)
-        await terminate_broadcaster(tester, big, number, supply=supply)
-        await tester.command(hci.HCI_LE_Terminate_BIG_Command(number, 0x13), 0x42)
+        await terminate_broadcaster(tester, big, number, supply=supply, serving=others)
+        await tester.ut.command(
+            hci.HCI_LE_Terminate_BIG_Command(number, 0x13), 0x42, serving=others
+        )
         groups.pop(0)
 
 
@@ -744,7 +802,7 @@ async def receiver_channel_map(tester, *, encrypted):
     """
     peer, event = await acquire_receiver(tester, encrypted=encrypted)
     assert event.status == 0
-    await data_path(tester, event.connection_handle[0], 1)
+    await data_path(tester, event.connection_handle[0], 1, serving=(peer,))
     peer.advertiser.advertising = False
     peer.periodic_enabled = not encrypted
     peer.periodic_data = b'\xc5' * 31
@@ -770,13 +828,13 @@ async def receiver_channel_map(tester, *, encrypted):
             cssn=1,
         )
         controls += changing
-        received = await tester.event(hci.HCI_IsoDataPacket)
+        received = await peer.received_sdu(tester)
         assert (
             received.packet_status_flag == 0
             and received.iso_sdu_fragment == b'\xba' * 32
         )
         while (
-            report := tester.take(
+            report := tester.ut.take(
                 lambda value: isinstance(
                     value, hci.HCI_LE_Periodic_Advertising_Report_Event
                 )
@@ -787,7 +845,7 @@ async def receiver_channel_map(tester, *, encrypted):
                 post_periodic += train.counter > pa_instant + 1
     assert controls >= 6 and (encrypted or post_periodic > 0)
     assert (
-        tester.take(lambda value: isinstance(value, hci.HCI_LE_BIG_Sync_Lost_Event))
+        tester.ut.take(lambda value: isinstance(value, hci.HCI_LE_BIG_Sync_Lost_Event))
         is None
     )
 
@@ -834,7 +892,9 @@ async def receiver_termination(tester, *, encrypted):
     await finish_receiver(tester, peer, terminate=False)
     peer, event = await acquire_receiver(tester, encrypted=encrypted, big_handle=1)
     assert event.status == 0 and event.big_handle == 1
-    await tester.command(hci.HCI_LE_BIG_Terminate_Sync_Command(0), 0x42)
+    await tester.ut.command(
+        hci.HCI_LE_BIG_Terminate_Sync_Command(0), 0x42, serving=(peer,)
+    )
     await finish_receiver(tester, peer)
 
 
@@ -870,7 +930,7 @@ async def receiver_no_pretransmission(tester):
     if event is None:
         return
     assert event.status == 0
-    await data_path(tester, event.connection_handle[0], 1)
+    await data_path(tester, event.connection_handle[0], 1, serving=(peer,))
     sent = []
     for index in range(120):
         data = peer.big.counter.to_bytes(4, 'little') + b'\xba' * 28
@@ -935,7 +995,7 @@ async def receiver_sdu_length(tester, *, framed):
         tester, framed=framed, nse=2, irc=2, spacing=1200, interval=11 if framed else 8
     )
     assert event.status == 0
-    await data_path(tester, event.connection_handle[0], 1)
+    await data_path(tester, event.connection_handle[0], 1, serving=(peer,))
     big = peer.big
     encoder = FramedSource(big.max_pdu)
     sent = []
@@ -1181,40 +1241,37 @@ PROCEDURES |= procedure_cases(
 )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     'identifier,description,procedure,parameters,marks',
-    collect_cases(PROCEDURES, radio_cases=PROCEDURES, radio=True),
+    collect_cases(PROCEDURES),
 )
 async def test_procedure(
-    air_dut, identifier, description, procedure, parameters, marks
+    air_iut, identifier, description, procedure, parameters, marks
 ):
-    await verify_case(air_dut, identifier, description, procedure, parameters, marks)
+    await verify_case(air_iut, identifier, description, procedure, parameters, marks)
 
 
-@pytest.mark.asyncio
-async def test_iso_link_quality_for_a_synchronized_bis(air_dut):
+async def test_iso_link_quality_for_a_synchronized_bis(air_iut):
     """Report a failed CRC and two unreceived payloads (Core 7.8.116)."""
-    peer, established = await acquire_receiver(air_dut, irc=1, nse=1)
+    peer, established = await acquire_receiver(air_iut, irc=1, nse=1)
     (handle,) = established.connection_handle
     command = hci.HCI_LE_Read_ISO_Link_Quality_Command(handle)
-    before = await air_dut.command(command)
-    await _send_event(air_dut, peer, {1: (0, b'a')})
-    await _send_event(air_dut, peer, {1: (0, b'b')}, bad_crc=lambda _: True)
-    await _send_event(air_dut, peer, {(1, 0): None})
-    await _send_event(air_dut, peer, {1: (0, b'c')})
-    quality = await air_dut.command(command)
+    before = await air_iut.ut.command(command, serving=(peer,))
+    await _send_event(air_iut, peer, {1: (0, b'a')})
+    await _send_event(air_iut, peer, {1: (0, b'b')}, bad_crc=lambda _: True)
+    await _send_event(air_iut, peer, {(1, 0): None})
+    await _send_event(air_iut, peer, {1: (0, b'c')})
+    quality = await air_iut.ut.command(command, serving=(peer,))
     assert quality.connection_handle == handle
     assert quality.crc_error_packets == before.crc_error_packets + 1
     assert quality.rx_unreceived_packets == before.rx_unreceived_packets + 2
-    await finish_receiver(air_dut, peer)
+    await finish_receiver(air_iut, peer)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize('offset_us', [-90, 90], ids=['early', 'late'])
 @pytest.mark.parametrize('change_sca', [False, True], ids=['50ppm', '500ppm'])
 async def test_synchronized_bis_at_the_sleep_clock_window_edge(
-    air_dut, offset_us, change_sca
+    air_iut, offset_us, change_sca
 ):
     """Receive a BIS PDU at the edge of the sleep-clock window (Core Vol 6, B, 4.2.4).
 
@@ -1223,23 +1280,34 @@ async def test_synchronized_bis_at_the_sleep_clock_window_edge(
 
     Test Steps:
         Synchronize, optionally switch the IUT from 50 to 500 ppm through HCI,
-        then transmit the next payload 90 us early or late on its BIS channel.
+        then transmit the next payload 90 us early or late on its BIS channel,
+        and the following one on time.
 
     Expected Outcome:
         The 71-us window misses the SDU. The 116-us window delivers its bytes.
+        The IUT reports the edge event just before the on-time one; before
+        both, it may report the events the Lower Tester kept up empty.
     """
     peer, established = await acquire_receiver(
-        air_dut, irc=1, nse=1, interval=80, sdu_interval=100_000
+        air_iut, irc=1, nse=1, interval=80, sdu_interval=100_000
     )
     (handle,) = established.connection_handle
-    await data_path(air_dut, handle, 1)
+    await data_path(air_iut, handle, 1, serving=(peer,))
     if change_sca:
-        await air_dut.command(hci.HCI_LE_Modify_Sleep_Clock_Accuracy_Command(1))
+        await air_iut.ut.command(
+            hci.HCI_LE_Modify_Sleep_Clock_Accuracy_Command(1), serving=(peer,)
+        )
     peer.big.anchor += offset_us
-    await _send_event(air_dut, peer, {1: (0, b'edge')})
-    packet = await air_dut.event(hci.HCI_IsoDataPacket)
-    assert packet.connection_handle == handle
-    assert (packet.packet_status_flag, packet.iso_sdu_fragment) == (
+    await _send_event(air_iut, peer, {1: (0, b'edge')})
+    peer.big.anchor -= offset_us
+    await _send_event(air_iut, peer, {1: (0, b'on time')})
+    reports = [await air_iut.ut.event(hci.HCI_IsoDataPacket, serving=(peer,))]
+    while reports[-1].iso_sdu_fragment != b'on time':
+        reports.append(await air_iut.ut.event(hci.HCI_IsoDataPacket, serving=(peer,)))
+    *kept, edge, _ = reports
+    assert all(item.connection_handle == handle for item in reports)
+    assert not any(item.iso_sdu_fragment for item in kept)
+    assert (edge.packet_status_flag, edge.iso_sdu_fragment) == (
         (0, b'edge') if change_sca else (2, b'')
     )
-    await finish_receiver(air_dut, peer)
+    await finish_receiver(air_iut, peer)

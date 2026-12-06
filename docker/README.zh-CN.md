@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-BSWorld 测试镜像包含 BSWorld、BabbleSim、UML 内核，以及装有 [UML 套件](../tests/integration/uml/README.zh-CN.md)所需全部 Host 程序的 Guest 根文件系统，均按 [Dockerfile](linux.Dockerfile) 中固定的版本构建，发布为 `ghcr.io/xiaomi/bsworld-linux`。CI 在该镜像中运行 `tests/integration`，并把 `main` 上每个通过的提交发布为 `sha-<commit>`。由于仿真是确定性的，使用相同的镜像和测试代码，本地结果与 CI 一致。因此无需本地环境即可运行集成测试，也可以用对应提交的镜像复现 CI 失败，或在提交 Pull Request 前用所有 Host 验证改动。
+BSWorld 测试镜像包含 BSWorld、BabbleSim、UML 内核，以及装有 [UML 套件](../tests/integration/uml/README.zh-CN.md)所需全部 Host 程序的 Guest 根文件系统，均按 [Dockerfile](linux.Dockerfile) 中固定的版本构建，发布为 `ghcr.io/xiaomi/bsworld-linux`。CI 在该镜像中运行 `tests/integration`，并把 `main` 上每个通过的提交发布为 `sha-<commit>`。
 
 ## 运行测试
 

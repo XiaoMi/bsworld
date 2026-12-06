@@ -67,7 +67,8 @@ jobs:
           repo init --standalone-manifest --depth=1 \
             -u "file://$GITHUB_WORKSPACE/components/babblesim.xml"
           repo sync -c --no-tags
-          make -j2 ext_2G4_phy_v1 ext_2G4_modem_BLE_simple ext_2G4_channel_multiatt
+          make -j2 ext_2G4_phy_v1 ext_2G4_modem_BLE_simple ext_2G4_channel_multiatt \
+            ext_2G4_channel_NtNcable ext_2G4_device_burst_interferer
           test -x "$BSIM_OUT_PATH/bin/bs_2G4_phy_v1"
           printf 'BSIM_OUT_PATH=%s\nBSIM_COMPONENTS_PATH=%s\n' \
             "$BSIM_OUT_PATH" "$BSIM_COMPONENTS_PATH" >> "$GITHUB_ENV"
@@ -79,24 +80,31 @@ jobs:
             --basetemp="$RUNNER_TEMP/bscontroller-results/protocol" \
             --junitxml="$RUNNER_TEMP/bscontroller-results/protocol.xml"
 
+      - name: Run BSClock tests on the PHY
+        working-directory: components/bsclock
+        run: |
+          python -m pytest tests/integration -n auto -v -rs \
+            -p xdist.plugin -p no:cacheprovider \
+            --basetemp="$RUNNER_TEMP/bscontroller-results/bsclock" \
+            --junitxml="$RUNNER_TEMP/bscontroller-results/bsclock.xml"
+
+      - name: Run BS2G4PHY tests on the PHY
+        working-directory: components/bs2g4phy
+        run: |
+          python -m pytest tests/integration -n auto -v -rs \
+            -p pytest_asyncio.plugin -p xdist.plugin -p no:cacheprovider \
+            --basetemp="$RUNNER_TEMP/bscontroller-results/bs2g4phy" \
+            --junitxml="$RUNNER_TEMP/bscontroller-results/bs2g4phy.xml"
+
       - name: Run Bumble Host samples
         run: |
-          for sample in advertise_scan scan_adv gatt central_multilink periodic; do
+          for sample in advertise_scan advertising_coding_selection broadcast_iso \
+            central_multilink connected_iso connection_rate connection_subrating \
+            flushable_acl frame_space_update gatt periodic power_control \
+            public_key_validation scan_adv sleep_clock_accuracy; do
             python -m "samples.$sample" \
               --log-dir "$RUNNER_TEMP/bscontroller-results/samples"
           done
-
-      - name: Compare repeated five-device coexistence runs
-        run: |
-          results="$RUNNER_TEMP/bscontroller-results/samples"
-          for run in first replay; do
-            python -m samples.coexistence --log-dir "$results/$run"
-            (
-              cd "$results/$run"/bscontroller_coexistence_*
-              sha256sum -- *.snoop *.pcapng ellisys.bttrp result.json
-            ) > "$results/$run.sha256"
-          done
-          diff -u "$results/first.sha256" "$results/replay.sha256"
 
       - name: Upload test reports and protocol logs
         if: ${{ always() }}
