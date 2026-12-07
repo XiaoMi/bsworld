@@ -66,7 +66,7 @@ from tests.qualification.discovery import (
     Operation,
     nonconnectable_extended_packet,
 )
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     extended_enable,
     extended_parameters,
     legacy_parameters,
@@ -1219,7 +1219,7 @@ async def extended_legacy_nonconnectable(tester):
         )
     )
     for data in (b'\x01', b'', LEGACY_MAXIMUM_DATA):
-        await set_extended_data(tester, data)
+        await tester.ut.run(set_extended_data, data)
         await tester.ut.command(extended_enable())
         await _observe_intervals(
             tester, 37, AdvertisingPduType.ADV_NONCONN_IND, data, 50
@@ -1306,7 +1306,7 @@ async def extended_legacy_undirected(tester, *, extended=False, connectable=Fals
         LL_ADV_PRIMARY_CHANNELS, (b'\x01', b'', LEGACY_MAXIMUM_DATA)
     ):
         if extended:
-            await set_extended_data(tester, data)
+            await tester.ut.run(set_extended_data, data)
         else:
             await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(data))
         await tester.ut.command(
@@ -1511,14 +1511,15 @@ async def extended_nonconnectable(tester, *, phy, coding_options=None):
                     )
                 )
         else:
-            await set_extended_data(tester, data, preference=preference)
+            await tester.ut.run(set_extended_data, data, preference=preference)
         # Observe from the command on: the IUT may advertise before its reply
         # reaches the Upper Tester. Its Host sends the command at ``at_us``,
         # the lower enable bracket.
         enable = tester.ut.issue(
             hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
                 1, [0], [duration], [maximum]
-            )
+            ),
+            at_us=tester.ut.next_sync_us,
         )
         before_enable = enable.at_us
         duration_us = duration * hci.HCI_LE_DURATION_UNIT_US
@@ -1727,7 +1728,7 @@ async def extended_advertising_change_coding(tester):
             )
         )
         if coding == PHY_CODED_S2_FACTOR:
-            await set_extended_data(tester, data)
+            await tester.ut.run(set_extended_data, data)
         await tester.ut.command(extended_enable())
         primary = await tester.expect_pdu(
             kind=AdvertisingPduType.ADV_EXT_IND, duration_us=400_000, phy=Phy.LE_CODED
@@ -1896,7 +1897,9 @@ async def extended_scan_response(tester, *, phy):
                     )
                 )
         else:
-            await set_extended_data(tester, data, response=True, preference=preference)
+            await tester.ut.run(
+                set_extended_data, data, response=True, preference=preference
+            )
         await tester.ut.command(extended_enable())
         primary = await tester.expect_pdu(
             kind=AdvertisingPduType.ADV_EXT_IND, duration_us=200000, phy=primary_phy
@@ -2102,7 +2105,7 @@ async def extended_data_update(tester):
         if length > capacity:
             break
         data = bytes(generator.randint(1, 254) for _ in range(length))
-        await set_extended_data(tester, data)
+        await tester.ut.run(set_extended_data, data)
         if index == 0:
             await tester.ut.command(extended_enable())
         observed_current = False
@@ -2222,7 +2225,7 @@ async def overlapping_events(tester, *, rounds=(1, 2, 3)):
             )
         )
         data = bytes([generator.randint(1, 254)])
-        await set_extended_data(tester, data)
+        await tester.ut.run(set_extended_data, data)
         await tester.ut.command(extended_enable())
         previous_end = 0
         mode = (
@@ -2353,7 +2356,7 @@ async def _configure_advertising_sets(
         payload = bytes(generator.randrange(1, 255) for _ in range(length))
         payloads.append(payload)
         if length or not skip_empty:
-            await set_extended_data(tester, payload, handle=handle)
+            await tester.ut.run(set_extended_data, payload, handle=handle)
     return payloads
 
 
@@ -2897,7 +2900,7 @@ async def maximum_sets(tester):
             )
         )
     for handle, (_, data) in datasets.items():
-        await set_extended_data(tester, data, handle=handle)
+        await tester.ut.run(set_extended_data, data, handle=handle)
     for handle in range(count):
         await tester.ut.command(extended_enable(1, handle))
     received = dict.fromkeys(datasets, 0)
@@ -2982,7 +2985,7 @@ async def invalid_legacy_size(tester, *, scannable=False):
             primary_advertising_channel_map=LL_ADV_PRIMARY_CHANNEL_MAP_ALL,
         )
     )
-    await set_extended_data(tester, bytes(PDU_ADV_LEGACY_DATA_SIZE_MAX))
+    await tester.ut.run(set_extended_data, bytes(PDU_ADV_LEGACY_DATA_SIZE_MAX))
     await tester.ut.command(extended_enable())
     await tester.ut.command(
         hci.HCI_LE_Set_Extended_Advertising_Data_Command(
@@ -3640,7 +3643,7 @@ async def multiple_legacy_and_extended_primary_advertising_sets(tester, *, numbe
             assert payloads[0] != payloads[1]
             assert all(data != old for data, old in zip(payloads, previous))
             for handle, data in enumerate(payloads):
-                await set_extended_data(tester, data, handle=handle)
+                await tester.ut.run(set_extended_data, data, handle=handle)
         tester.output.write(f'PRIMARY DATA generation={generation + 1} {payloads!r}\n')
         await _primary_set_events(tester, PRIMARY_ROUNDS[number][1], payloads)
     for handle in range(2):
@@ -3764,7 +3767,7 @@ async def decision_advertising_data_updates(
             )
         )
         if mode == AdvertisingMode.SCANNABLE:
-            await set_extended_data(tester, b'\x01', response=True)
+            await tester.ut.run(set_extended_data, b'\x01', response=True)
         data = generator.randbytes(size)
         await tester.ut.command(hci.HCI_LE_Set_Decision_Data_Command(0, flags, data))
         await tester.ut.command(extended_enable())
@@ -3843,7 +3846,7 @@ async def decision_scannable_advertising(tester):
     """
     data = random.Random(104).randbytes(8)
     await tester.ut.command(extended_parameters(advertising_event_properties=0x82))
-    await set_extended_data(tester, b'\x01', response=True)
+    await tester.ut.run(set_extended_data, b'\x01', response=True)
     await tester.ut.command(hci.HCI_LE_Set_Decision_Data_Command(0, 0, data))
     await tester.ut.command(extended_enable())
     channel, auxiliary, fields = await _decision_advertisement(

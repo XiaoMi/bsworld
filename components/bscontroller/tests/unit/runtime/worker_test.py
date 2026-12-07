@@ -16,6 +16,7 @@ from unittest.mock import Mock
 
 import pytest
 from bs2g4phy import PhyEndpoint
+from bsclock import SimulationEventLoop
 
 from bscontroller import HostPort
 from bscontroller.config import ControllerConfig
@@ -233,6 +234,47 @@ async def test_in_thread_host_runs_hci_on_the_controller_thread(
 
 def test_worker_reads_other_threads_every_100_ms_by_default():
     assert RadioController('a').inbox_poll_us == DEFAULT_INBOX_POLL_US == 100_000
+
+
+def test_worker_reads_its_inbox_at_each_multiple_of_the_period():
+    """The Controller reads its inbox at its sync points, each multiple of
+    ``inbox_poll_us``.
+
+    Steps:
+        1. Poll a 1000-us inbox on a simulation loop whose first grant ends
+           3 us past the first sync point.
+
+    Expected:
+        - That read is 3 us late; the next ones fall on 2000 and 3000 us.
+    """
+
+    class Clock:
+        now_us = 0
+
+        def advance_to_us(self, target_us):
+            self.now_us = target_us + 3 if self.now_us == 0 else target_us
+            return self.now_us
+
+    worker = RadioController('a', inbox_poll_us=1000)
+    reads = []
+
+    async def poll():
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+
+        def read():
+            reads.append(loop.now_us)
+            if len(reads) == 3:
+                done.set_result(None)
+
+        worker._read_inbox = read
+        task = asyncio.create_task(worker._poll_inbox())
+        await done
+        task.cancel()
+
+    with asyncio.Runner(loop_factory=lambda: SimulationEventLoop(Clock(), 10_000)) as r:
+        r.run(poll())
+    assert reads == [1003, 2000, 3000]
 
 
 @pytest.mark.asyncio

@@ -13,7 +13,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.hci_commands import scan_parameters
 from tests.qualification.packets import PEER_ADDRESS, adv_pdu
 
 
@@ -87,7 +87,7 @@ async def scanning_event_mask(tester):
         assert len(event.reports) == 1
         assert event.reports[0].address == PEER_ADDRESS
         assert event.reports[0].data == b'test'
-    advertiser.stop()
+    advertiser.release()
     await tester.ut.command(hci.HCI_LE_Set_Scan_Enable_Command(0, 0))
 
 

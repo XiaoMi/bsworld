@@ -77,7 +77,7 @@ Each Host runs in its Controller's thread. `main()` reaches that thread with `aw
 | `public_address` | Public address in `AA:BB:CC:DD:EE:FF` format. Give each Controller a distinct address. |
 | `hci_snoop_file`, `rf_pcap_file`, `ellisys_capture` | Capture outputs. See [HCI and Radio Captures](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#hci-and-radio-captures). |
 | `config` | A `ControllerConfig`, a configuration mapping, or a JSON file path. `None` selects the built-in defaults. |
-| `inbox_poll_us` | The inbox poll period, a positive integer in simulation microseconds. The Controller reads input from other threads once per period, so the period bounds that input's latency, and no wait for the PHY lasts longer. The default is 100,000 µs (`DEFAULT_INBOX_POLL_US`); `serve.py` uses 1,000 µs for Hosts in other processes. |
+| `inbox_poll_us` | The inbox poll period, a positive integer in simulation microseconds. The Controller reads input from other threads at each multiple of the period, its sync points, so the period bounds that input's latency, and no wait for the PHY lasts longer. The default is 100,000 µs (`DEFAULT_INBOX_POLL_US`); `serve.py` uses 1,000 µs for Hosts in other processes. |
 
 ### Bumble Host samples
 

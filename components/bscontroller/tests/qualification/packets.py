@@ -12,11 +12,13 @@ from bscontroller.linklayer import (
     LL_CHANNEL_ID_BITS,
     LL_CHANNEL_ID_MASK,
     LL_CHANNEL_MAP_SIZE,
+    LL_CONN_INTERVAL_UNIT_US,
     LL_CONN_WINDOW_SIZE_MIN,
     LL_CSA2_MAM_MULTIPLIER,
     LL_CSA2_MAM_ROUNDS,
     LL_DATA_CHANNEL_COUNT,
     LL_DATA_CHANNEL_MAP_ALL,
+    LL_SCA_PPM,
     PDU_ACCESS_ADDRESS_CODED_LSB_BITS,
     PDU_ACCESS_ADDRESS_CODED_LSB_ONES_MIN,
     PDU_ACCESS_ADDRESS_CODED_TRANSITION_BITS,
@@ -29,6 +31,7 @@ from bscontroller.linklayer import (
     PDU_ADV_AUX_OFFSET_UNITS_MASK,
     PDU_ADV_AUX_PTR_SIZE,
     PDU_ADV_CHSEL_MASK,
+    PDU_ADV_CONNECT_SCA_SHIFT,
     PDU_ADV_CTE_INFO_SIZE,
     PDU_ADV_EXT_FIELDS_OFFSET,
     PDU_ADV_EXT_HEADER_LENGTH_BITS,
@@ -49,9 +52,12 @@ from bscontroller.linklayer import (
     PDU_ADV_TXADD_MASK,
     PDU_ADV_TYPE_MASK,
     PDU_CRC_SIZE,
+    PDU_DATA_NESN_MASK,
+    PDU_DATA_SN_MASK,
     PDU_HEADER_SIZE,
     AdvertisingMode,
     AdvertisingPduType,
+    LlId,
 )
 from bscontroller.radio.base import (
     PHY_OCTET_BITS,
@@ -410,6 +416,22 @@ class LinkParameters:
         )
 
 
+def sequence_bits(packet):
+    """The SN and NESN of a data channel ``packet``."""
+    return (
+        int(bool(packet.pdu[0] & PDU_DATA_SN_MASK)),
+        int(bool(packet.pdu[0] & PDU_DATA_NESN_MASK)),
+    )
+
+
+def data_pdu(sn, nesn, payload=b'', *, llid=LlId.CONTINUATION):
+    """A plaintext data channel PDU with ``sn``, ``nesn`` and ``payload``."""
+    return (
+        bytes([llid | sn * PDU_DATA_SN_MASK | nesn * PDU_DATA_NESN_MASK, len(payload)])
+        + payload
+    )
+
+
 def csa2_mam(value, channel_id):
     value = ((value & 0xAAAA) >> 1) | ((value & 0x5555) << 1)
     value = ((value & 0xCCCC) >> 2) | ((value & 0x3333) << 2)
@@ -447,6 +469,23 @@ def csa2_channel(counter, aa, channel_map):
 # taps of LFSR positions 0..23 (Figure 3.4), without x^24.
 CRC_TAPS = 1 << 10 | 1 << 9 | 1 << 6 | 1 << 4 | 1 << 3 | 1 << 1 | 1
 CRC_BITS = 24
+CRC_MASK = (1 << CRC_BITS) - 1
+
+
+def _shift_octet(state, octet):
+    """Shift the LFSR by one octet, least significant bit first."""
+    for bit in range(8):
+        feedback = ((octet >> bit) & 1) ^ (state >> (CRC_BITS - 1))
+        state = (state << 1) & CRC_MASK
+        if feedback:
+            state ^= CRC_TAPS
+    return state
+
+
+# Over one octet, the LFSR feeds back input bit k xor position 23 - k: what an
+# octet of such feedback bits adds to the shifted state.
+_CRC_TABLE = tuple(_shift_octet(0, value) for value in range(256))
+_REVERSED = tuple(int(f'{value:08b}'[::-1], 2) for value in range(256))
 
 
 def crc24(pdu, crc_init):
@@ -458,11 +497,8 @@ def crc24(pdu, crc_init):
     """
     state = crc_init
     for octet in pdu:
-        for bit in range(8):
-            feedback = ((octet >> bit) & 1) ^ (state >> (CRC_BITS - 1))
-            state = (state << 1) & ((1 << CRC_BITS) - 1)
-            if feedback:
-                state ^= CRC_TAPS
+        feedback = octet ^ _REVERSED[state >> (CRC_BITS - 8)]
+        state = (state << 8) & CRC_MASK ^ _CRC_TABLE[feedback]
     sent = [(state >> position) & 1 for position in reversed(range(CRC_BITS))]
     return bytes(
         sum(bit << index for index, bit in enumerate(sent[start : start + 8]))
@@ -517,3 +553,16 @@ def window_widening(elapsed_us, ppm, *, round_up=True, active=False):
     drift = elapsed_us * ppm
     drift = -(-drift // 1_000_000) if round_up else drift // 1_000_000
     return drift + (ACTIVE_CLOCK_JITTER_US if active else SLEEP_CLOCK_JITTER_US)
+
+
+def central_first_window(
+    parameters, anchor, *, window_delay_us=LL_CONN_INTERVAL_UNIT_US
+):
+    """Inclusive integer-us bounds from LL.TS.p28 Section 4.3.4's formula."""
+    delay = window_delay_us + parameters.window_offset * LL_CONN_INTERVAL_UNIT_US
+    size = parameters.window_size * LL_CONN_INTERVAL_UNIT_US
+    ppm = LL_SCA_PPM[parameters.hop_sca >> PDU_ADV_CONNECT_SCA_SHIFT] + IXIT_IUT_SCA_PPM
+    return (
+        anchor - window_widening(delay, ppm, round_up=False),
+        anchor + size + window_widening(delay + size, ppm, round_up=False),
+    )

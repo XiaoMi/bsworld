@@ -19,7 +19,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_tester import create_connection
+from tests.qualification.hci_commands import create_connection
 from tests.qualification.packets import (
     PEER_ADDRESS,
     LinkParameters,

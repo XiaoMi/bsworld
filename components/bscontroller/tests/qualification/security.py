@@ -21,12 +21,12 @@ from bscontroller.linklayer import (
     ControlOpcode,
     LlId,
 )
+from tests.qualification.hci_rules import PROCEDURE_TIMEOUT_US
 from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
 )
 from tests.qualification.peer import PeerLink, establish, exchange_features
-from tests.qualification.upper_tester import PROCEDURE_TIMEOUT_US
 from tests.support import PDU_CONTROL_ENC_REQ_SIZE, PDU_CONTROL_ENC_RSP_SIZE
 
 ErrorCode = hci.HCI_ErrorCode
@@ -49,6 +49,13 @@ RAND = bytes(range(8))
 EDIV = 0x1234
 
 
+def aes(key, plaintext):
+    """Core Vol 3, Part H, 2.2.1: the security function e; ``key``,
+    ``plaintext`` and the result in HCI octet order."""
+    encryptor = Cipher(algorithms.AES(key[::-1]), modes.ECB()).encryptor()
+    return encryptor.update(plaintext[::-1])[::-1]
+
+
 class EncryptedPeer(PeerLink):
     def __init__(self, link):
         self.__dict__.update(vars(link))
@@ -64,8 +71,8 @@ class EncryptedPeer(PeerLink):
         self.ltk = LTK
 
     def install(self, skd, iv):
-        encryptor = Cipher(algorithms.AES(self.ltk[::-1]), modes.ECB()).encryptor()
-        self.session_key = encryptor.update(skd[::-1])
+        # AES-CCM takes the session key most significant octet first.
+        self.session_key = aes(self.ltk, skd)[::-1]
         self.aes = AESCCM(self.session_key, tag_length=PDU_DATA_MIC_SIZE)
         self.iv = iv
         self.tx_counter = self.rx_counter = 0
@@ -120,18 +127,18 @@ async def enable_encryption(ut, handle):
     """Upper Tester steps: the Central's Host starts encryption; return the
     event that reports it done."""
     await ut.command(hci.HCI_LE_Enable_Encryption_Command(handle, RAND, EDIV, LTK))
-    return await ut.event(_encryption_changed(handle), timeout_us=PROCEDURE_TIMEOUT_US)
+    return await ut.event(_encryption_changed(handle), within_us=PROCEDURE_TIMEOUT_US)
 
 
 async def answer_key_request(ut, handle):
     """Upper Tester steps: the Peripheral's Host gives the key the Controller asks
     for; return the request and the event that reports encryption done."""
     request = await ut.event(
-        hci.HCI_LE_Long_Term_Key_Request_Event, timeout_us=PROCEDURE_TIMEOUT_US
+        hci.HCI_LE_Long_Term_Key_Request_Event, within_us=PROCEDURE_TIMEOUT_US
     )
     await ut.command(hci.HCI_LE_Long_Term_Key_Request_Reply_Command(handle, LTK))
     return request, await ut.event(
-        _encryption_changed(handle), timeout_us=PROCEDURE_TIMEOUT_US
+        _encryption_changed(handle), within_us=PROCEDURE_TIMEOUT_US
     )
 
 
@@ -157,7 +164,7 @@ async def start_encryption(tester, link, *, parameter_request=None):
     else:
         run = tester.ut.perform(answer_key_request, link.handle)
         # The Host must be ready for the key request before it comes.
-        await link.serve(until=tester.reached(run.at_us))
+        await tester.ut.running(run, serving=(link,))
         response = await link.control(
             Opcode.LL_ENC_RSP,
             bytes([Opcode.LL_ENC_REQ]) + RAND + EDIV.to_bytes(2, 'little') + SKD + IV,
@@ -171,7 +178,7 @@ async def start_encryption(tester, link, *, parameter_request=None):
             Opcode.LL_START_ENC_RSP, bytes([Opcode.LL_START_ENC_RSP])
         ) == bytes([Opcode.LL_START_ENC_RSP])
     await link.exchange()
-    event = await link.serve(until=run)
+    event = await tester.ut.finish(run, serving=(link,))
     if not link.central:
         request, event = event
         assert (
@@ -194,10 +201,14 @@ class SecurityPeer(EncryptedPeer):
         self.termination_received = False
         self.last_new_mic_tx_us = None
         self.generator = random.Random(0)
+        # The Rand and EDIV that identify ``ltk``, and the Lower Tester's
+        # SKD and IV halves of the session ``begin_encryption`` starts.
+        self.rand, self.ediv = RAND, EDIV
+        self.skd_component = self.iv_component = None
 
-    async def _send(self, channel, data, llid, start):
+    async def send(self, channel, data, llid, start):
         new_mic = self.tx_enabled and data and self.tx_sn != self.sn
-        await super()._send(channel, data, llid, start)
+        await super().send(channel, data, llid, start)
         if new_mic:
             self.last_new_mic_tx_us = self.last_sent_end_us - 1
 
@@ -217,11 +228,6 @@ class SecurityPeer(EncryptedPeer):
         ):
             self.received_data.append((packet.pdu[PDU_HEADER_SIZE:], self.rx_enabled))
         return packet
-
-
-def aes(key, plaintext):
-    encryptor = Cipher(algorithms.AES(key[::-1]), modes.ECB()).encryptor()
-    return encryptor.update(plaintext[::-1])[::-1]
 
 
 async def begin_encryption(tester, link, *, refresh=False):

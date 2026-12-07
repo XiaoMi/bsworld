@@ -168,25 +168,25 @@ class SubratingPeer(PeerLink):
                 break
             assert response.valid_crc
             assert response.start_us == self.last_sent_end_us + LL_IFS_US
-            self._accept(response)
-            await self._send(
+            self.accept(response)
+            await self.send(
                 channel, b'', LlId.CONTINUATION, response.end_us + LL_IFS_US
             )
             packet = response
         return packet
 
-    def _accept(self, packet):
-        super()._accept(packet)
+    def accept(self, packet):
+        super().accept(packet)
         if self.withhold_indication and control_payload(packet)[:1] == bytes(
             [Opcode.LL_SUBRATE_IND]
         ):
             self.mute = True
 
-    async def _send(self, channel, data, llid, start):
+    async def send(self, channel, data, llid, start):
         if self.mute:
             return
         if not self.bad_crc:
-            return await super()._send(channel, data, llid, start)
+            return await super().send(channel, data, llid, start)
         header = llid | self.sn * PDU_DATA_SN_MASK | self.nesn * PDU_DATA_NESN_MASK
         end = await self.tester.transmit(
             channel,
@@ -269,7 +269,7 @@ async def plan_pattern_data(tester, link, rate):
     interval_us = link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
     lead_us = interval_us // 2
     counter, anchor = link.counter, link.anchor
-    while not rate.regular(counter) or anchor - lead_us <= tester.ut.handoff_us:
+    while not rate.regular(counter) or anchor - lead_us <= tester.ut.next_sync_us:
         counter = (counter + 1) & LL_EVENT_COUNTER_MASK
         anchor += interval_us
     plan = [
@@ -314,7 +314,10 @@ async def central_request(
     tester, link, values, *, old=Subrate(1), withhold=False, same_allowed=False
 ):
     # The Lower Tester serves the link while the IUT takes the request.
-    request = tester.ut.issue(hci.HCI_LE_Subrate_Request_Command(link.handle, *values))
+    request = tester.ut.issue(
+        hci.HCI_LE_Subrate_Request_Command(link.handle, *values),
+        at_us=tester.ut.next_sync_us,
+    )
     events = 0
     active = None  # last event of this subrated cycle with a non-empty PDU
     while events < 8 * old.factor:
@@ -1101,7 +1104,8 @@ async def peripheral_host_request(tester):
         request = tester.ut.issue(
             hci.HCI_LE_Subrate_Request_Command(
                 link.handle, minimum, maximum, latency, 0, 500
-            )
+            ),
+            at_us=tester.ut.next_sync_us,
         )
         _, payload = await wait_control(
             link, Opcode.LL_SUBRATE_REQ, factor=rate.factor, after_us=request.at_us

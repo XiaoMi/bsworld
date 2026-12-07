@@ -52,32 +52,31 @@ from tests.qualification.connection import (
     check_parameter_pdu,
     check_parameter_update,
     check_parameters,
-    check_rf_stopped,
-    connection_event,
-    data_pdu,
-    disconnected,
     effective_lengths,
     observe_disconnection,
     parameter_request,
     prepare_preferences,
-    restore_peer,
-    sequence_bits,
     supported_lengths,
-    wire_event,
+    take_disconnection,
 )
 from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     airtime_us,
+    data_pdu,
+    sequence_bits,
 )
-from tests.qualification.peer import change_phy as _change_phy
-from tests.qualification.peer import check_phy_choice as _check_phy_choice
-from tests.qualification.peer import establish, peer_send
-from tests.qualification.peer import finish_phy_update as _finish_update
-from tests.qualification.peer import phy_bit as _bit
-from tests.qualification.peer import phy_request as _phy_request
-from tests.qualification.peer import phy_update_pdu as _update_pdu
-from tests.qualification.peer import settle_autonomous_phy as _settle_autonomous_phy
+from tests.qualification.peer import (
+    change_phy,
+    check_phy_choice,
+    establish,
+    finish_phy_update,
+    peer_send,
+    phy_bit,
+    phy_request,
+    phy_update_pdu,
+    settle_autonomous_phy,
+)
 
 Opcode = ControlOpcode
 ErrorCode = hci.HCI_ErrorCode
@@ -251,12 +250,12 @@ async def _central_response(link, request):
     """Handle Step 3 collision, but forbid later unsolicited requests."""
     while True:
         packet = await link.exchange(request, llid=LlId.CONTROL)
-        if _phy_request(packet) is not None:
+        if phy_request(packet) is not None:
             rejection = await link.control(Opcode.LL_REJECT_EXT_IND)
             assert rejection == bytes(
                 [Opcode.LL_REJECT_EXT_IND, Opcode.LL_PHY_REQ, PROCEDURE_COLLISION]
             )
-            await _settle_autonomous_phy(link)
+            await settle_autonomous_phy(link)
             continue
         for _ in range(16):
             if packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL:
@@ -282,14 +281,13 @@ def _initiating_selection(request, preferences, current):
 async def _past_phy_update_outcome(link, update):
     """Accept a failed past-Instant update or the source's immediate-PHY alternative."""
     tester = link.tester
-    packet, sent = await wire_event(
-        link,
+    packet, sent = await link.wire_event(
         lambda _: data_pdu(link.sn, link.nesn, update, llid=LlId.CONTROL),
         required=False,
     )
     if packet is not None:
-        restore_peer(link, packet, sent)
-    event = await tester.ut.expect(
+        link.restore_sequence(packet, sent)
+    event = await tester.ut.event(
         lambda event: isinstance(
             event,
             (
@@ -307,7 +305,7 @@ async def _past_phy_update_outcome(link, update):
             link.tx_phy = link.rx_phy = target
             for _ in range(MAINTAINED_EVENTS):
                 await link.exchange(check_ack=True)
-                assert disconnected(tester) is None
+                assert take_disconnection(tester) is None
                 assert not any(
                     isinstance(value, hci.HCI_LE_PHY_Update_Complete_Event)
                     for value in tester.ut.events
@@ -322,16 +320,14 @@ async def _past_phy_update_outcome(link, update):
         link.handle,
         ErrorCode.INSTANT_PASSED_ERROR,
     )
-    for value in list(tester.ut.events):
-        if isinstance(value, hci.HCI_LE_PHY_Update_Complete_Event):
-            assert value.connection_handle == link.handle
-            assert value.status != ErrorCode.SUCCESS
-            tester.ut.events.remove(value)
+    for value in tester.ut.take_all(hci.HCI_LE_PHY_Update_Complete_Event):
+        assert value.connection_handle == link.handle
+        assert value.status != ErrorCode.SUCCESS
     deadline = (
         tester.radio.now_us + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     )
     while link.anchor < deadline:
-        await link._send(link.channel, b'', LlId.CONTINUATION, link.anchor)
+        await link.send(link.channel, b'', LlId.CONTINUATION, link.anchor)
         until = min(
             deadline,
             link.anchor + link.parameters.interval * LL_CONN_INTERVAL_UNIT_US - 1,
@@ -344,8 +340,7 @@ async def _past_phy_update_outcome(link, update):
             )
             is None
         )
-        link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
-        link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
+        link.skip()
     await tester.wait(max(0, deadline - tester.radio.now_us))
 
 
@@ -360,11 +355,12 @@ async def _require_invalid_phy_update_maintains_link(link, update, declared):
     )
     deadline = tester.radio.now_us + LL_RESPONSE_TIMEOUT_US
     while link.anchor < deadline:
-        assert disconnected(tester) is None, 'invalid PHY field disconnected the ACL'
+        assert take_disconnection(tester) is None, (
+            'invalid PHY field disconnected the ACL'
+        )
         data = pending[0] if pending else b''
         sent_sn = link.sn
-        packet, sent = await wire_event(
-            link,
+        packet, sent = await link.wire_event(
             lambda _, data=data: data_pdu(
                 link.sn,
                 link.nesn,
@@ -383,14 +379,14 @@ async def _require_invalid_phy_update_maintains_link(link, update, declared):
                     + airtime_us(link.tx_phy, PDU_HEADER_SIZE + len(pending[0]))
                     + LL_RESPONSE_TIMEOUT_US
                 )
-        restore_peer(link, packet, sent)
+        link.restore_sequence(packet, sent)
         if packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL and packet.pdu[
             PDU_HEADER_SIZE : PDU_HEADER_SIZE + 1
         ] == bytes([Opcode.LL_FEATURE_RSP]):
             assert not pending, 'Feature Response before its request was acknowledged'
             check_feature_pdu(declared, packet.pdu[PDU_HEADER_SIZE:])
             await link.exchange(check_ack=True)
-            assert disconnected(tester) is None
+            assert take_disconnection(tester) is None
             assert not any(
                 isinstance(value, hci.HCI_LE_PHY_Update_Complete_Event)
                 for value in tester.ut.events
@@ -405,7 +401,7 @@ async def _invalid_update(tester, *, past=False, rfu=False):
     declared = 0
     if past:
         await prepare_preferences(tester, link)
-        rows = ((_bit(Phy.LE_2M), _bit(Phy.LE_2M)),)
+        rows = ((phy_bit(Phy.LE_2M), phy_bit(Phy.LE_2M)),)
     else:
         declared = int.from_bytes(
             (
@@ -415,25 +411,25 @@ async def _invalid_update(tester, *, past=False, rfu=False):
             ).le_features,
             'little',
         )
-        invalid = 128 if rfu else _bit(Phy.LE_1M) | _bit(Phy.LE_2M)
+        invalid = 128 if rfu else phy_bit(Phy.LE_1M) | phy_bit(Phy.LE_2M)
         rows = (
             (invalid, invalid),
-            (invalid, _bit(Phy.LE_1M)),
-            (_bit(Phy.LE_1M), invalid),
+            (invalid, phy_bit(Phy.LE_1M)),
+            (phy_bit(Phy.LE_1M), invalid),
         )
     for central, peripheral in rows:
-        mask = _bit(Phy.LE_2M) if past else 255
+        mask = phy_bit(Phy.LE_2M) if past else 255
         response = await link.control(
             Opcode.LL_PHY_RSP, bytes([Opcode.LL_PHY_REQ, mask, mask])
         )
         assert len(response) == PDU_CONTROL_PHY_REQ_SIZE and response[1] and response[2]
-        supported = _bit(Phy.LE_1M) | _bit(Phy.LE_2M) | _bit(Phy.LE_CODED)
+        supported = phy_bit(Phy.LE_1M) | phy_bit(Phy.LE_2M) | phy_bit(Phy.LE_CODED)
         assert not (response[1] | response[2]) & ~supported
-        if past and (not response[1] & response[2] & _bit(Phy.LE_2M)):
+        if past and (not response[1] & response[2] & phy_bit(Phy.LE_2M)):
             pytest.skip(
                 'Inconclusive: PHY response does not select a non-1M PHY in both fields'
             )
-        update = _update_pdu(link, central, peripheral)
+        update = phy_update_pdu(link, central, peripheral)
         if past:
             instant = link.counter + LL_EVENT_COUNTER_MASK // 2 & LL_EVENT_COUNTER_MASK
             update = update[:-PDU_CONTROL_INSTANT_SIZE] + instant.to_bytes(
@@ -448,7 +444,7 @@ async def _invalid_update(tester, *, past=False, rfu=False):
 def _no_change_bits(central, peripheral, current):
     return tuple(
         (
-            value if value != _bit(old) else 0
+            value if value != phy_bit(old) else 0
             for value, old in zip((central, peripheral), current)
         )
     )
@@ -459,7 +455,7 @@ async def _no_common_phy(tester, *, asymmetric=False):
     link = await establish(
         tester, central=True, peer_address=LOWER_PERIPHERAL_PUBLIC_ADDRESS
     )
-    one, two = (_bit(Phy.LE_1M), _bit(Phy.LE_2M))
+    one, two = (phy_bit(Phy.LE_1M), phy_bit(Phy.LE_2M))
     await tester.ut.command(
         hci.HCI_LE_Set_PHY_Command(link.handle, 0, one if asymmetric else two, two, 0),
         serving=(link,),
@@ -481,7 +477,7 @@ async def _no_common_phy(tester, *, asymmetric=False):
     ), 'PHY completion before the no-change indication was sent'
     update = await link.control(Opcode.LL_PHY_UPDATE_IND)
     assert update == bytes([Opcode.LL_PHY_UPDATE_IND, 0, 0, 0, 0])
-    await _finish_update(tester, link, update, event_required=True, allowed=(0, 0))
+    await finish_phy_update(tester, link, update, event_required=True, allowed=(0, 0))
     await link.disconnect(local=True)
 
 
@@ -495,7 +491,7 @@ async def _phy_timeout(tester, *, central=False, local=True):
         ),
     )
     before = tester.radio.now_us
-    mask = _bit(Phy.LE_2M)
+    mask = phy_bit(Phy.LE_2M)
     if local:
         await tester.ut.command(
             hci.HCI_LE_Set_PHY_Command(link.handle, 0, mask, mask, 0), serving=(link,)
@@ -514,7 +510,7 @@ async def _phy_timeout(tester, *, central=False, local=True):
     earliest = before + LL_RESPONSE_TIMEOUT_US - HCI_OBSERVATION_STEP_US
     latest = after + LL_RESPONSE_TIMEOUT_US + HCI_OBSERVATION_STEP_US
     while link.anchor < earliest:
-        assert disconnected(tester) is None
+        assert take_disconnection(tester) is None
         packet = await link.exchange()
         if packet.pdu[1]:
             assert packet.pdu[PDU_HEADER_SIZE:] == request
@@ -529,7 +525,7 @@ async def _phy_timeout(tester, *, central=False, local=True):
         link.handle,
         ErrorCode.LMP_OR_LL_RESPONSE_TIMEOUT_ERROR,
     )
-    await check_rf_stopped(link)
+    await link.check_rf_stopped()
     for event in tester.ut.events:
         if isinstance(event, hci.HCI_LE_PHY_Update_Complete_Event):
             assert (
@@ -547,7 +543,7 @@ async def _phy_update(tester, *, central, local):
     ) == int(hci.LeFeatureMask.LE_2M_PHY | hci.LeFeatureMask.LE_CODED_PHY), (
         'reduced-feature PHY tables require a separate procedure'
     )
-    supported = _bit(Phy.LE_1M) | _bit(Phy.LE_2M) | _bit(Phy.LE_CODED)
+    supported = phy_bit(Phy.LE_1M) | phy_bit(Phy.LE_2M) | phy_bit(Phy.LE_CODED)
     link = await establish(
         tester,
         central=central,
@@ -615,7 +611,7 @@ async def _phy_update(tester, *, central, local):
                     allowed = (req_tx & peer_a, req_rx & peer_b)
                 else:
                     selected = _initiating_selection(request, (peer_a, peer_b), current)
-                    update = _update_pdu(link, *selected)
+                    update = phy_update_pdu(link, *selected)
                     await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
                     allowed = (req_rx, req_tx)
                 event_required = status.status == ErrorCode.SUCCESS
@@ -627,7 +623,7 @@ async def _phy_update(tester, *, central, local):
                     allowed = (rx, tx)
                     if tx == rx and tx.bit_count() == 1:
                         assert not any(update[1:3]) or all(
-                            (selected or _bit(old)) == tx
+                            (selected or phy_bit(old)) == tx
                             for selected, old in zip(update[1:3], current)
                         ), 'single-PHY request did not select symmetric effective PHYs'
                 else:
@@ -641,11 +637,11 @@ async def _phy_update(tester, *, central, local):
                         (preferences_central, preferences_peripheral),
                         current,
                     )
-                    update = _update_pdu(link, *selected)
+                    update = phy_update_pdu(link, *selected)
                     await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
                     allowed = (tx & rsp_rx, rx & rsp_tx)
                 event_required = False
-            changes += await _finish_update(
+            changes += await finish_phy_update(
                 tester,
                 link,
                 update,
@@ -687,7 +683,7 @@ async def _central_collision(tester, *, procedure):
     link = await establish(
         tester, central=True, peer_address=LOWER_PERIPHERAL_PUBLIC_ADDRESS
     )
-    mask = _bit(Phy.LE_2M)
+    mask = phy_bit(Phy.LE_2M)
     request_opcode = {
         'phy': Opcode.LL_PHY_REQ,
         'map': Opcode.LL_CHANNEL_MAP_IND,
@@ -764,20 +760,20 @@ async def _central_collision(tester, *, procedure):
     assert rejection == bytes([Opcode.LL_REJECT_EXT_IND, Opcode.LL_PHY_REQ, reason])
     if procedure == 'phy':
         assert len(original) == PDU_CONTROL_PHY_REQ_SIZE and original[1] and original[2]
-        supported = sum(_bit(phy) for phy in Phy)
+        supported = sum(phy_bit(phy) for phy in Phy)
         assert not (original[1] | original[2]) & ~supported
         update = await link.control(
             Opcode.LL_PHY_UPDATE_IND, bytes([Opcode.LL_PHY_RSP, mask, mask])
         )
         allowed = (original[1] & mask, original[2] & mask)
-        if not _check_phy_choice(
+        if not check_phy_choice(
             update,
             allowed,
             (link.rx_phy, link.tx_phy),
             constrained_zero=True,
         ):
             pytest.skip('Inconclusive: Central did not select a PHY change')
-        await _finish_update(
+        await finish_phy_update(
             tester,
             link,
             update,
@@ -820,7 +816,7 @@ async def _central_collision(tester, *, procedure):
 async def _phy_collision_peripheral_collision(tester, *, procedure):
     """Yield a local PHY procedure to the Central without losing its new procedure."""
     link = await establish(tester, peer_address=LOWER_CENTRAL_PUBLIC_ADDRESS)
-    mask = _bit(Phy.LE_2M)
+    mask = phy_bit(Phy.LE_2M)
     await tester.ut.command(
         hci.HCI_LE_Set_PHY_Command(link.handle, 0, mask, mask, 0), serving=(link,)
     )
@@ -865,11 +861,7 @@ async def _phy_collision_peripheral_collision(tester, *, procedure):
         llid=LlId.CONTROL,
         check_ack=True,
     )
-    failures = [
-        event
-        for event in tester.ut.events
-        if isinstance(event, hci.HCI_LE_PHY_Update_Complete_Event)
-    ]
+    failures = tester.ut.take_all(hci.HCI_LE_PHY_Update_Complete_Event)
     assert failures or procedure == 'phy', 'missing HCI PHY collision failure'
     for event in failures:
         assert (event.status, event.connection_handle, event.tx_phy, event.rx_phy) == (
@@ -878,22 +870,21 @@ async def _phy_collision_peripheral_collision(tester, *, procedure):
             Phy.LE_1M,
             Phy.LE_1M,
         )
-        tester.ut.events.remove(event)
     if procedure == 'phy':
         response = packet.pdu[PDU_HEADER_SIZE:]
         if not response or response[0] != Opcode.LL_PHY_RSP:
             response = await link.control(Opcode.LL_PHY_RSP)
         assert len(response) == PDU_CONTROL_PHY_REQ_SIZE
-        supported = _bit(Phy.LE_1M) | _bit(Phy.LE_2M) | _bit(Phy.LE_CODED)
+        supported = phy_bit(Phy.LE_1M) | phy_bit(Phy.LE_2M) | phy_bit(Phy.LE_CODED)
         assert (
             response[1]
             and response[2]
             and (not (response[1] | response[2]) & ~supported)
         )
         assert response[1] & response[2] & mask
-        update = _update_pdu(link, mask, mask)
+        update = phy_update_pdu(link, mask, mask)
         await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
-        await _finish_update(
+        await finish_phy_update(
             tester, link, update, event_required=True, allowed=(mask, mask)
         )
     elif procedure == 'parameters':
@@ -938,9 +929,9 @@ UNCODED_PACKET_TIME_US = 328
 
 async def _complete_update(stream, update, target):
     link, tester = (stream.link, stream.tester)
-    mask = _bit(target)
-    supported = sum(_bit(phy) for phy in Phy)
-    _check_phy_choice(
+    mask = phy_bit(target)
+    supported = sum(phy_bit(phy) for phy in Phy)
+    check_phy_choice(
         update,
         (supported, supported),
         (link.rx_phy, link.tx_phy) if link.central else (link.tx_phy, link.rx_phy),
@@ -1018,12 +1009,12 @@ async def _mandatory_coded_minimum(tester, *, central):
         if central:
             update = await stream.control(
                 Opcode.LL_PHY_UPDATE_IND,
-                bytes([Opcode.LL_PHY_RSP, _bit(Phy.LE_1M), _bit(Phy.LE_1M)]),
+                bytes([Opcode.LL_PHY_RSP, phy_bit(Phy.LE_1M), phy_bit(Phy.LE_1M)]),
                 queue=False,
             )
-            assert update == _update_pdu(link, 0, 0)
+            assert update == phy_update_pdu(link, 0, 0)
         else:
-            await stream.event(_update_pdu(link, 0, 0), queue=False)
+            await stream.event(phy_update_pdu(link, 0, 0), queue=False)
     event = await tester.ut.event(hci.HCI_LE_PHY_Update_Complete_Event, serving=(link,))
     assert (event.status, event.connection_handle, event.tx_phy, event.rx_phy) == (
         ErrorCode.SUCCESS,
@@ -1096,7 +1087,7 @@ async def _packet_time_restrictions(
     if local or not central or coded:
         await prepare_preferences(tester, link)
     if not coded:
-        await _change_phy(tester, link, Phy.LE_2M, local=central)
+        await change_phy(tester, link, Phy.LE_2M, local=central)
     size, time_us = (
         (CODED_PACKET_OCTETS, CODED_PACKET_TIME_US)
         if coded
@@ -1125,7 +1116,7 @@ async def _packet_time_restrictions(
             hci.HCI_LE_Set_PHY_Command(link.handle, 3, 0, 0, 0), serving=(link,)
         )
         if await stream.control(Opcode.LL_PHY_REQ, required=False) is not None:
-            mask = _bit(Phy.LE_2M)
+            mask = phy_bit(Phy.LE_2M)
             update = await stream.control(
                 Opcode.LL_PHY_UPDATE_IND, bytes([Opcode.LL_PHY_RSP, mask, mask])
             )
@@ -1177,7 +1168,7 @@ async def _packet_time_restrictions(
 async def _start_update(stream, target, *, local, no_change=False, fallback=False):
     tester, link = (stream.tester, stream.link)
     procedure_before_us = tester.radio.now_us
-    mask = _bit(target)
+    mask = phy_bit(target)
     if local:
         await tester.wait(0)
         stream.enqueue()
@@ -1194,7 +1185,7 @@ async def _start_update(stream, target, *, local, no_change=False, fallback=Fals
                 pytest.skip(
                     'Inconclusive: IUT request does not permit the selected PHY'
                 )
-            await stream.event(_update_pdu(link, 0, 0))
+            await stream.event(phy_update_pdu(link, 0, 0))
             event = await tester.ut.event(
                 hci.HCI_LE_PHY_Update_Complete_Event, serving=(link,)
             )
@@ -1220,7 +1211,7 @@ async def _start_update(stream, target, *, local, no_change=False, fallback=Fals
                 Opcode.LL_PHY_UPDATE_IND, bytes([Opcode.LL_PHY_RSP, mask, mask])
             )
     else:
-        preferences = mask | (_bit(link.tx_phy) if no_change else 0)
+        preferences = mask | (phy_bit(link.tx_phy) if no_change else 0)
         request = bytes([Opcode.LL_PHY_REQ, preferences, preferences])
         if link.central:
             return await stream.control(Opcode.LL_PHY_UPDATE_IND, request)
@@ -1244,9 +1235,9 @@ async def _start_update(stream, target, *, local, no_change=False, fallback=Fals
                 + LL_RESPONSE_TIMEOUT_US
                 - HCI_OBSERVATION_STEP_US
             )
-        update = _update_pdu(link, 0, 0)
+        update = phy_update_pdu(link, 0, 0)
     else:
-        update = _update_pdu(link, mask, mask)
+        update = phy_update_pdu(link, mask, mask)
     if no_change:
         # The Lower Central sends the update before DATA returned by this exchange.
         stream.restricted = False
@@ -1297,8 +1288,7 @@ class _AclStream:
         await self.tester.wait(0)
         if queue:
             self.enqueue()
-        for packet in await connection_event(
-            self.link,
+        for packet in await self.link.connection_event(
             data,
             llid=LlId.CONTROL if data else LlId.CONTINUATION,
             response_timeout_after_us=response_timeout_after_us,

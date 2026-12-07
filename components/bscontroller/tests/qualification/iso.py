@@ -18,7 +18,8 @@ from cryptography.hazmat.primitives.cmac import CMAC
 
 from bscontroller import hci
 from bscontroller.radio.base import Phy
-from tests.qualification.air_tester import ROLE_LEAD_US, follow_auxiliary
+from tests.qualification.air_tester import ROLE_LEAD_US, Role, follow_auxiliary
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.packets import (
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     airtime_us,
@@ -29,7 +30,6 @@ from tests.qualification.packets import (
     ext_pdu,
 )
 from tests.qualification.periodic import PeriodicAdvertiser, PeriodicTrain
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 
 CODE = b'BIS-qual-code-01'  # IXIT Broadcast_Code, 16 HCI-order octets.
 ALL_CHANNELS = (1 << 37) - 1
@@ -99,7 +99,7 @@ class _BigEvent:
 
 
 @dataclass
-class BigTrain:
+class BigTrain(Role):
     anchor: int
     interval: int = 8
     num_bis: int = 1
@@ -303,6 +303,12 @@ class BigTrain:
         self.observed.clear()
         while self.anchor <= now_us:
             self.next_event()
+
+    def keep_up(self, tester):
+        """Observe the IUT's BIG from now on, also while the test waits."""
+        self.align(tester.radio.now_us)
+        self.tester = tester
+        tester.keep(self)
 
     @property
     def keep_us(self):
@@ -595,7 +601,7 @@ async def received_sdu(tester, handle, **options):
     data, such as those it kept up while the test waited for the IUT.
     """
     while True:
-        packet = await tester.ut.expect(
+        packet = await tester.ut.event(
             lambda event: isinstance(event, hci.HCI_IsoDataPacket)
             and event.connection_handle == handle,
             **options,
@@ -947,9 +953,7 @@ async def observe_broadcaster(tester, sid=0):
     """Observe the IUT's BIG from now on, also while the test waits."""
     big = BigTrain.from_periodic(await periodic_packet(tester, sid))
     assert big is not None
-    big.align(tester.radio.now_us)
-    big.tester = tester
-    tester.keep(big)
+    big.keep_up(tester)
     return big
 
 
@@ -974,7 +978,7 @@ async def terminate_broadcaster(tester, big, handle=0, supply=None, serving=()):
     payloads, control = await big.receive(tester, required=False)
     assert not payloads and control is None
     # The BIG has ended.
-    tester.release(big)
+    big.release()
     event = await tester.ut.event(
         hci.HCI_LE_Terminate_BIG_Complete_Event, serving=serving
     )
@@ -1010,10 +1014,13 @@ async def finish_receiver(tester, peer, *, terminate=True):
         hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0), serving=(peer,)
     )
     # The procedure is over: the Lower Tester stops its broadcast.
-    peer.stop()
+    peer.release()
 
 
-class IsoBroadcaster:
+class IsoBroadcaster(Role):
+    """The Lower Tester's periodic train and BIG, which it keeps up until
+    ``release()``."""
+
     def __init__(self, tester, *, encrypted=False, framed=False, **changes):
         now = tester.radio.now_us
         generator = Random(now)
@@ -1043,6 +1050,8 @@ class IsoBroadcaster:
         # reported for them, by connection handle.
         self.kept_events = 0
         self.kept_reports = Counter()
+        # The IUT's handles of its syncs to the train and to the BIG.
+        self.sync_handle = self.big_handle = None
         tester.keep(self)
 
     @property
@@ -1069,10 +1078,6 @@ class IsoBroadcaster:
             await advertiser.announce_next(self.tester)
         elif await self.step(self.tester, omit_bis=self.omit_bis):
             self.kept_events += 1
-
-    def stop(self):
-        """The Lower Tester stops this periodic train and BIG."""
-        self.tester.release(self)
 
     async def received_sdu(self, tester):
         """Return the IUT's next HCI ISO data packet with an SDU.
@@ -1241,7 +1246,7 @@ async def acquire_periodic_receiver(
             # Reports of an earlier sync, with the same handle, came before.
             return isinstance(value, pair) and value.arrival > established.arrival
 
-        report = await tester.ut.expect(mine, serving=(peer,))
+        report = await tester.ut.event(mine, serving=(peer,))
         assert isinstance(report, pair[0])
         if optional_info_intervals:
             # LL/BIS/SNC/BV-22-C permits an immediate Pass when the receiver
@@ -1258,7 +1263,7 @@ async def acquire_periodic_receiver(
                 else:
                     await peer.step(tester, omit_bis=omit_bis)
         else:
-            info = await tester.ut.expect(mine, serving=(peer,))
+            info = await tester.ut.event(mine, serving=(peer,))
             assert isinstance(info, pair[1])
         assert report.sync_handle == info.sync_handle == established.sync_handle
         assert (

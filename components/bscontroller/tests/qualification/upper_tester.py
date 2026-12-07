@@ -4,11 +4,12 @@
 """The Upper Tester's runner at the IUT's HCI, in the IUT's thread.
 
 It performs predefined HCI steps, ``async def steps(ut, *args)``, on the
-IUT's loop and simulation time, from the IUT time the test sets
-(``RemoteUpperTester.perform`` in hci_tester.py). Steps use only their
-arguments and ``ut``, an ``UpperTester``, and return their result to the
-test. Every packet of the Controller also reaches the test. PROTOCOL.md
-explains the design.
+IUT's loop and simulation time, from the IUT's next sync point, where it
+reads its inbox, or from the IUT time the test sets
+(``RemoteUpperTester.perform`` in hci_tester.py).
+Steps use only their arguments and ``ut``, an ``UpperTester``, and return
+their result to the test. Every packet of the Controller also reaches the
+test. PROTOCOL.md explains the design.
 """
 
 from __future__ import annotations
@@ -18,68 +19,16 @@ import concurrent.futures
 import heapq
 import itertools
 from collections import defaultdict, deque
-from collections.abc import Callable
 
 from bscontroller import hci
-from bscontroller.linklayer import LL_RESPONSE_TIMEOUT_US
-
-ErrorCode = hci.HCI_ErrorCode
-REPLIES = (hci.HCI_Command_Complete_Event, hci.HCI_Command_Status_Event)
-# How long a wait for an HCI packet lasts by default: one second.
-HCI_REPLY_TIMEOUT_US = 1_000_000
-# An LL procedure ends within the LL response timeout (Core Vol 6, Part B,
-# 5.2): Upper Tester steps wait that long for the event that reports its end.
-PROCEDURE_TIMEOUT_US = LL_RESPONSE_TIMEOUT_US
-
-
-# The Controller reports a connection with either event, as the Host's
-# event mask selects.
-CONNECTION_COMPLETE = (
-    hci.HCI_LE_Connection_Complete_Event,
-    hci.HCI_LE_Enhanced_Connection_Complete_Event,
+from tests.qualification.hci_rules import (
+    HCI_REPLY_TIMEOUT_US,
+    REPLIES,
+    ErrorCode,
+    is_reply,
+    matcher,
+    reply_parameters,
 )
-
-
-def matcher(match) -> Callable:
-    """A predicate on HCI packets; ``match`` is one already, or a packet
-    type, or a tuple of them."""
-    if isinstance(match, type | tuple):
-        return lambda packet: isinstance(packet, match)
-    return match
-
-
-def is_reply(event, command):
-    """Whether ``event`` is the Command Complete or Status of ``command``."""
-    return isinstance(event, REPLIES) and event.command_opcode == command.op_code
-
-
-def reply_parameters(command, event, status=ErrorCode.SUCCESS):
-    """Check the reply ``event`` to ``command``; return its parameters.
-
-    ``status`` is the status, or a tuple of the statuses, it may have.
-    """
-    expected = (
-        hci.HCI_Command_Status_Event
-        if isinstance(command, hci.HCI_AsyncCommand)
-        else hci.HCI_Command_Complete_Event
-    )
-    assert isinstance(event, expected), (command.name, event)
-    assert event.num_hci_command_packets == 1
-    parameters = (
-        event
-        if isinstance(event, hci.HCI_Command_Status_Event)
-        else event.return_parameters
-    )
-    actual = (
-        parameters.data[0]
-        if isinstance(parameters, hci.HCI_GenericReturnParameters)
-        else parameters[0]
-        if isinstance(parameters, bytes)
-        else parameters.status
-    )
-    allowed = status if isinstance(status, tuple) else (status,)
-    assert actual in allowed, (command.name, actual, status)
-    return parameters
 
 
 class UpperTester:
@@ -107,13 +56,17 @@ class UpperTester:
         """Hand HCI packets to the Controller at once, in order."""
         self._runner.send(self, packets)
 
+    async def request(self, command):
+        """Send ``command``; return its reply, which only these steps see."""
+        self._runner.send(self, (command,), own_reply=True)
+        return await self.event(lambda event: is_reply(event, command))
+
     async def command(self, command, status=ErrorCode.SUCCESS):
         """Send ``command``; check its reply's status; return its parameters.
 
         ``status`` is the status, or a tuple of the statuses, it may have.
         """
-        event = await command_reply(self, command)
-        return reply_parameters(command, event, status)
+        return reply_parameters(command, await self.request(command), status)
 
     def take(self, match, *, claim=True) -> hci.HCI_Packet | None:
         """Take the first packet that matches, if any, without waiting.
@@ -129,11 +82,11 @@ class UpperTester:
                 return packet
         return None
 
-    async def event(self, match, *, timeout_us=HCI_REPLY_TIMEOUT_US, claim=True):
-        """Take the first packet that matches; wait for it up to ``timeout_us``."""
-        packet = await self.event_until(match, self.now_us + timeout_us, claim=claim)
+    async def event(self, match, *, within_us=HCI_REPLY_TIMEOUT_US, claim=True):
+        """Take the first packet that matches; wait for it up to ``within_us``."""
+        packet = await self.event_until(match, self.now_us + within_us, claim=claim)
         assert packet is not None, (
-            f'{self.run.name}: no matching HCI packet within {timeout_us} us'
+            f'{self.run.name}: no matching HCI packet within {within_us} us'
         )
         return packet
 
@@ -163,12 +116,17 @@ class UpperTester:
 class UtRun:
     """One run of Upper Tester steps, seen from the test.
 
-    Awaiting it, through ``RemoteUpperTester.finish()``, gives its result or
+    ``RemoteUpperTester.finish()`` waits for it and gives its result, or
     raises what it raised. ``sent`` and ``replies`` hold, on the tester's
     loop, the packets it sent and the replies to its commands, in order.
+    ``at_us`` is the IUT time it was set to start at, or None for a run that
+    starts at the IUT's next sync point. ``start_us`` and ``end_us`` are
+    the IUT times it started and ended at: the runner sets them before the
+    IUT's next PHY request, so the tester sees them once its PHY time passes
+    them.
     """
 
-    def __init__(self, name: str, at_us: int, check=None):
+    def __init__(self, name: str, at_us: int | None = None, check=None):
         self.name = name
         self.at_us = at_us
         # Applied to the steps' result on the tester's loop.
@@ -177,12 +135,13 @@ class UtRun:
         self.future = concurrent.futures.Future()
         self.sent = []
         self.replies = []
-        # The task on the IUT's loop, once the run started.
-        self.task = None
-        # Whether the test stopped it, also before it started.
-        self.stopped = False
-        # The IUT time it ended at, once it ended.
+        self.start_us = None
         self.end_us = None
+
+    @property
+    def time_us(self) -> int | None:
+        """The IUT time the run's result bears: when it ended."""
+        return self.end_us
 
     def done(self) -> bool:
         return self.future.done()
@@ -193,49 +152,46 @@ class UtRun:
         result = self.future.result()
         return result if self.check is None else self.check(result)
 
-    def _finished(self, task: asyncio.Task) -> None:
-        # Runs on the IUT's loop: its time is the run's end.
-        self.end_us = asyncio.get_running_loop().now_us
-        if task.cancelled():
-            self.future.cancel()
-        elif (error := task.exception()) is not None:
-            self.future.set_exception(error)
-        else:
-            self.future.set_result(task.result())
-
     def __repr__(self):
-        return f'<UtRun {self.name} at {self.at_us} us>'
+        start = 'when read' if self.at_us is None else f'at {self.at_us} us'
+        return f'<UtRun {self.name} {start}>'
 
 
 class UtRunner:
     """The Upper Tester at the IUT's HCI, in the IUT's thread: it performs
     the tests' steps.
 
-    Each packet of the Controller goes to the test, through
-    ``upper(packet, arrival, time_us, run)``, and to each active run; a
-    reply to a run's command goes to that run only, and ``run`` names it.
-    ``arrival`` numbers the packets in arrival order; ``time_us`` is the IUT
-    time the Controller sent it at. The test learns what a run sent through
-    ``note(run, packets)``, and which packet a run took first through
-    ``claim(arrival)``.
+    It reports to ``sink``, the test's side, through ``post(function,
+    *args)``, which runs a call on the tester's loop. Each packet of the
+    Controller goes to ``sink.on_packet(packet, arrival, time_us, run)`` and
+    to each active run; a reply to a run's command goes to that run only, and
+    ``run`` names it. ``arrival`` numbers the packets in arrival order;
+    ``time_us`` is the IUT time the Controller sent it at. What a run sends
+    goes to ``sink.note_sent(run, packets)``, and the arrival of a packet a
+    run took first to ``sink.claim(arrival)``.
     """
 
-    def __init__(self, port, upper, note, claim):
+    def __init__(self, port, sink, post):
         self.connection = port.attach(self)
-        self.upper = upper
-        self.note = note
-        self._claim = claim
+        self.sink = sink
+        self.post = post
         self.active = []
         self.arrivals = 0
         self.claimed = set()
         self.awaiting = defaultdict(deque)
+        # The task of each run that started, and the runs the test stopped,
+        # also before they started.
+        self.tasks = {}
+        self.stopped = set()
 
     def start(self, run: UtRun, steps, args) -> None:
         """Start ``steps(ut, *args)`` now, on the IUT's loop, unless the test
         stopped the run before."""
-        if run.stopped:
+        if run in self.stopped:
             run.future.cancel()
             return
+        loop = asyncio.get_running_loop()
+        run.start_us = loop.now_us
         ut = UpperTester(self, run)
 
         async def perform():
@@ -245,14 +201,25 @@ class UtRunner:
             finally:
                 self.active.remove(ut)
 
-        run.task = asyncio.get_running_loop().create_task(perform())
-        run.task.add_done_callback(run._finished)
+        task = self.tasks[run] = loop.create_task(perform())
+        task.add_done_callback(lambda task: self._finished(run, task))
 
     def stop(self, run: UtRun) -> None:
         """Stop ``run``; one not started yet does not start."""
-        run.stopped = True
-        if run.task is not None:
-            run.task.cancel()
+        self.stopped.add(run)
+        if (task := self.tasks.get(run)) is not None:
+            task.cancel()
+
+    @staticmethod
+    def _finished(run: UtRun, task: asyncio.Task) -> None:
+        # The IUT's time is the run's end.
+        run.end_us = asyncio.get_running_loop().now_us
+        if task.cancelled():
+            run.future.cancel()
+        elif (error := task.exception()) is not None:
+            run.future.set_exception(error)
+        else:
+            run.future.set_result(task.result())
 
     def on_packet(self, packet: bytes) -> None:
         arrival = self.arrivals
@@ -267,7 +234,13 @@ class UtRunner:
                 owner = pending.popleft()
                 if not pending:
                     del self.awaiting[event.command_opcode]
-        self.upper(packet, arrival, time_us, owner.run if owner is not None else None)
+        self.post(
+            self.sink.on_packet,
+            packet,
+            arrival,
+            time_us,
+            owner.run if owner is not None else None,
+        )
         if owner is not None:
             if owner in self.active:
                 owner._deliver(event)
@@ -280,27 +253,30 @@ class UtRunner:
         arrival = getattr(packet, 'arrival', None)
         if arrival is not None and arrival not in self.claimed:
             self.claimed.add(arrival)
-            self._claim(arrival)
+            self.post(self.sink.claim, arrival)
 
-    def send(self, ut: UpperTester, packets, *, claim_reply=False) -> None:
+    def send(self, ut: UpperTester, packets, *, own_reply=False) -> None:
+        """Hand ``packets`` of ``ut``'s run to the Controller; with
+        ``own_reply``, the reply to its command goes to that run only."""
         packets = [bytes(packet) for packet in packets]
-        self.note(ut.run, packets)
+        self.post(self.sink.note_sent, ut.run, packets)
         # The Controller delivers each HCI packet in a callback of its own,
         # so the packets go in at once, as from a Host on the IUT.
         for packet in packets:
             if len(packet) >= 4 and packet[0] == hci.HCI_COMMAND_PACKET:
                 opcode = int.from_bytes(packet[1:3], 'little')
-                self.awaiting[opcode].append(ut if claim_reply else None)
+                self.awaiting[opcode].append(ut if own_reply else None)
             self.connection.on_packet(packet)
 
 
 class UtInbox:
-    """Hand the test's requests to the Upper Tester at set IUT times.
+    """Hand the test's requests to the Upper Tester.
 
-    ``post(at_us, function, *args)`` runs ``function(*args)`` on the IUT's
-    loop at ``at_us``; requests for the same time run in posting order. The
-    IUT reads its inbox once per step at least, so ``at_us`` must lie at
-    least a step ahead.
+    ``post(None, function, *args)`` runs ``function(*args)`` on the IUT's
+    loop at its next sync point, where it reads its inbox, in posting order.
+    ``post(at_us, function, *args)`` runs it at IUT time ``at_us`` instead;
+    requests for the same time run in posting order. ``at_us`` must not
+    precede the read (``RemoteUpperTester.next_sync_us``).
     """
 
     def __init__(self, worker):
@@ -308,8 +284,11 @@ class UtInbox:
         self.pending = []
         self.order = itertools.count()
 
-    def post(self, at_us: int, function, *args) -> None:
-        self.worker.post(self._queue, at_us, next(self.order), function, args)
+    def post(self, at_us: int | None, function, *args) -> None:
+        if at_us is None:
+            self.worker.post(function, *args)
+        else:
+            self.worker.post(self._queue, at_us, next(self.order), function, args)
 
     def _queue(self, at_us, order, function, args) -> None:
         loop = asyncio.get_running_loop()
@@ -324,12 +303,6 @@ class UtInbox:
             function(*args)
 
 
-async def command_reply(ut: UpperTester, command):
-    """The Upper Tester steps of one command: send it, return its reply."""
-    ut._runner.send(ut, (command,), claim_reply=True)
-    return await ut.event(lambda event: is_reply(event, command))
-
-
-async def send(ut: UpperTester, *packets) -> None:
+async def send_packets(ut: UpperTester, *packets) -> None:
     """The Upper Tester steps that send ``packets`` as they are."""
     ut.send(*packets)

@@ -32,7 +32,7 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.discovery import REPORT_DELIVERY_US
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     create_sync,
     extended_enable,
     extended_parameters,
@@ -431,7 +431,7 @@ async def duplicate_periodic_sync(tester):
         while tester.ut.take(lambda event: isinstance(event, ExtendedReport)):
             pass
         with announcing((index,)) as announcer:
-            event = await tester.ut.expect(reported, serving=(*advertisers, announcer))
+            event = await tester.ut.event(reported, serving=(*advertisers, announcer))
         assert event.reports
         for report in event.reports:
             assert report.address == PEER_ADDRESS
@@ -450,7 +450,7 @@ async def duplicate_periodic_sync(tester):
             pytest.skip('Inconclusive: insufficient periodic synchronization capacity')
         assert event.status == ErrorCode.SUCCESS and event.advertising_sid == sid
         assert event.advertiser_address == PEER_ADDRESS
-        report = await tester.ut.expect(
+        report = await tester.ut.event(
             lambda item: isinstance(item, hci.HCI_LE_Periodic_Advertising_Report_Event)
             and item.sync_handle == event.sync_handle,
             serving=serving,
@@ -495,7 +495,7 @@ async def duplicate_periodic_sync(tester):
         )
     assert second_handle != first_handle
     # Step 9: stop the synchronized train of the first identity.
-    advertisers[first].stop()
+    advertisers[first].release()
     running = (advertisers[1], advertisers[third])
     await announce((1, third))
     # Steps 10-13.
@@ -612,7 +612,7 @@ async def periodic_advertiser_list_identity(tester):
 
         # The IUT scans one channel at a time: announce until it reports.
         with advertiser.train.announcing(tester) as announcer:
-            event = await tester.ut.expect(reported, serving=(announcer,))
+            event = await tester.ut.event(reported, serving=(announcer,))
         assert event.reports
         for report in event.reports:
             assert report.address == PEER_ADDRESS

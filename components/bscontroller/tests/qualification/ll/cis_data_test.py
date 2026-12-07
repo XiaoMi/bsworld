@@ -24,6 +24,7 @@ from tests.qualification.cis import (
     establish_peer_cis,
     host_stream,
 )
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US, PROCEDURE_TIMEOUT_US
 from tests.qualification.iso import (
     IsoSource,
     channels,
@@ -33,7 +34,6 @@ from tests.qualification.iso import (
     received_sdu,
 )
 from tests.qualification.packets import airtime_us
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US, PROCEDURE_TIMEOUT_US
 
 ErrorCode = hci.HCI_ErrorCode
 NESN, SN, NPI = 0x04, 0x08, 0x40
@@ -258,7 +258,7 @@ async def accept_requests(ut, count):
     requests as they come. The Lower Tester checks each request too."""
     for _ in range(count):
         request = await ut.event(
-            hci.HCI_LE_CIS_Request_Event, timeout_us=PROCEDURE_TIMEOUT_US, claim=False
+            hci.HCI_LE_CIS_Request_Event, within_us=PROCEDURE_TIMEOUT_US, claim=False
         )
         await ut.command(
             hci.HCI_LE_Accept_CIS_Request_Command(request.cis_connection_handle)
@@ -267,7 +267,7 @@ async def accept_requests(ut, count):
 
 async def observe_established(tester, peer, handle, *, serving=()):
     await peer.exchange()
-    event = await tester.ut.expect(
+    event = await tester.ut.event(
         lambda event: isinstance(event, hci.HCI_LE_CIS_Established_Event)
         and event.connection_handle == handle,
         serving=serving,
@@ -325,8 +325,8 @@ async def no_unsolicited_peripheral_pdu(tester):
         lambda _: outgoing,
         sdu_interval_us=peer.interval_us,
         iso_interval_us=peer.interval_us,
-        buffers=await tester.serve(
-            link, peer, until=tester.ut.issue(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+        buffers=await tester.ut.command(
+            hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(link, peer)
         ),
         serving=(link, peer),
     ).start()
@@ -395,7 +395,7 @@ async def two_cis_one_cig(tester):
     # HCI defines no latency: the Upper Tester accepts each request as it
     # comes, so that both handshakes end before the CISes' first anchor.
     run = tester.ut.perform(accept_requests, 2)
-    await link.serve(until=tester.reached(run.at_us))
+    await tester.ut.running(run, serving=(link,))
     count = (link.counter + 12) & 0xFFFF
     exchanges = []
     spacing = 5000
@@ -433,7 +433,10 @@ async def two_cis_one_cig(tester):
         for index, (peer, handle) in enumerate(exchanges):
             outgoing = bytes([0, index, repeated]) * 13
             incoming = bytes([1, index, repeated]) * 17
-            sent = tester.ut.send(bytes(iso_packet(handle, repeated, outgoing)))
+            sent = tester.ut.send(
+                bytes(iso_packet(handle, repeated, outgoing)),
+                at_us=tester.ut.next_sync_us,
+            )
             peer.start_event()
             streams.append((peer, handle, outgoing, incoming))
         # Serve both CISes in time order until each carries its Host SDU: HCI

@@ -62,41 +62,37 @@ from tests.qualification.connection import (
     check_feature_pdu,
     check_parameter_pdu,
     check_parameters,
-    check_rf_stopped,
     completion,
-    data_pdu,
-    disconnected,
     effective_lengths,
     observe_disconnection,
     prepare_preferences,
     procedure_timeout,
     quiet_events,
-    receive_central_event,
-    restore_peer,
-    sequence_bits,
     supported_lengths,
+    take_disconnection,
     version_link,
     version_payload,
-    wire_event,
 )
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     LinkParameters,
     airtime_us,
+    data_pdu,
+    sequence_bits,
     window_widening,
 )
 from tests.qualification.peer import (
     PeerLink,
     establish,
+    finish_phy_update,
     host_send,
     peer_send,
+    phy_bit,
+    phy_update_pdu,
     received_acl,
 )
-from tests.qualification.peer import finish_phy_update as _finish_update
-from tests.qualification.peer import phy_bit as _bit
-from tests.qualification.peer import phy_update_pdu as _update_pdu
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 
 Opcode = ControlOpcode
 ErrorCode = hci.HCI_ErrorCode
@@ -235,9 +231,8 @@ async def _connection_termination(tester, *, central, local):
         response = await link.control(Opcode.LL_TERMINATE_IND)
         assert response == bytes([Opcode.LL_TERMINATE_IND, reason])
         if not central:
-            await link._send(link.channel, b'', LlId.CONTINUATION, link.anchor)
-            link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-            link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
+            await link.send(link.channel, b'', LlId.CONTINUATION, link.anchor)
+            link.skip()
     else:
         sn = link.sn
         channel = link.channel
@@ -262,15 +257,14 @@ async def _connection_termination(tester, *, central, local):
             assert response.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTINUATION
             assert response.pdu[PDU_HEADER_SIZE:] == b''
             sn = link.sn
-            link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-            link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
+            link.skip()
         assert int(bool(response.pdu[0] & PDU_DATA_NESN_MASK)) != sn
     deadline = (
         tester.radio.now_us + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     )
     while link.anchor < deadline:
         if not central:
-            await link._send(link.channel, b'', LlId.CONTINUATION, link.anchor)
+            await link.send(link.channel, b'', LlId.CONTINUATION, link.anchor)
         until = min(
             deadline,
             link.anchor + link.parameters.interval * LL_CONN_INTERVAL_UNIT_US - 1,
@@ -281,8 +275,7 @@ async def _connection_termination(tester, *, central, local):
             **link.radio_parameters,
         )
         assert packet is None, 'connection traffic continued after termination ACK'
-        link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-        link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
+        link.skip()
     await tester.wait(max(0, deadline - tester.radio.now_us))
     event = tester.ut.take(
         lambda event: isinstance(event, hci.HCI_Disconnection_Complete_Event)
@@ -351,7 +344,7 @@ async def _invalid_control_invalid_llid(tester, *, central=False):
 
     until = 0
     for attempt in range(5):
-        packet, sent = await wire_event(link, build)
+        packet, sent = await link.wire_event(build)
         if attempt == 0:
             until = (
                 link.last_sent_end_us
@@ -366,7 +359,7 @@ async def _invalid_control_invalid_llid(tester, *, central=False):
         nesn = sequence_bits(packet)[0] ^ 1
     else:
         raise AssertionError('reserved LLID not acknowledged within four retries')
-    restore_peer(link, packet, sent)
+    link.restore_sequence(packet, sent)
     while tester.radio.now_us < until:
         packet = await link.exchange()
         check_ignored(packet)
@@ -432,7 +425,7 @@ async def _coded_reception(tester, *, central):
             LOWER_PERIPHERAL_PUBLIC_ADDRESS if central else LOWER_CENTRAL_PUBLIC_ADDRESS
         ),
     )
-    coded = _bit(Phy.LE_CODED)
+    coded = phy_bit(Phy.LE_CODED)
     if central:
         await tester.ut.command(
             hci.HCI_LE_Set_PHY_Command(link.handle, 0, coded, coded, 0), serving=(link,)
@@ -452,9 +445,9 @@ async def _coded_reception(tester, *, central):
         assert len(response) == PDU_CONTROL_PHY_REQ_SIZE and response[1] and response[2]
         if not response[1] & response[2] & coded:
             pytest.skip('Inconclusive: Peripheral PHY response does not support Coded')
-        update = _update_pdu(link, coded, coded)
+        update = phy_update_pdu(link, coded, coded)
         await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
-    await _finish_update(
+    await finish_phy_update(
         tester, link, update, event_required=True, allowed=(coded, coded)
     )
     before = (PDU_DATA_PAYLOAD_SIZE_MIN, PDU_DATA_PAYLOAD_TIME_CODED_MIN_US) * 2
@@ -528,13 +521,12 @@ async def _receive_coding_sequence(tester, link, size):
         await received_acl(tester, link, data, False)
         start = response.end_us + LL_IFS_US
     if link.central:
-        await link._send(link.channel, b'', LlId.CONTINUATION, start)
+        await link.send(link.channel, b'', LlId.CONTINUATION, start)
     assert (
         tester.radio.now_us
         < link.anchor + link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
     )
-    link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-    link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
+    link.skip()
     assert not any(
         isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
     ), 'duplicate or unexpected HCI data after the 288-packet sequence'
@@ -556,7 +548,7 @@ async def _receive_empty(link, expected_start, *, acknowledged_sn=None):
     assert sn == link.nesn
     if acknowledged_sn is not None:
         assert nesn == acknowledged_sn ^ 1, 'IUT did not acknowledge the DATA PDU'
-    link._accept(packet)
+    link.accept(packet)
     link.last_received = packet
     return packet
 
@@ -646,8 +638,8 @@ async def _retransmissions(tester, *, central=False, mode='crc', latency=False):
                 sn, nesn, payload, llid=LlId.START if payload else LlId.CONTINUATION
             )
 
-        packet, sent = await wire_event(
-            link, build, bad_crc=crc_bad, silent=latency and index % 2 == 1
+        packet, sent = await link.wire_event(
+            build, bad_crc=crc_bad, silent=latency and index % 2 == 1
         )
         sn, nesn = sequence_bits(packet)
         if central:
@@ -698,7 +690,7 @@ async def _retransmissions(tester, *, central=False, mode='crc', latency=False):
         sn, nesn = sequence_bits(packet or previous)
         return data_pdu(nesn, sn ^ 1)
 
-    packet, sent = await wire_event(link, recover)
+    packet, sent = await link.wire_event(recover)
     if central:
         sn, nesn = sequence_bits(packet)
         assert packet.pdu[0] & PDU_DATA_LLID_MASK == (
@@ -708,7 +700,7 @@ async def _retransmissions(tester, *, central=False, mode='crc', latency=False):
         assert nesn == expected_nesn
         if mode != 'duplicate':
             assert packet.pdu[PDU_HEADER_SIZE:] == ARQ_PAYLOAD
-    restore_peer(link, packet, sent)
+    link.restore_sequence(packet, sent)
     await link.exchange()
     if central:
         completed = [
@@ -779,7 +771,7 @@ async def _timeouts_termination(tester, *, central=False):
     run = tester.ut.issue(hci.HCI_Disconnect_Command(link.handle, reason))
     await tester.ut.finish(run, serving=(link,))
     # The IUT queues TERMINATE_IND no earlier than its Host sends the command.
-    before = run.at_us
+    before = run.start_us
     timeout_us = link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     held_sn = None
     peer_sn = link.sn
@@ -800,7 +792,7 @@ async def _timeouts_termination(tester, *, central=False):
             nesn = held_sn if held_sn is not None else link.nesn
             return data_pdu(peer_sn, nesn)
 
-        packet, _sent = await wire_event(link, build)
+        packet, _sent = await link.wire_event(build)
         if first_transmission is None:
             first_transmission = packet.start_us
         sn, nesn = sequence_bits(packet)
@@ -811,7 +803,7 @@ async def _timeouts_termination(tester, *, central=False):
         assert packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL
         assert packet.pdu[PDU_HEADER_SIZE:] == bytes([Opcode.LL_TERMINATE_IND, reason])
         assert sn == held_sn
-        assert disconnected(tester) is None
+        assert take_disconnection(tester) is None
         repeats += 1
     assert repeats > 1
     event = await observe_disconnection(
@@ -824,7 +816,7 @@ async def _timeouts_termination(tester, *, central=False):
         ErrorCode.CONNECTION_TERMINATED_BY_LOCAL_HOST_ERROR,
         ErrorCode.LMP_OR_LL_RESPONSE_TIMEOUT_ERROR,
     )
-    await check_rf_stopped(link)
+    await link.check_rf_stopped()
 
 
 async def _version_timeout(tester, *, central=False):
@@ -846,7 +838,7 @@ async def _version_timeout(tester, *, central=False):
         )
         await tester.ut.finish(run, serving=(link,))
         # The IUT queues VERSION_IND no earlier than its Host sends the command.
-        before = run.at_us
+        before = run.start_us
         response = await link.control(Opcode.LL_VERSION_IND)
     else:
         before = setup_before
@@ -911,7 +903,7 @@ async def _version_timeout(tester, *, central=False):
         await tester.wait(target - tester.radio.now_us)
     else:
         raise AssertionError('Version Exchange observation began after its deadline')
-    await check_rf_stopped(link)
+    await link.check_rf_stopped()
     assert completion(tester) is None
 
 
@@ -1607,8 +1599,8 @@ async def invalid_crc_anchor_point(tester):
     responses = 0
     started = tester.radio.now_us
     for _ in range(300):
-        packet, _ = await wire_event(
-            link, lambda _: data_pdu(peer_sn, peer_nesn), bad_crc=True, required=False
+        packet, _ = await link.wire_event(
+            lambda _: data_pdu(peer_sn, peer_nesn), bad_crc=True, required=False
         )
         if packet:
             assert sequence_bits(packet) == (sn, nesn)
@@ -1924,8 +1916,8 @@ async def listening_for_packet_with_window_widening_acl(tester):
         )
         # Omit the first ten events after the Instant, including the transmit
         # window. Keep event/channel counters independent of the IUT scheduler.
-        link.anchor += 10 * interval * LL_CONN_INTERVAL_UNIT_US
-        link.counter = (link.counter + 10) & LL_EVENT_COUNTER_MASK
+        for _ in range(10):
+            link.skip()
         start = link.anchor
         end = start + LL_CONN_INTERVAL_UNIT_US
         widening = window_widening(
@@ -2065,7 +2057,7 @@ async def events_with_peripheral_latency(tester):
         if credits:
             await submit()
         channel = link.channel
-        packet = await receive_central_event(link)
+        packet = await link.receive_central_event()
         starts.append(packet.start_us)
         sent = None
         if index % (link.parameters.latency + 1) == link.parameters.latency:
@@ -2113,7 +2105,7 @@ async def events_with_peripheral_latency(tester):
     await receiver.finish(serving=(link,))
     assert transmitted and sent is not None
     check_central_timing(link.parameters, first_anchor, starts)
-    restore_peer(link, previous, sent)
+    link.restore_sequence(previous, sent)
     await link.exchange()
     assert not any(
         isinstance(event, hci.HCI_Disconnection_Complete_Event)
@@ -3176,9 +3168,9 @@ PROCEDURES |= procedure_cases(
 class _FlushTimeoutPeer(PeerLink):
     withheld_payload = None
 
-    def _accept(self, packet):
+    def accept(self, packet):
         saved = self.nesn
-        super()._accept(packet)
+        super().accept(packet)
         if packet.pdu[PDU_HEADER_SIZE:] == self.withheld_payload:
             self.nesn = saved
 

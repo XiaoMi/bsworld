@@ -10,18 +10,22 @@ from dataclasses import dataclass, field, replace
 from bscontroller import hci
 from bscontroller.linklayer import ControlOpcode, LlId
 from bscontroller.radio.base import PHY_CODED_S8_FACTOR, Phy
-from tests.qualification.air_tester import ROLE_LEAD_US
+from tests.qualification.air_tester import ROLE_LEAD_US, Role
+from tests.qualification.hci_rules import (
+    HCI_REPLY_TIMEOUT_US,
+    PROCEDURE_TIMEOUT_US,
+    ends_connection,
+)
 from tests.qualification.iso import IsoSource, channels
 from tests.qualification.packets import airtime_us
 from tests.qualification.peer import (
     PeerLink,
     change_phy,
-    disconnect,
     establish,
     exchange_features,
+    host_disconnect,
 )
 from tests.qualification.security import EncryptedPeer, start_encryption
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US, PROCEDURE_TIMEOUT_US
 from tests.support import LE_EVENT_MASK_V1
 
 CIS_REQ = 0x1F
@@ -145,7 +149,7 @@ async def connect_cis_acl(
 
 
 @dataclass
-class CisPeer:
+class CisPeer(Role):
     """Advance an independent CIS alongside the linked ACL."""
 
     link: PeerLink
@@ -171,10 +175,20 @@ class CisPeer:
         self.released = False
         self.link.tester.keep(self)
 
+    @property
+    def tester(self):
+        """The tester of the linked ACL."""
+        return self.link.tester
+
     def release(self):
         """Stop serving the CIS, for a test of the IUT's loss of it."""
         self.released = True
-        self.link.tester.release(self)
+        super().release()
+
+    def iut_event(self, event):
+        """End with the IUT's side: its Disconnection Complete, or a Reset."""
+        if ends_connection(event, self.handle):
+            self.release()
 
     @property
     def ended(self):
@@ -225,8 +239,7 @@ class CisPeer:
         """Let the ACL events and CIS subevents that start too soon pass."""
         link = self.link
         ready_us = link.tester.radio.now_us + ROLE_LEAD_US
-        while link.anchor <= ready_us:
-            link.skip()
+        link.skip_until(ready_us + 1)
         while self.nominal_us <= ready_us:
             self.step()
 
@@ -395,8 +408,8 @@ async def host_stream(peer, handle, make):
     the first SDUs; it takes those the IUT sent in events kept meanwhile.
     """
     tester = peer.link.tester
-    buffers = await tester.serve(
-        peer.link, peer, until=tester.ut.issue(hci.HCI_LE_Read_Buffer_Size_V2_Command())
+    buffers = await tester.ut.command(
+        hci.HCI_LE_Read_Buffer_Size_V2_Command(), serving=(peer.link, peer)
     )
     source = await IsoSource(
         tester,
@@ -506,7 +519,7 @@ async def establish_peer_cis(
                 [int(bool(c_sdu))],
                 [int(bool(p_sdu))],
             )
-        result = await link.serve(until=tester.ut.issue(command))
+        result = await tester.ut.command(command, serving=(link,))
         (handle,) = result.connection_handle
         return await establish_configured_cis(
             tester,
@@ -549,7 +562,7 @@ async def establish_peer_cis(
             exchange_first,
         )
         # The Host must be ready for the request before it comes.
-        await link.serve(until=tester.reached(run.at_us))
+        await tester.ut.running(run, serving=(link,))
         await link.exchange(request, llid=LlId.CONTROL)
         if after_request is not None:
             await after_request(link)
@@ -650,7 +663,7 @@ async def create_cis(ut, handle, acl_handle, before_first_packet, established):
         await before_first_packet(ut, handle)
     if not established:
         return handle, None
-    return handle, await ut.event(_established(handle), timeout_us=PROCEDURE_TIMEOUT_US)
+    return handle, await ut.event(_established(handle), within_us=PROCEDURE_TIMEOUT_US)
 
 
 async def accept_cis(ut, before_accept, after_accept, before_first_packet, established):
@@ -661,7 +674,7 @@ async def accept_cis(ut, before_accept, after_accept, before_first_packet, estab
     Returns the request and, if ``established``, the CIS Established.
     """
     request = await ut.event(
-        hci.HCI_LE_CIS_Request_Event, timeout_us=PROCEDURE_TIMEOUT_US
+        hci.HCI_LE_CIS_Request_Event, within_us=PROCEDURE_TIMEOUT_US
     )
     handle = request.cis_connection_handle
     if before_accept is not None:
@@ -672,9 +685,7 @@ async def accept_cis(ut, before_accept, after_accept, before_first_packet, estab
             await step(ut, handle)
     if not established:
         return request, None
-    return request, await ut.event(
-        _established(handle), timeout_us=PROCEDURE_TIMEOUT_US
-    )
+    return request, await ut.event(_established(handle), within_us=PROCEDURE_TIMEOUT_US)
 
 
 async def _observe_establishment(
@@ -720,7 +731,7 @@ async def _observe_establishment(
     )
     if exchange_first:
         await air.exchange()
-    first, event = await tester.serve(link, air, *serving, until=run)
+    first, event = await tester.ut.finish(run, serving=(link, air, *serving))
     if request is not None:
         assert (first.acl_connection_handle, first.cig_id, first.cis_id) == (
             link.handle,
@@ -740,7 +751,7 @@ async def disconnect_cis(tester, link, handle, air=None):
     The Lower Tester serves the CIS ``air`` too until the IUT terminates it.
     """
     reason = hci.HCI_ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
-    run = tester.ut.perform(disconnect, handle, reason)
+    run = tester.ut.perform(host_disconnect, handle, reason)
     if air is not None:
         # The ACL's next payload is the IUT's termination.
         await tester.serve(link, air, until=lambda: link.deferred is not None)
@@ -750,6 +761,6 @@ async def disconnect_cis(tester, link, handle, air=None):
     if not link.central:
         # The Lower Tester acknowledges the Peripheral's termination.
         await link.exchange()
-    event = await link.serve(until=run)
+    event = await tester.ut.finish(run, serving=(link,))
     assert (event.status, event.connection_handle, event.reason) == (0, handle, 0x16)
     await link.exchange()

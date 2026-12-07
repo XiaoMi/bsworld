@@ -8,8 +8,6 @@ import struct
 from dataclasses import replace
 from itertools import pairwise
 
-import pytest
-
 from bscontroller import hci
 from bscontroller.linklayer import (
     LL_ADV_DELAY_MAX_US,
@@ -48,7 +46,6 @@ from bscontroller.linklayer import (
     PDU_CONTROL_VERSION_SIZE,
     PDU_DATA_EMPTY_TIME_CODED_S8_US,
     PDU_DATA_LLID_MASK,
-    PDU_DATA_MD_MASK,
     PDU_DATA_NESN_MASK,
     PDU_DATA_OCTET_TIME_CODED_S8_US,
     PDU_DATA_PAYLOAD_SIZE_MAX,
@@ -56,7 +53,6 @@ from bscontroller.linklayer import (
     PDU_DATA_PAYLOAD_TIME_CODED_MAX_US,
     PDU_DATA_PAYLOAD_TIME_CODED_MIN_US,
     PDU_DATA_PAYLOAD_TIME_MIN_US,
-    PDU_DATA_SN_MASK,
     PDU_HEADER_SIZE,
     AdvertisingMode,
     AdvertisingPduType,
@@ -71,10 +67,9 @@ from tests.qualification.discovery import (
     AUXILIARY_CHANNEL,
     AUXILIARY_OFFSET_US,
 )
-from tests.qualification.hci_tester import create_connection, legacy_parameters
+from tests.qualification.hci_commands import create_connection, legacy_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
-    IXIT_IUT_SCA_PPM,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_DATA_ACCESS_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
@@ -82,15 +77,21 @@ from tests.qualification.packets import (
     adv_pdu,
     airtime_us,
     aux_pointer,
+    central_first_window,
     check_access_address,
     ext_pdu,
     request_pdu,
-    window_widening,
 )
-from tests.qualification.peer import PeerLink, advertise_until_connect, establish
-from tests.qualification.peer import finish_phy_update as _finish_update
-from tests.qualification.peer import phy_bit as _bit
-from tests.qualification.peer import phy_update_pdu as _update_pdu
+from tests.qualification.peer import (
+    CONNECTION_HANDLE_MAX,
+    PeerLink,
+    advertise_until_connect,
+    check_connection_complete,
+    establish,
+    finish_phy_update,
+    phy_bit,
+    phy_update_pdu,
+)
 
 ErrorCode = hci.HCI_ErrorCode
 PROCEDURE_COLLISION = (
@@ -524,67 +525,6 @@ class LengthObserver:
             assert not self.link.control_responses, 'unanswered Data Length Request'
 
 
-async def connection_event(
-    link, data=b'', *, llid=LlId.CONTINUATION, response_timeout_after_us=None
-):
-    """Receive every IUT PDU in one event, following MD and acknowledging each
-    sequence."""
-    tester, channel = (link.tester, link.channel)
-    packets = []
-    start = link.anchor
-    if not link.central:
-        await link._send(channel, data, llid, start)
-        data = b''
-        start = tester.radio.now_us + 1 + LL_IFS_US
-    while True:
-        sn = link.nesn
-        packet = await tester.receive(
-            channel,
-            start_us=max(tester.radio.now_us + 1, start - 1),
-            duration_us=max(3000, start - tester.radio.now_us + 3000),
-            **link.radio_parameters | {'phy': link.rx_phy},
-        )
-        if packet is None:
-            if (
-                response_timeout_after_us is not None
-                and tester.radio.now_us >= response_timeout_after_us
-                and any(
-                    isinstance(event, hci.HCI_Disconnection_Complete_Event)
-                    and (event.status, event.connection_handle, event.reason)
-                    == (
-                        ErrorCode.SUCCESS,
-                        link.handle,
-                        ErrorCode.LMP_OR_LL_RESPONSE_TIMEOUT_ERROR,
-                    )
-                    for event in tester.ut.events
-                )
-            ):
-                pytest.skip('Inconclusive: DATA total absent at procedure timeout')
-            assert packets, 'missing first DATA PDU in connection event'
-            break
-        assert packet.valid_crc
-        assert packet.start_us == start
-        assert int(bool(packet.pdu[0] & PDU_DATA_SN_MASK)) == sn
-        link._accept(packet)
-        packets.append(packet)
-        more = bool(packet.pdu[0] & PDU_DATA_MD_MASK)
-        if link.central or more:
-            await link._send(
-                channel,
-                data,
-                llid if data else LlId.CONTINUATION,
-                packet.end_us + LL_IFS_US,
-            )
-            data = b''
-        if not more:
-            break
-        start = tester.radio.now_us + 1 + LL_IFS_US
-        assert start < link.anchor + link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-    link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-    link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
-    return packets
-
-
 def effective_lengths(iut, peer, link):
     rx, rt, tx, tt = iut
     peer_rx, peer_rt, peer_tx, peer_tt = peer
@@ -652,9 +592,6 @@ def advertiser_connection_parameters(**changes):
         **changes,
     )
 
-
-# Core Vol4, PartE: connection handles0x0F00..0x0FFF are reserved.
-CONNECTION_HANDLE_MAX = 3839
 
 # Common connection IXIT values, in1.25-ms interval and10-ms supervision units.
 CONNECTION_INTERVAL = 24
@@ -790,7 +727,7 @@ async def connection_complete(
         hci.HCI_LE_Enhanced_Connection_Complete_Event,
     )
     selection_type = hci.HCI_LE_Channel_Selection_Algorithm_Event
-    event = await tester.ut.expect(
+    event = await tester.ut.event(
         lambda value: isinstance(
             value,
             (
@@ -806,28 +743,9 @@ async def connection_complete(
         assert isinstance(event, hci.HCI_LE_Connection_Complete_Event), (
             'masked Enhanced Connection Complete was emitted'
         )
-    assert (event.status, event.role, event.peer_address) == (
-        ErrorCode.SUCCESS,
-        hci.Role.CENTRAL if link.central else hci.Role.PERIPHERAL,
-        peer,
-    )
-    assert event.peer_address_type == peer.address_type
-    assert (
-        event.connection_interval,
-        event.peripheral_latency,
-        event.supervision_timeout,
-    ) == (link.parameters.interval, link.parameters.latency, link.parameters.timeout)
-    if not link.central:
-        assert (
-            event.central_clock_accuracy
-            == link.parameters.hop_sca >> PDU_ADV_CONNECT_SCA_SHIFT
-        )
-    assert 0 <= event.connection_handle <= CONNECTION_HANDLE_MAX
-    link.handle = event.connection_handle
+    check_connection_complete(event, link, peer)
     if link.central:
-        selection = await tester.ut.expect(
-            lambda _event: True, serving=(link, *serving)
-        )
+        selection = await tester.ut.event(lambda _event: True, serving=(link, *serving))
         assert isinstance(selection, selection_type), 'unexpected event before CSA'
         assert (selection.connection_handle, selection.channel_selection_algorithm) == (
             link.handle,
@@ -934,7 +852,7 @@ async def pending_connection(
             start_us=advertisement.end_us + LL_IFS_US,
         )
     link = PeerLink(tester, parameters, end, central=central)
-    event = await tester.ut.expect(
+    event = await tester.ut.event(
         lambda value: isinstance(
             value,
             (
@@ -953,23 +871,7 @@ async def pending_connection(
             hci.HCI_LE_Enhanced_Connection_Complete_Event,
         ),
     ), 'connection-related event preceded Connection Complete'
-    assert (event.status, event.role, event.peer_address) == (
-        ErrorCode.SUCCESS,
-        hci.Role.CENTRAL if central else hci.Role.PERIPHERAL,
-        peer,
-    )
-    assert (
-        event.connection_interval,
-        event.peripheral_latency,
-        event.supervision_timeout,
-    ) == (parameters.interval, parameters.latency, parameters.timeout)
-    assert event.peer_address_type == peer.address_type
-    if not central:
-        assert (
-            event.central_clock_accuracy
-            == parameters.hop_sca >> PDU_ADV_CONNECT_SCA_SHIFT
-        )
-    link.handle = event.connection_handle
+    check_connection_complete(event, link, peer)
     return (link, end)
 
 
@@ -1087,17 +989,17 @@ async def prepare_preferences(tester, link):
         if link.central:
             update = await link.control(
                 Opcode.LL_PHY_UPDATE_IND,
-                bytes([Opcode.LL_PHY_RSP, _bit(Phy.LE_1M), _bit(Phy.LE_1M)]),
+                bytes([Opcode.LL_PHY_RSP, phy_bit(Phy.LE_1M), phy_bit(Phy.LE_1M)]),
             )
         else:
-            update = _update_pdu(link, 0, 0)
+            update = phy_update_pdu(link, 0, 0)
             await link.exchange(update, llid=LlId.CONTROL, check_ack=True)
-        await _finish_update(
+        await finish_phy_update(
             tester,
             link,
             update,
             event_required=True,
-            allowed=(_bit(Phy.LE_1M), _bit(Phy.LE_1M)),
+            allowed=(phy_bit(Phy.LE_1M), phy_bit(Phy.LE_1M)),
             allow_autonomous=link.central,
         )
     else:
@@ -1117,72 +1019,6 @@ CONTROL_OBSERVATION_EVENTS = 16
 
 # The MSCs prescribe one 0xFF data octet and four for the normal Central scheme.
 ARQ_PAYLOAD = b'\xff'
-
-
-def restore_peer(link, packet, sent):
-    """Restore normal peer sequencing after a CRC-valid, positively acknowledged
-    exchange."""
-    if link.central:
-        link.sn = int(bool(sent[0] & PDU_DATA_SN_MASK))
-        link.nesn = int(bool(sent[0] & PDU_DATA_NESN_MASK))
-    else:
-        sn, nesn = sequence_bits(packet)
-        link.sn, link.nesn = (nesn, sn ^ 1)
-
-
-def sequence_bits(packet):
-    return (
-        int(bool(packet.pdu[0] & PDU_DATA_SN_MASK)),
-        int(bool(packet.pdu[0] & PDU_DATA_NESN_MASK)),
-    )
-
-
-def data_pdu(sn, nesn, payload=b'', *, llid=LlId.CONTINUATION):
-    return (
-        bytes([llid | sn * PDU_DATA_SN_MASK | nesn * PDU_DATA_NESN_MASK, len(payload)])
-        + payload
-    )
-
-
-async def wire_event(link, build, *, bad_crc=False, silent=False, required=True):
-    """Exchange one connection event without automatically changing ARQ state."""
-    tester = link.tester
-    channel = link.channel
-    packet = None
-    if link.central:
-        packet = await tester.receive(
-            channel,
-            start_us=max(tester.radio.now_us + 1, link.anchor - 50),
-            duration_us=link.anchor - tester.radio.now_us + 3000,
-            **link.radio_parameters | {'phy': link.rx_phy},
-        )
-        if packet is None:
-            assert not required, 'missing Central transmission'
-            return (None, None)
-        assert packet.start_us == link.anchor
-        start = packet.end_us + LL_IFS_US
-    else:
-        start = link.anchor
-    sent = None if silent else build(packet)
-    if sent is not None:
-        await tester.transmit(
-            channel, sent, start_us=start, bad_crc=bad_crc, **link.radio_parameters
-        )
-        link.last_sent_end_us = tester.radio.now_us + 1
-    if not link.central:
-        packet = await tester.receive(
-            channel, duration_us=1000, **link.radio_parameters | {'phy': link.rx_phy}
-        )
-        assert packet is not None or not required, 'missing Peripheral response'
-        if packet is not None:
-            assert packet.start_us == link.last_sent_end_us + LL_IFS_US
-    if packet is not None:
-        assert packet.valid_crc and len(packet.pdu) >= PDU_HEADER_SIZE
-        assert packet.pdu[1] == len(packet.pdu) - PDU_HEADER_SIZE
-        link.last_received = packet
-    link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-    link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
-    return (packet, sent)
 
 
 def completion_events(tester, link, *, extended=False):
@@ -1221,24 +1057,11 @@ def completion_events(tester, link, *, extended=False):
             assert event.connection_handle == link.handle
 
 
-def _central_first_window(
-    parameters, anchor, *, window_delay_us=LL_CONN_INTERVAL_UNIT_US
-):
-    """Inclusive integer-us bounds from LL.TS.p28 Section 4.3.4's formula."""
-    delay = window_delay_us + parameters.window_offset * LL_CONN_INTERVAL_UNIT_US
-    size = parameters.window_size * LL_CONN_INTERVAL_UNIT_US
-    ppm = LL_SCA_PPM[parameters.hop_sca >> PDU_ADV_CONNECT_SCA_SHIFT] + IXIT_IUT_SCA_PPM
-    return (
-        anchor - window_widening(delay, ppm, round_up=False),
-        anchor + size + window_widening(delay + size, ppm, round_up=False),
-    )
-
-
 def check_central_timing(
     parameters, anchor, starts, *, window_delay_us=LL_CONN_INTERVAL_UNIT_US
 ):
     """Check the first window and Table 4.3-12's individual/cumulative drift."""
-    earliest, latest = _central_first_window(
+    earliest, latest = central_first_window(
         parameters, anchor, window_delay_us=window_delay_us
     )
     assert earliest <= starts[0] <= latest, 'first DATA outside transmit window'
@@ -1255,54 +1078,12 @@ def check_central_timing(
     ), 'Central cumulative clock drift exceeds its SCA'
 
 
-async def receive_central_event(link, *, window_delay_us=LL_CONN_INTERVAL_UNIT_US):
-    """Receive a Central event within its allowed start window."""
-    tester = link.tester
-    ppm = LL_SCA_PPM[link.parameters.hop_sca >> PDU_ADV_CONNECT_SCA_SHIFT]
-    tolerance = 20 if ppm == 500 else 10
-    earliest, latest = (
-        (link.anchor - tolerance, link.anchor + tolerance)
-        if link.counter
-        else _central_first_window(
-            link.parameters, link.anchor, window_delay_us=window_delay_us
-        )
-    )
-    # RX timeout ends address search, not the permitted packet-start window.
-    packet = await tester.expect_pdu(
-        link.channel,
-        start_us=max(tester.radio.now_us + 1, earliest),
-        duration_us=latest + link.rx_phy.address_us - tester.radio.now_us + 1,
-        **(link.radio_parameters | {'phy': link.rx_phy}),
-    )
-    assert earliest <= packet.start_us <= latest
-    assert packet.phy == link.rx_phy
-    assert packet.pdu[0] & PDU_DATA_LLID_MASK in (
-        LlId.CONTINUATION,
-        LlId.START,
-        LlId.CONTROL,
-    )
-    link.last_received = packet
-    link.counter = (link.counter + 1) & LL_EVENT_COUNTER_MASK
-    link.anchor = packet.start_us + link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-    return packet
-
-
 # HCI observation resolution; PHY packet assertions retain microsecond timestamps.
 HCI_OBSERVATION_STEP_US = 1000
 
 
-async def check_rf_stopped(link):
-    """Observe the next Central event or probe the next Peripheral receive window."""
-    while link.anchor <= link.tester.radio.now_us:
-        link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-        link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
-    packet, _ = await wire_event(
-        link, lambda _packet: data_pdu(link.sn, link.nesn), required=False
-    )
-    assert packet is None, 'connection RF continued after disconnection'
-
-
-def disconnected(tester):
+def take_disconnection(tester):
+    """Take the Disconnection Complete the IUT reported, if any."""
     return tester.ut.take(
         lambda event: isinstance(event, hci.HCI_Disconnection_Complete_Event)
     )
@@ -1313,7 +1094,7 @@ async def observe_disconnection(tester, earliest, latest):
     deadline."""
     assert tester.radio.now_us < earliest
     while tester.radio.now_us <= latest:
-        event = disconnected(tester)
+        event = take_disconnection(tester)
         if event is not None:
             assert tester.radio.now_us >= earliest, (
                 'disconnection before the allowed expiry window'
@@ -1363,9 +1144,9 @@ async def procedure_timeout(tester, *, central=True, parameters=False):
         if parameters
         else hci.HCI_LE_Read_Remote_Features_Command(link.handle)
     )
-    # The transaction starts when the IUT's Host sends the command.
-    before = setup_before if autonomous else run.at_us
     await tester.ut.finish(run, serving=(link,))
+    # The transaction starts when the IUT's Host sends the command.
+    before = setup_before if autonomous else run.start_us
     request = (
         initial.pdu[PDU_HEADER_SIZE:] if autonomous else await link.control(opcode)
     )
@@ -1387,7 +1168,7 @@ async def procedure_timeout(tester, *, central=True, parameters=False):
         else hci.HCI_LE_Read_Remote_Features_Complete_Event
     )
     while link.anchor + HCI_OBSERVATION_STEP_US < earliest:
-        assert disconnected(tester) is None
+        assert take_disconnection(tester) is None
         assert not any(isinstance(event, completion_type) for event in tester.ut.events)
         packet = await link.exchange()
         if packet.pdu[1]:
@@ -1420,7 +1201,7 @@ async def procedure_timeout(tester, *, central=True, parameters=False):
         link.handle,
         ErrorCode.LMP_OR_LL_RESPONSE_TIMEOUT_ERROR,
     )
-    await check_rf_stopped(link)
+    await link.check_rf_stopped()
     assert not any(isinstance(event, terminal_types) for event in tester.ut.events), (
         'procedure completion or duplicate disconnection after disconnection'
     )
@@ -1447,7 +1228,7 @@ async def quiet_events(link, count, *, no_completion=False):
         if link.central:
             assert int(bool(packet.pdu[0] & PDU_DATA_NESN_MASK)) != sent_sn
         assert version_payload(packet) is None, 'extra LL_VERSION_IND in one connection'
-        assert disconnected(link.tester) is None
+        assert take_disconnection(link.tester) is None
         if no_completion:
             assert completion(link.tester) is None
 
@@ -1485,9 +1266,10 @@ def _check_advertising(packet, *, directed=False, data=PARALLEL_ADVERTISING_DATA
     )
 
 
-async def observe_advertising(
+async def receive_advertisement(
     tester, links, *, directed=False, data=PARALLEL_ADVERTISING_DATA
 ):
+    """Receive the IUT's next advertisement while maintaining ``links``."""
     deadline = tester.radio.now_us + ADVERTISING_OBSERVATION_US
     while tester.radio.now_us < deadline:
         until = min(
@@ -1534,9 +1316,9 @@ async def check_duplicate_advertiser_request(tester, *, privacy):
     )
     await tester.ut.command(hci.HCI_LE_Set_Advertising_Data_Command(DEVICE_NAME))
     await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
-    packet = await observe_advertising(tester, [], data=DEVICE_NAME)
+    packet = await receive_advertisement(tester, [], data=DEVICE_NAME)
     previous = packet
-    packet = await observe_advertising(tester, [], data=DEVICE_NAME)
+    packet = await receive_advertisement(tester, [], data=DEVICE_NAME)
     assert (
         ADV_INTERVAL_US
         <= packet.start_us - previous.start_us
@@ -1561,7 +1343,7 @@ async def check_duplicate_advertiser_request(tester, *, privacy):
     await tester.ut.command(
         hci.HCI_LE_Set_Advertising_Enable_Command(1), serving=(link,)
     )
-    packet = await observe_advertising(tester, [link], data=DEVICE_NAME)
+    packet = await receive_advertisement(tester, [link], data=DEVICE_NAME)
     end = packet.end_us + LL_IFS_US + airtime_us(Phy.LE_1M, PDU_ADV_CONNECT_SIZE)
     parameters = _interleaved_parameters(
         end,
@@ -1599,7 +1381,7 @@ async def check_duplicate_advertiser_request(tester, *, privacy):
             await service_peer([link])
         else:
             channel = duplicate.channel
-            await duplicate._send(channel, b'', LlId.CONTINUATION, duplicate.anchor)
+            await duplicate.send(channel, b'', LlId.CONTINUATION, duplicate.anchor)
             assert (
                 await tester.receive(
                     channel,
@@ -1608,8 +1390,7 @@ async def check_duplicate_advertiser_request(tester, *, privacy):
                 )
                 is None
             ), 'IUT accepted the duplicate connection'
-            duplicate.anchor += parameters.interval * LL_CONN_INTERVAL_UNIT_US
-            duplicate.counter = duplicate.counter + 1 & LL_EVENT_COUNTER_MASK
+            duplicate.skip()
         no_creation_events(tester)
         assert tester.radio.now_us - last_advertisement <= ADVERTISING_OBSERVATION_US, (
             'advertising stopped after duplicate CONNECT_IND'
@@ -1701,7 +1482,7 @@ async def check_duplicate_initiator_request(tester, *, privacy):
         await tester.wait(0)
         command = hci.HCI_LE_Create_Connection_Cancel_Command()
         tester.ut.send(bytes(command))
-        event = await tester.ut.expect(
+        event = await tester.ut.event(
             lambda event: isinstance(
                 event, (hci.HCI_Command_Complete_Event, *complete_types)
             ),

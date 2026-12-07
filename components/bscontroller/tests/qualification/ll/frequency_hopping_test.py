@@ -114,7 +114,7 @@ async def _switch_map(link, value, instant):
     assert distance <= LL_EVENT_COUNTER_MASK // 2, 'update instant is already past'
     read = None
     interval_us = link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-    if tester.ut.handoff_us < link.anchor + (distance - 1) * interval_us:
+    if tester.ut.next_sync_us < link.anchor + (distance - 1) * interval_us:
         read = tester.ut.issue(hci.HCI_LE_Read_Channel_Map_Command(link.handle))
     for remaining in range(distance, 0, -1):
         packet = await _empty_event(link)

@@ -40,7 +40,7 @@ from bscontroller.linklayer import (
 from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND, Phy
 from tests.qualification import pawr as pawr_peer
 from tests.qualification import privacy as privacy_peer
-from tests.qualification.air_tester import ROLE_LEAD_US
+from tests.qualification.air_tester import ROLE_LEAD_US, Role
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -59,11 +59,8 @@ from tests.qualification.discovery import (
     Report,
     enable_scan,
 )
-from tests.qualification.hci_tester import (
-    create_sync,
-    le_features,
-    scan_parameters,
-)
+from tests.qualification.hci_commands import create_sync, le_features, scan_parameters
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
@@ -89,13 +86,11 @@ from tests.qualification.transfer import (
     SyncIndication,
     TransferSession,
     lower_train,
+    receive_transfer,
+    set_transfer_mode,
     signed,
+    transfer_link,
 )
-from tests.qualification.transfer import disconnect as _disconnect
-from tests.qualification.transfer import receive_transfer as _received
-from tests.qualification.transfer import set_transfer_mode as _transfer_mode
-from tests.qualification.transfer import transfer_link as _link
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 from tests.support import (
     AD_CHANNEL_MAP_UPDATE_INDICATION,
     PDU_ADV_EXT_FLAGS_RESERVED_MASK,
@@ -328,7 +323,8 @@ async def _periodic_header_compatibility(tester):
     # The Lower Tester transmits the train until the IUT's Host sends the
     # command: the sync must not time out before the IUT takes it.
     terminate = tester.ut.issue(
-        hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(established.sync_handle)
+        hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(established.sync_handle),
+        at_us=tester.ut.next_sync_us,
     )
     train.next_free_event(tester)
     while train.anchor + periodic_us < terminate.at_us:
@@ -1047,9 +1043,7 @@ async def extended_scanning_periodic_advertising_reception(
     for number, (length, skip) in enumerate(RECEPTION_ROUNDS, 1):
         if number in (7, 8) and (not primary_phy == secondary_phy == Phy.LE_1M):
             continue
-        tester.ut.events[:] = [
-            event for event in tester.ut.events if not isinstance(event, Report)
-        ]
+        tester.ut.take_all(Report)
         tester.output.write(f'PERIODIC RECEPTION ROUND {number}\n')
         await tester.ut.command(
             scan_parameters(
@@ -1212,7 +1206,7 @@ async def extended_scanning_periodic_advertising_reception(
             hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0),
             serving=(advertiser,),
         )
-        with (tester.phy_results / 'd_2G4_00.Rx.csv').open() as capture:
+        with tester.iut_capture('Rx').open() as capture:
             prepared = _periodic_reception_opportunities(
                 capture, measured, interval_us, train.access_address
             )
@@ -1223,7 +1217,7 @@ async def extended_scanning_periodic_advertising_reception(
             f'transmitted={len(measured)} pending_fragments={len(results.pending)}\n'
         )
         # The next round starts a new Lower Tester train.
-        advertiser.stop()
+        advertiser.release()
 
 
 # Verify a passive scanner locates periodic advertising through extended announcements,
@@ -1269,7 +1263,7 @@ PROCEDURES |= procedure_cases(
 )
 
 
-class _PeriodicSets:
+class _PeriodicSets(Role):
     """The Lower Tester's six sets of LL/DDI/SCN/BV-25-C on its one radio.
 
     It serves one announcement or periodic event at a time, also while the
@@ -1421,9 +1415,7 @@ async def multiple_periodic_advertisers_all_supported_phys(
         synchronization command parameters and periodic report fields.
     """
     for length in (0, 31, 191, 382, SCAN_MAX_DATA):
-        tester.ut.events[:] = [
-            event for event in tester.ut.events if not isinstance(event, Report)
-        ]
+        tester.ut.take_all(Report)
         await enable_scan(tester, active=False)
         advertisers = _periodic_sets(tester, length)
         payloads = []
@@ -1540,7 +1532,7 @@ async def multiple_periodic_advertisers_all_supported_phys(
             assert not any(isinstance(event, unexpected) for event in tester.ut.events)
             if len(done) == 6:
                 break
-        tester.release(sets)
+        sets.release()
         assert len(done) == 6, (length, handles, counts, phases)
         await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
@@ -2991,11 +2983,7 @@ async def extended_scanning_passive_periodic_advertising_report_window_widening(
         handle = event.sync_handle
         if not latest:
             await terminate_sync(tester, handle)
-            tester.ut.events[:] = [
-                event
-                for event in tester.ut.events
-                if not isinstance(event, report_type)
-            ]
+            tester.ut.take_all(report_type)
             continue
         train.anchor = (
             start + PERIODIC_RECEPTION_PERIODIC_INTERVAL * LL_PERIODIC_INTERVAL_UNIT_US
@@ -3379,7 +3367,7 @@ async def pawr_invalid_transfer_timing(tester):
     Reference:
         LL.TS.p28, LL/DDI/SCN/BI-08-C, Table 4.2-84, Steps 1-10.
     """
-    link = await _link(tester, central=True, interval=240, pawr=True)
+    link = await transfer_link(tester, central=True, interval=240, pawr=True)
     await exchange_features(link, PEER_FEATURES)
     train = lower_train(link, interval=480, pawr=True)
     train.pawr = (10, 12, 1, 10)
@@ -3409,7 +3397,7 @@ async def pawr_invalid_transfer_timing(tester):
     assert announced is not None and any(
         r.periodic_advertising_interval == train.interval for r in announced.reports
     )
-    await _transfer_mode(session, 2)
+    await set_transfer_mode(session, 2)
     await session.run_for(10_000_000)
     unknown = []
 
@@ -3459,7 +3447,9 @@ async def pawr_invalid_transfer_timing(tester):
                 )
             )
     await session.send_control(next_indication())
-    event = await _received(session, sid=5, address=LOWER_PERIPHERAL_PUBLIC_ADDRESS)
+    event = await receive_transfer(
+        session, sid=5, address=LOWER_PERIPHERAL_PUBLIC_ADDRESS
+    )
     assert (
         event.num_subevents,
         event.subevent_interval,
@@ -3471,7 +3461,7 @@ async def pawr_invalid_transfer_timing(tester):
     )
     session.mode, session.announce = 'off', None
     await session.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 # Verify rejection of invalid WR_IND timing without allocating a synchronization
@@ -3525,7 +3515,7 @@ async def pawr_scanner_same_identity(tester):
     assert not _pawr_take_all(tester, pawr_peer.ESTABLISHED)
     train.next_free_event(tester)
     await pawr_peer.transmit_indication(tester, train, data=b'original sync')
-    report = await tester.ut.expect(
+    report = await tester.ut.event(
         lambda event: isinstance(event, pawr_peer.REPORT)
         and event.sync_handle == handle
         and event.data == b'original sync'
@@ -3587,7 +3577,7 @@ async def pawr_scanner_future_response(tester):
         await pawr_peer.transmit_indication(tester, train, 1, b'')
         data = bytes(generator.randint(1, 254) for _ in range(10))
         await pawr_peer.transmit_indication(tester, train, 2, data)
-        report = await tester.ut.expect(
+        report = await tester.ut.event(
             lambda event: isinstance(event, pawr_peer.REPORT)
             and event.subevent == 2
             and event.data == data
@@ -3694,7 +3684,7 @@ async def pawr_scanner_connection(tester):
     train.next_free_event(tester)
     data = random.Random(0).randbytes(100)
     await pawr_peer.transmit_indication(tester, train, 5, data)
-    report = await tester.ut.expect(
+    report = await tester.ut.event(
         lambda event: isinstance(event, pawr_peer.REPORT) and event.data == data
     )
     assert report.subevent == 5
@@ -3743,7 +3733,7 @@ async def pawr_scanner_connection(tester):
                 await link.exchange()
             await pawr_peer.transmit_indication(tester, train, 5, b'continued')
             await link.exchange()
-            report = await tester.ut.expect(
+            report = await tester.ut.event(
                 lambda event: isinstance(event, pawr_peer.REPORT)
                 and event.sync_handle == handle
                 and event.data == b'continued',
@@ -3799,7 +3789,7 @@ async def pawr_scanner_existing_connection(tester, *, central):
         LL.TS.p28, 4.2.4.26, LL/DDI/SCN/BI-09-C and BI-10-C,
         Table 4.2-87; Core 4.4.2.12.2.
     """
-    link = await _link(tester, central=central, interval=240, pawr=True)
+    link = await transfer_link(tester, central=central, interval=240, pawr=True)
     await tester.ut.masks(le=(1 << 64) - 1, serving=(link,))
     peer = LOWER_PERIPHERAL_PUBLIC_ADDRESS if central else LOWER_CENTRAL_PUBLIC_ADDRESS
     train = lower_train(link, interval=480, pawr=True)
@@ -3896,7 +3886,7 @@ async def pawr_scanner_existing_connection(tester, *, central):
         hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(event.sync_handle)
     )
     await session.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 # Verify that a PAwR synchronizer ignores connection requests from an already

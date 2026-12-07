@@ -25,7 +25,8 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import Phy
-from tests.qualification.air_tester import ROLE_LEAD_US
+from tests.qualification.air_tester import ROLE_LEAD_US, Role
+from tests.qualification.hci_rules import ends_connection
 from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
@@ -182,12 +183,13 @@ def event_data(counter):
     return b'event' + counter.to_bytes(2, 'little')
 
 
-class TransferSession:
+class TransferSession(Role):
     """Serve one connection and one train on the Lower Tester's single radio.
 
     ``mode`` is 'transmit' (Lower Tester train), 'receive' (IUT train),
     'silent' (the train's events pass without a packet) or 'off'. Optional
     ``announce`` sends ADV_EXT_IND/AUX_ADV_IND SyncInfo once per interval.
+    A session without a train serves the connection alone.
     """
 
     def __init__(self, tester, link, train=None, *, mode='transmit', adi=None):
@@ -220,6 +222,11 @@ class TransferSession:
         """The session ends with the connection."""
         return self.link.ended
 
+    def iut_event(self, event):
+        """End with the IUT's side of the connection."""
+        if ends_connection(event, self.link.handle):
+            self.release()
+
     @property
     def keep_us(self):
         """When the train's next event starts, if the Lower Tester serves it."""
@@ -239,9 +246,7 @@ class TransferSession:
 
     def catch_up(self):
         """Skip connection events whose anchor already passed (Core 4.5.1)."""
-        while self.link.anchor < self.now_us + GUARD_US:
-            self.link.anchor += self.interval_us
-            self.link.counter = (self.link.counter + 1) & LL_EVENT_COUNTER_MASK
+        self.link.skip_until(self.now_us + GUARD_US)
 
     def _budget(self):
         """Radio time for one train event before the next connection event.
@@ -328,6 +333,18 @@ class TransferSession:
             await self.step()
         assert self.link.sn != sent, 'LL Control PDU not acknowledged'
 
+    async def terminate(self):
+        """The Lower Tester terminates the connection; the IUT acknowledges
+        and reports it.
+
+        The termination is served on the connection grid, so a long connection
+        interval cannot delay the acknowledgement past the HCI observation.
+        """
+        reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
+        await self.send_control(bytes([Opcode.LL_TERMINATE_IND, reason]))
+        event = await self.tester.ut.event(hci.HCI_Disconnection_Complete_Event)
+        assert (event.connection_handle, event.reason) == (self.link.handle, reason)
+
     async def expect_control(self, opcode):
         """Return an IUT control PDU, with the counter and anchor of the
         connection event in which the IUT first sent it."""
@@ -359,7 +376,7 @@ class TransferSession:
         self.catch_up()
         return result
 
-    async def terminate(self, handle):
+    async def terminate_sync(self, handle):
         """Terminate sync ``handle``, serving the connection and the train."""
         await terminate_sync(self.tester, handle, serving=(self.link, self))
         self.catch_up()
@@ -519,19 +536,6 @@ async def transfer_link(
         mask = LE_EVENT_MASK_V1 | sum(1 << (code - 1) for code in (0x24, 0x25, 0x26))
         await tester.ut.masks(le=mask, serving=(link,))
     return link
-
-
-async def disconnect(tester, link):
-    """The Lower Tester terminates; the IUT acknowledges and reports it.
-
-    The termination is served on the connection grid, so a long connection
-    interval cannot delay the acknowledgement past the HCI observation.
-    """
-    reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
-    session = TransferSession(tester, link)
-    await session.send_control(bytes([Opcode.LL_TERMINATE_IND, reason]))
-    event = await tester.ut.event(hci.HCI_Disconnection_Complete_Event)
-    assert (event.connection_handle, event.reason) == (link.handle, reason)
 
 
 async def set_transfer_mode(session, mode, *, skip=0, timeout=None):

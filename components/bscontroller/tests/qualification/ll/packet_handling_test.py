@@ -291,9 +291,11 @@ def _control_payload(packet):
     return None
 
 
-def _disconnected(tester, handle):
-    event = tester.ut.take(
-        lambda item: isinstance(item, hci.HCI_Disconnection_Complete_Event)
+def _disconnected(tester, handle, *, take=True):
+    """The IUT's Disconnection Complete, checked; taken unless ``take`` is
+    false."""
+    event = (tester.ut.take if take else tester.ut.seen)(
+        hci.HCI_Disconnection_Complete_Event
     )
     if event is not None:
         assert event.status == ErrorCode.SUCCESS and event.connection_handle == handle
@@ -347,12 +349,12 @@ async def _invalid_observation(tester, link, opcode, payload):
     while True:
         if (control := _control_payload(packet)) is not None:
             return control, accepted, None
-        disconnected = _disconnected(tester, link.handle)
-        if disconnected is not None and opcode == Opcode.LL_TERMINATE_IND:
+        # Other than for a termination, the disconnection stays for the
+        # checks after the full silence period and the Ping.
+        terminated = opcode == Opcode.LL_TERMINATE_IND
+        disconnected = _disconnected(tester, link.handle, take=terminated)
+        if disconnected is not None and terminated:
             return None, accepted, disconnected
-        if disconnected is not None:
-            # Preserve evidence until the full silence period and Ping check.
-            tester.ut.events.append(disconnected)
         if tester.radio.now_us >= deadline:
             assert 'd' in INVALID_LENGTH_CASES[opcode][1], (
                 'required control response absent'

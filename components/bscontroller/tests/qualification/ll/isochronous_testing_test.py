@@ -13,6 +13,7 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.cis import disconnect_cis, establish_peer_cis
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.iso import (
     acquire_broadcaster,
     acquire_receiver,
@@ -20,7 +21,6 @@ from tests.qualification.iso import (
     framed_sdu,
     terminate_broadcaster,
 )
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 
 
 async def iso_transmit_test(tester):
@@ -190,7 +190,7 @@ async def _between_events(tester, link, peer, command):
     400 ms ISO interval.
     """
     at_us = peer.anchor_us - peer.interval_us // 2
-    while at_us < tester.ut.handoff_us:
+    while at_us < tester.ut.next_sync_us:
         at_us += peer.interval_us
     run = tester.ut.issue(command, at_us=at_us)
     await tester.ut.finish(run, serving=(link, peer))

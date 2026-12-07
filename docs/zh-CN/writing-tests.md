@@ -46,7 +46,7 @@ controller = topo.add_controller(
 | `public_address` | 格式为 `AA:BB:CC:DD:EE:FF`。默认为 `F0:F1:F2` 加上 24 位 PHY 设备编号。Controller 按添加顺序依次获得设备编号 0、1、2 等。 |
 | `config` | Controller 参数，例如缓冲区大小和列表大小。见 [BSController 配置](../../components/bscontroller/README.md#configuration)。 |
 | `log_subdir` | 抓包目录，相对于用例日志目录。默认为 `controllers/hci<N>`。 |
-| `inbox_poll_us` | 该 Controller 读取 `main()` 消息的周期，单位为仿真微秒。消息最多等待这么久，Controller 在 PHY 上的每次等待也不会更长。默认为 100,000 µs。 |
+| `inbox_poll_us` | 该 Controller 读取 `main()` 消息的周期，单位为仿真微秒，在它的每个整数倍时刻读取。消息最多等待这么久，Controller 在 PHY 上的每次等待也不会更长。默认为 100,000 µs。 |
 
 ## Bumble Host
 

@@ -13,7 +13,6 @@ from bscontroller.linklayer import (
     LL_CONN_INTERVAL_UNIT_US,
     LL_ENCRYPTION_IV_HALF_SIZE,
     LL_ENCRYPTION_SKD_HALF_SIZE,
-    LL_EVENT_COUNTER_MASK,
     LL_IFS_US,
     LL_RESPONSE_TIMEOUT_US,
     LL_SUPERVISION_TIMEOUT_UNIT_US,
@@ -41,7 +40,7 @@ from tests.qualification.connection import (
     check_duplicate_advertiser_request,
     check_duplicate_initiator_request,
 )
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     extended_enable,
     extended_parameters,
     legacy_parameters,
@@ -114,7 +113,7 @@ def check_connection_silent(
 ):
     """Check all channels, except any control response explicitly allowed by source."""
     assert tester.radio.now_us >= end_us, 'RF silence observation is incomplete'
-    with (tester.phy_results / 'd_2G4_00.Tx.csv').open() as capture:
+    with tester.iut_capture('Tx').open() as capture:
         for packet in csv.DictReader(capture):
             if (
                 start_us <= int(packet['start_time']) <= end_us
@@ -146,7 +145,7 @@ async def _mic_failure(tester, *, central, header_error):
             **link.radio_parameters,
         )
         assert packet.pdu[0] & PDU_DATA_LLID_MASK in (LlId.CONTINUATION, LlId.START)
-        link._accept(link.decode(packet))
+        link.accept(link.decode(packet))
         start = packet.end_us + LL_IFS_US
     else:
         start = link.anchor
@@ -184,14 +183,12 @@ def _corrupted_authenticated_data(link, *, header_error):
 
 async def _repeat_corrupted_data(tester, link, corrupted, until):
     """Retain event phase, including delayed Host notification and counter wrap."""
-    interval = link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
     reply_offset = (
         airtime_us(link.rx_phy, PDU_HEADER_SIZE) + LL_IFS_US if link.central else 0
     )
     while link.anchor < until:
         if link.anchor <= tester.radio.now_us:
-            link.anchor += interval
-            link.counter = (link.counter + 1) & LL_EVENT_COUNTER_MASK
+            link.skip()
             continue
         await tester.transmit(
             link.channel,
@@ -536,9 +533,7 @@ async def _observe_authentication_expiry(tester, link, deadline):
     _no_disconnect(tester)
     # Boundary observation deliberately omitted RF events; retain the original phase
     # and channel sequence when returning to the connection postamble.
-    while link.anchor <= tester.radio.now_us:
-        link.anchor += interval
-        link.counter = (link.counter + 1) & LL_EVENT_COUNTER_MASK
+    link.skip_until(tester.radio.now_us + 1)
 
 
 async def _reject(tester, *, central, extended):
@@ -664,7 +659,7 @@ async def _peripheral_missing_start_response(tester):
     )
     result = await tester.ut.finish(run, serving=(link,))
     # The IUT queues LL_START_ENC_REQ no earlier than its Host sends the reply.
-    earliest_reset = run.at_us
+    earliest_reset = run.start_us
     assert result.connection_handle == link.handle
     assert await link.control(Opcode.LL_START_ENC_REQ) == bytes(
         [Opcode.LL_START_ENC_REQ]
@@ -689,9 +684,7 @@ async def _observe_security_timeout(tester, link, earliest_reset, latest_reset):
     _no_disconnect(tester)
     await tester.wait(latest_expiry + 1 - tester.radio.now_us)
     # Keep the original anchor/channel sequence after the boundary observation.
-    while link.anchor <= tester.radio.now_us:
-        link.anchor += interval
-        link.counter = (link.counter + 1) & LL_EVENT_COUNTER_MASK
+    link.skip_until(tester.radio.now_us + 1)
     end = latest_expiry + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     if link.central:
         assert (
@@ -745,7 +738,7 @@ async def _unexpected(tester, *, data=False, refresh=False):
         **link.radio_parameters,
     )
     assert packet.start_us == link.anchor
-    link._accept(link.decode(packet))
+    link.accept(link.decode(packet))
     response = bytes([Opcode.LL_ENC_RSP]) + link.skd_component + link.iv_component
     header = (
         LlId.CONTROL
@@ -768,7 +761,7 @@ async def _unexpected(tester, *, data=False, refresh=False):
     assert acknowledgement.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTINUATION
     assert acknowledgement.pdu[PDU_HEADER_SIZE:] == b''
     assert int(bool(acknowledgement.pdu[0] & PDU_DATA_NESN_MASK)) != link.sn
-    link._accept(link.decode(acknowledgement))
+    link.accept(link.decode(acknowledgement))
     expect_no_encryption_result(tester)
     payload = (
         b'\xff'
@@ -777,7 +770,7 @@ async def _unexpected(tester, *, data=False, refresh=False):
         + CONTROLLER_COMPANY_IDENTIFIER.to_bytes(2, 'little')
         + bytes(2)
     )
-    await link._send(
+    await link.send(
         channel,
         payload,
         LlId.START if data else LlId.CONTROL,
@@ -833,7 +826,7 @@ async def _peripheral_unexpected_start_pdu(tester, *, data):
         assert response.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL
         assert len(payload) == PDU_CONTROL_ENC_RSP_SIZE
         assert payload[0] == Opcode.LL_ENC_RSP
-    link._accept(response)
+    link.accept(response)
     forbidden = (
         b'\xff'
         if data
@@ -841,7 +834,7 @@ async def _peripheral_unexpected_start_pdu(tester, *, data):
         + CONTROLLER_COMPANY_IDENTIFIER.to_bytes(2, 'little')
         + bytes(2)
     )
-    await link._send(
+    await link.send(
         channel,
         forbidden,
         LlId.START if data else LlId.CONTROL,

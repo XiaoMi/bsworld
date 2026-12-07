@@ -46,7 +46,7 @@ controller = topo.add_controller(
 | `public_address` | `AA:BB:CC:DD:EE:FF`. Defaults to `F0:F1:F2` followed by the 24-bit PHY device ID. Controllers get device IDs 0, 1, 2 and so on in the order they are added. |
 | `config` | Controller parameters such as buffer sizes and list sizes. See [BSController configuration](../components/bscontroller/README.md#configuration). |
 | `log_subdir` | Capture directory relative to the test log directory. Defaults to `controllers/hci<N>`. |
-| `inbox_poll_us` | How often this Controller reads messages from `main()`, in microseconds of simulation time. Messages wait at most this long, and no wait of the Controller for the PHY lasts longer. Defaults to 100,000 µs. |
+| `inbox_poll_us` | How often this Controller reads messages from `main()`, in microseconds of simulation time: at each multiple of it. Messages wait at most this long, and no wait of the Controller for the PHY lasts longer. Defaults to 100,000 µs. |
 
 ## Bumble Hosts
 

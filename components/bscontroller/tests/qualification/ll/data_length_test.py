@@ -51,21 +51,17 @@ from tests.qualification.connection import (
     LengthObserver,
     check_changed_events,
     check_parameters,
-    connection_event,
-    data_pdu,
     effective_lengths,
-    restore_peer,
-    sequence_bits,
     supported_lengths,
-    wire_event,
 )
 from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     airtime_us,
+    data_pdu,
+    sequence_bits,
 )
-from tests.qualification.peer import change_phy as _change_phy
-from tests.qualification.peer import establish, peer_send
+from tests.qualification.peer import change_phy, establish, peer_send
 
 Opcode = ControlOpcode
 ErrorCode = hci.HCI_ErrorCode
@@ -120,7 +116,7 @@ async def _data_length(tester, *, central, local, phy):
     )
     previous = (MINIMUM[2], MINIMUM[3], MINIMUM[0], MINIMUM[1])
     if phy != Phy.LE_1M:
-        await _change_phy(tester, link, phy, local=True)
+        await change_phy(tester, link, phy, local=True)
         current = effective_lengths(MINIMUM, MINIMUM, link)
         check_changed_events(tester, link.handle, previous, current)
         previous = current
@@ -336,7 +332,7 @@ async def _transfer_under_limits(
         )
     received = b''
     for _ in range(64):
-        for packet in await connection_event(link):
+        for packet in await link.connection_event():
             if packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL:
                 continue
             assert packet.pdu[1] <= tx_octets
@@ -350,7 +346,7 @@ async def _transfer_under_limits(
         if received == data:
             break
     assert received == data
-    for packet in await connection_event(link):
+    for packet in await link.connection_event():
         assert packet.pdu[0] & PDU_DATA_LLID_MASK != LlId.CONTROL
         assert packet.pdu[1] == 0
     completed = 0
@@ -382,7 +378,7 @@ async def _unsupported_peer(tester, *, central, phy):
     )
     initial = effective_lengths(MINIMUM, MINIMUM, link)
     if phy != Phy.LE_1M:
-        await _change_phy(tester, link, phy, local=True)
+        await change_phy(tester, link, phy, local=True)
         coded_initial = effective_lengths(MINIMUM, MINIMUM, link)
         check_changed_events(tester, link.handle, initial, coded_initial)
         initial = coded_initial
@@ -1604,7 +1600,7 @@ async def data_length_update_preserve_parameters_after_a_phy_change(
     observer = LengthObserver(tester, link, iut, MAXIMUM, supported)
     link.on_receive = observer.receive
     for target in (phy, Phy.LE_1M):
-        await _change_phy(tester, link, target, local=True)
+        await change_phy(tester, link, target, local=True)
         for _ in range(CONTROL_OBSERVATION_EVENTS):
             await link.exchange()
             await tester.wait(0)
@@ -1754,7 +1750,7 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
             return data_pdu(peer_sn, held_sn, request, llid=LlId.CONTROL)
         return data_pdu(peer_sn, held_sn)
 
-    first, first_sent = await wire_event(link, first_reply)
+    first, first_sent = await link.wire_event(first_reply)
     assert first.pdu[0] & PDU_DATA_LLID_MASK == LlId.START
     assert first.pdu[1] == original_limits[0]
     assert first.pdu[PDU_HEADER_SIZE:] == payload[: original_limits[0]]
@@ -1782,7 +1778,7 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
                 peer_sn, held_sn, data, llid=LlId.CONTROL if data else LlId.CONTINUATION
             )
 
-        packet, sent = await wire_event(link, refuse)
+        packet, sent = await link.wire_event(refuse)
         assert sequence_bits(packet)[0] == held_sn
         if not central:
             assert sequence_bits(packet)[1] == peer_sn ^ 1
@@ -1807,8 +1803,8 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
             peer_sn ^= 1
         return data_pdu(peer_sn, held_sn ^ 1)
 
-    packet, sent = await wire_event(link, acknowledge)
-    restore_peer(link, packet, sent)
+    packet, sent = await link.wire_event(acknowledge)
+    link.restore_sequence(packet, sent)
     if packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTROL:
         response = packet.pdu[PDU_HEADER_SIZE:]
     else:
@@ -1825,7 +1821,7 @@ async def data_length_update_retransmission_during_an_update(tester, *, central)
     assert first_fragment.end_us - first_fragment.start_us <= current[1]
     received = first_fragment.pdu[PDU_HEADER_SIZE:]
     for _ in range(32):
-        for packet in await connection_event(link):
+        for packet in await link.connection_event():
             assert packet.pdu[0] & PDU_DATA_LLID_MASK != LlId.CONTROL
             assert packet.pdu[1] <= current[0]
             assert packet.end_us - packet.start_us <= current[1]
@@ -1969,7 +1965,7 @@ async def data_length_update_invalid_parameters(tester, *, central, phy, report_
                 + int(features).to_bytes(PDU_CONTROL_FEATURE_SET_SIZE, 'little'),
             )
             if phy != Phy.LE_1M:
-                await _change_phy(tester, link, phy, local=True)
+                await change_phy(tester, link, phy, local=True)
             initial = effective_lengths(MINIMUM, MINIMUM, link)
             check_changed_events(tester, link.handle, MINIMUM, initial)
             peer = MAXIMUM if report_change else MINIMUM

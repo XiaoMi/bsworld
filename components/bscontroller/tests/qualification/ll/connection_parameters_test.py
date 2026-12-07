@@ -49,19 +49,16 @@ from tests.qualification.connection import (
     check_parameter_choice,
     check_parameter_pdu,
     check_parameter_update,
-    check_rf_stopped,
-    data_pdu,
-    disconnected,
     parameter_request,
     procedure_timeout,
-    restore_peer,
     select_peer_interval,
-    sequence_bits,
-    wire_event,
+    take_disconnection,
 )
 from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
+    data_pdu,
+    sequence_bits,
     window_widening,
 )
 from tests.qualification.peer import establish, peer_send
@@ -240,17 +237,11 @@ async def _parameter_collision(tester, *, central=False, channel_map=False):
             )
             assert (event.connection_handle, event.status) == (link.handle, reason)
         else:
-            failures = [
-                event
-                for event in tester.ut.events
-                if isinstance(event, hci.HCI_LE_Connection_Update_Complete_Event)
-            ]
+            failures = tester.ut.take_all(hci.HCI_LE_Connection_Update_Complete_Event)
             assert all(
                 (event.connection_handle, event.status) == (link.handle, reason)
                 for event in failures
             )
-            for event in failures:
-                tester.ut.events.remove(event)
             await accept_remote_parameters(
                 tester, link, interval, timeout, optional_error=reason
             )
@@ -818,8 +809,7 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
     """Accept only the source's disconnect or acknowledged-maintenance alternatives."""
     tester = link.tester
     sent_sn = link.sn
-    packet, sent = await wire_event(
-        link,
+    packet, sent = await link.wire_event(
         lambda _: data_pdu(link.sn, link.nesn, payload, llid=LlId.CONTROL),
         required=False,
     )
@@ -830,9 +820,9 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
     pending = b'' if acknowledged else payload
     maintained = True
     if packet is not None:
-        restore_peer(link, packet, sent)
+        link.restore_sequence(packet, sent)
     while True:
-        event = disconnected(tester)
+        event = take_disconnection(tester)
         if event is not None:
             assert tester.radio.now_us < deadline, 'late past-Instant disconnection'
             assert (event.status, event.connection_handle, event.reason) == (
@@ -840,7 +830,7 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
                 link.handle,
                 ErrorCode.INSTANT_PASSED_ERROR,
             )
-            await check_rf_stopped(link)
+            await link.check_rf_stopped()
             return
         if tester.radio.now_us >= deadline:
             break
@@ -848,8 +838,7 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
             await tester.wait(deadline - tester.radio.now_us)
             continue
         sent_sn = link.sn
-        packet, sent = await wire_event(
-            link,
+        packet, sent = await link.wire_event(
             lambda _, data=pending: data_pdu(
                 link.sn,
                 link.nesn,
@@ -863,7 +852,7 @@ async def _past_update_outcome(link, payload, *, allow_maintenance):
             if pending and sequence_bits(packet)[1] != sent_sn:
                 acknowledged = True
                 pending = b''
-            restore_peer(link, packet, sent)
+            link.restore_sequence(packet, sent)
     assert allow_maintenance, 'past connection update did not disconnect'
     assert acknowledged, 'maintained connection did not acknowledge the channel map'
     assert maintained, 'connection was not maintained after the invalid channel map'

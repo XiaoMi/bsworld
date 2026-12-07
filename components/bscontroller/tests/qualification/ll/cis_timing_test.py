@@ -27,6 +27,7 @@ from tests.qualification.cis import (
     establish_peer_cis,
     host_stream,
 )
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.iso import (
     channels,
     data_path,
@@ -35,7 +36,6 @@ from tests.qualification.iso import (
 )
 from tests.qualification.packets import LinkParameters, airtime_us, window_widening
 from tests.qualification.peer import exchange_feature_page
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 
 ErrorCode = hci.HCI_ErrorCode
 ESTABLISHED = (hci.HCI_LE_CIS_Established_Event, hci.HCI_LE_CIS_Established_V2_Event)
@@ -51,13 +51,11 @@ async def keep_acl(link, until_us):
     while link.anchor + 4000 < until_us:
         await link.exchange()
     await link.tester.wait(max(0, until_us - link.tester.radio.now_us))
-    while link.anchor <= link.tester.radio.now_us:
-        link.anchor += link.parameters.interval * 1250
-        link.counter = (link.counter + 1) & 0xFFFF
+    link.skip_until(link.tester.radio.now_us + 1)
 
 
 async def receive_established(tester, handle, status=ErrorCode.SUCCESS, *, serving=()):
-    event = await tester.ut.expect(
+    event = await tester.ut.event(
         lambda event: event_for_handle(event, ESTABLISHED, handle), serving=serving
     )
     assert event.status == status
@@ -67,7 +65,7 @@ async def stop_cis(tester, link, handle, *, serving=()):
     reason = ErrorCode.REMOTE_USER_TERMINATED_CONNECTION_ERROR
     await link.exchange(bytes((CIS_TERMINATE_IND, 1, 1, reason)), llid=LlId.CONTROL)
     await link.exchange()
-    event = await tester.ut.expect(
+    event = await tester.ut.event(
         lambda event: event_for_handle(
             event, hci.HCI_Disconnection_Complete_Event, handle
         ),
@@ -170,7 +168,7 @@ async def active_loss(tester, *, central):
     await keep_acl(link, expiry - 1)
     assert not any(event_for_handle(event, kind, handle) for event in tester.ut.events)
     await keep_acl(link, expiry + 2 * link.parameters.interval * 1250)
-    event = await tester.ut.expect(
+    event = await tester.ut.event(
         lambda event: event_for_handle(event, kind, handle), serving=(link,)
     )
     assert (event.status, event.reason) == (
@@ -449,7 +447,7 @@ async def radio_subevent(peer, data=b'', *, header=0x40, shift_us=0):
 
 
 async def receive_iso(tester, handle, sequence, payload, *, serving=()):
-    received = await tester.ut.expect(
+    received = await tester.ut.event(
         lambda event: event_for_handle(event, hci.HCI_IsoDataPacket, handle)
         and event.packet_sequence_number == sequence,
         serving=serving,
@@ -667,7 +665,7 @@ async def maintain_cis_during_update(tester, *, central):
                 n_acl += 1
                 received_acl += await acl_event(window=window) is not None
                 window = 0
-        event = await tester.ut.expect(
+        event = await tester.ut.event(
             lambda event: event_for_handle(event, update_kind, link.handle),
             serving=(link, peer),
         )
@@ -732,8 +730,7 @@ async def acl_between_subevents(tester):
         """
         peer.skip_elapsed()
         peer.start_event()
-        while link.anchor + 5000 < peer.anchor_us:
-            link.skip()
+        link.skip_until(peer.anchor_us - 5000)
         while link.anchor + 5000 > peer.anchor_us:
             peer.step()
             peer.start_event()

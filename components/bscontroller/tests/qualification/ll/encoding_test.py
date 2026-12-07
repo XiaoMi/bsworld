@@ -12,7 +12,6 @@ from bscontroller.linklayer import (
     LL_CHANNEL_MAP_SIZE,
     LL_CONN_ESTABLISHMENT_EVENTS,
     LL_CONN_INTERVAL_UNIT_US,
-    LL_EVENT_COUNTER_MASK,
     LL_IFS_US,
     LL_SUPERVISION_TIMEOUT_UNIT_US,
     PDU_ACCESS_ADDRESS_SIZE,
@@ -37,7 +36,7 @@ from tests.qualification.cases import (
 from tests.qualification.connection import (
     pending_connection,
 )
-from tests.qualification.hci_tester import legacy_parameters, scan_parameters
+from tests.qualification.hci_commands import legacy_parameters, scan_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
@@ -86,8 +85,7 @@ async def _bad_data_exchange(tester, link, bit, *, window_us=0, require_ack=Fals
             **link.radio_parameters,
         )
         if packet is None:
-            link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-            link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
+            link.skip()
             return None
         assert packet.valid_crc
         assert link.anchor <= packet.start_us <= link.anchor + window_us
@@ -96,7 +94,7 @@ async def _bad_data_exchange(tester, link, bit, *, window_us=0, require_ack=Fals
         assert packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTINUATION
         if require_ack:
             assert int(bool(packet.pdu[0] & PDU_DATA_NESN_MASK)) == link.sn ^ 1
-        link._accept(packet)
+        link.accept(packet)
         start = packet.end_us + LL_IFS_US
     else:
         start = link.anchor
@@ -118,9 +116,8 @@ async def _bad_data_exchange(tester, link, bit, *, window_us=0, require_ack=Fals
             assert len(packet.pdu) == PDU_HEADER_SIZE and packet.pdu[1] == 0
             assert packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTINUATION
             assert abs(packet.start_us - end - LL_IFS_US) <= IFS_TOLERANCE_US
-            link._accept(packet)
-    link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-    link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
+            link.accept(packet)
+    link.skip()
     return packet
 
 

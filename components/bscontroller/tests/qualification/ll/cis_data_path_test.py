@@ -20,14 +20,14 @@ from tests.qualification.cis import (
     host_stream,
     resume_stream,
 )
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.iso import (
     data_path,
     expect_iso_credits,
     random_sdu,
     sdu_packets,
 )
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
-from tests.qualification.upper_tester import send as send_packets
+from tests.qualification.upper_tester import send_packets
 
 MAX_PDU = 251
 NESN = 0x04
@@ -107,7 +107,9 @@ async def send_unidirectional(tester, *, central):
     payload = bytes(range(MAX_PDU))
     fragments = tuple(sdu_packets(handle, 0, payload, buffers))
     assert len(fragments) <= buffers.total_num_iso_data_packets
-    run = tester.ut.perform(send_packets, *map(bytes, fragments))
+    run = tester.ut.perform(
+        send_packets, *map(bytes, fragments), at_us=tester.ut.next_sync_us
+    )
     skipped = max(0, (run.at_us - air.nominal_us) // air.interval_us + 1)
     expected_counter = air.counter + skipped
 

@@ -56,9 +56,7 @@ from tests.qualification.cases import (
 )
 from tests.qualification.connection import (
     check_parameter_update,
-    data_pdu,
     pending_connection,
-    wire_event,
 )
 from tests.qualification.discovery import (
     ADVERTISING_SID,
@@ -70,7 +68,7 @@ from tests.qualification.discovery import (
     ScanRound,
     scanning_check_reports,
 )
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     extended_enable,
     extended_parameters,
     legacy_parameters,
@@ -87,6 +85,7 @@ from tests.qualification.packets import (
     LinkParameters,
     airtime_us,
     aux_pointer,
+    data_pdu,
     decode_extended,
     ext_pdu,
     request_pdu,
@@ -117,7 +116,7 @@ def _accept_empty_response(link, packet):
     assert header & PDU_DATA_LLID_MASK == LlId.CONTINUATION
     assert int(bool(header & PDU_DATA_SN_MASK)) == link.nesn
     assert int(bool(header & PDU_DATA_NESN_MASK)) == link.sn ^ 1
-    link._accept(packet)
+    link.accept(packet)
 
 
 async def _scan_request_timing(tester, *, phy, offset, legacy=False):
@@ -139,7 +138,7 @@ async def _scan_request_timing(tester, *, phy, offset, legacy=False):
                 secondary_advertising_phy=phy,
             )
         )
-        await set_extended_data(tester, b'\xaa', response=True)
+        await tester.ut.run(set_extended_data, b'\xaa', response=True)
         await tester.ut.command(extended_enable())
     responses = 0
     for _ in range(100):
@@ -788,8 +787,8 @@ async def shortest_longest_connection_interval(tester, *, offset):
         good = 0
         for _ in range(10):
             link.anchor += offset
-            packet, _ = await wire_event(
-                link, lambda _: data_pdu(link.sn, link.nesn), required=False
+            packet, _ = await link.wire_event(
+                lambda _: data_pdu(link.sn, link.nesn), required=False
             )
             if packet is None:
                 pytest.skip(
@@ -906,8 +905,7 @@ async def earliest_latest_transmissions_to_peripheral(tester, *, offset):
             assert response.start_us == end + LL_IFS_US
             _accept_empty_response(link, response)
             count += 1
-        link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-        link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
+        link.skip()
     assert count * 100 >= 95 * 10
     await link.disconnect()
 
@@ -1003,8 +1001,7 @@ async def earliest_latest_transmissions_to_central(tester, *, offset):
             start_us=packet.end_us + LL_IFS_US + offset,
             **link.radio_parameters,
         )
-        link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
-        link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
+        link.skip()
     sent_sn = link.sn
     packet = await link.exchange()
     assert int(bool(packet.pdu[0] & PDU_DATA_NESN_MASK)) == sent_sn ^ 1

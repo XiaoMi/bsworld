@@ -46,7 +46,7 @@ from tests.qualification.discovery import (
     scan_phase,
     scan_reports,
 )
-from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.hci_commands import scan_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,

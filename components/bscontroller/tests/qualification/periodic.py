@@ -24,8 +24,8 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
 )
 from bscontroller.radio.base import Phy
-from tests.qualification.air_tester import ROLE_LEAD_US, Advertiser, chain
-from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.air_tester import ROLE_LEAD_US, Advertiser, Role, chain
+from tests.qualification.hci_commands import scan_parameters
 from tests.qualification.packets import (
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     PEER_ADDRESS,
@@ -304,8 +304,12 @@ async def terminate_sync(tester, handle, *, serving=()):
 
 
 @dataclass
-class PeriodicAdvertiser:
-    """Interleave one independent periodic train with its extended announcements."""
+class PeriodicAdvertiser(Role):
+    """Interleave one independent periodic train with its extended announcements.
+
+    The Lower Tester keeps the train up from its first ``transmit()`` until
+    ``release()``.
+    """
 
     train: PeriodicTrain
     next_advertisement: int
@@ -346,10 +350,10 @@ class PeriodicAdvertiser:
         else:
             await self.transmit(tester, self.data, adi=self.adi, kept=True)
 
-    def stop(self):
+    def release(self):
         """The Lower Tester stops this periodic train."""
         if self.tester is not None:
-            self.tester.release(self)
+            super().release()
 
     async def announce_until(self, tester, target):
         """Send the announcements that end before ``target``."""
@@ -413,9 +417,9 @@ class PeriodicAdvertiser:
             )
 
         while True:
-            fragments = [await tester.ut.expect(mine, serving=(self, *serving))]
+            fragments = [await tester.ut.event(mine, serving=(self, *serving))]
             while fragments[-1].data_status == DATA_INCOMPLETE_MORE_TO_COME:
-                fragments.append(await tester.ut.expect(mine, serving=(self, *serving)))
+                fragments.append(await tester.ut.event(mine, serving=(self, *serving)))
             joined = b''.join(fragment.data for fragment in fragments)
             complete = fragments[-1].data_status == DATA_COMPLETE
             while True:
