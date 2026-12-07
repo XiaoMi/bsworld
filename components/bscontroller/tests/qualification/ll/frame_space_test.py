@@ -10,8 +10,6 @@ import pytest
 
 from bscontroller import hci
 from bscontroller.linklayer import (
-    LL_CONN_INTERVAL_UNIT_US,
-    LL_EVENT_COUNTER_MASK,
     LL_IFS_US,
     PDU_DATA_LLID_MASK,
     PDU_DATA_MD_MASK,
@@ -34,6 +32,7 @@ from tests.qualification.cis import (
     enable_cis,
     establish_peer_cis,
 )
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US, PROCEDURE_TIMEOUT_US
 from tests.qualification.iso import IsoSource, data_path
 from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
@@ -49,7 +48,6 @@ from tests.qualification.peer import (
     received_acl,
 )
 from tests.qualification.security import EncryptedPeer, start_encryption
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US, PROCEDURE_TIMEOUT_US
 from tests.support import LE_EVENT_MASK_V1
 
 Opcode = ControlOpcode
@@ -150,8 +148,7 @@ class FrameSpacePeer(EncryptedPeer):
     @asynccontextmanager
     async def event(self):
         yield FrameEvent(self)
-        self.anchor += self.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-        self.counter = self.counter + 1 & LL_EVENT_COUNTER_MASK
+        self.skip()
 
 
 class FrameEvent:
@@ -219,7 +216,7 @@ class FrameEvent:
         assert packet.pdu[1] == len(packet.pdu) - PDU_HEADER_SIZE
         packet = link.decode(packet)
         self.previous_end = packet.end_us
-        link._accept(packet)
+        link.accept(packet)
         return packet
 
     def acknowledged(self, packet):
@@ -1056,7 +1053,7 @@ async def cis_creation_collision(tester):
 
     async def after_rejection(ut, _handle):
         # The Host accepts the CIS once the IUT reports the rejected update.
-        await ut.event(frame_event, timeout_us=PROCEDURE_TIMEOUT_US, claim=False)
+        await ut.event(frame_event, within_us=PROCEDURE_TIMEOUT_US, claim=False)
 
     _, air, established = await establish_peer_cis(
         tester,

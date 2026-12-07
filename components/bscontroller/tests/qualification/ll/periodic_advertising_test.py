@@ -31,11 +31,12 @@ from tests.qualification.discovery import (
     Operation,
     nonconnectable_extended_packet,
 )
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     extended_enable,
     extended_parameters,
     le_features,
 )
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.packets import (
     IUT_ADDRESS,
     PEER_ADDRESS,
@@ -44,11 +45,9 @@ from tests.qualification.packets import (
     decode_extended,
     ext_pdu,
 )
-from tests.qualification.peer import PeerLink, establish
-from tests.qualification.peer import exchange_iut_features as _iut_features
+from tests.qualification.peer import PeerLink, establish, exchange_iut_features
 from tests.qualification.periodic import PeriodicTrain
 from tests.qualification.transfer import TransferSession
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 from tests.support import AD_PERIODIC_RESPONSE_TIMING_INFORMATION
 
 ErrorCode = hci.HCI_ErrorCode
@@ -1333,7 +1332,7 @@ async def _queue_then_initiate(ut, initiate):
         and event.subevent_start
         <= 5
         < event.subevent_start + event.subevent_data_count,
-        timeout_us=5_000_000,
+        within_us=5_000_000,
         claim=False,
     )
     await ut.command(pawr_peer.SET_DATA(0, [5], [0], [0], [b'\x5a']))
@@ -1418,7 +1417,7 @@ async def pawr_advertiser_connection(tester, *, random_address=False):
                 assert session.received, 'periodic advertising stopped while connected'
                 # The Lower Tester has seen the train go on; it stops observing.
                 session.mode = 'off'
-                await _iut_features(tester, link)
+                await exchange_iut_features(tester, link)
             await link.disconnect(local=True)
         train.next_event()
         while train.anchor <= tester.radio.now_us + 1000:

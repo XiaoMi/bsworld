@@ -29,13 +29,21 @@ PDU_CRC_POLYNOMIAL_REFLECTED = 0xDA6000
 LL_DATA_CHANNEL_COUNT = 37
 
 
+def _crc_octet(value: int) -> int:
+    """Eight steps of the LSB-first CRC engine from ``value``, with zero input."""
+    for _ in range(PHY_OCTET_BITS):
+        value = value >> 1 ^ (PDU_CRC_POLYNOMIAL_REFLECTED if value & 1 else 0)
+    return value
+
+
+# What one octet adds to the shifted state, by the octet xor the state's low
+# octet: the engine's feedback bits over that octet.
+_CRC_TABLE = tuple(_crc_octet(value) for value in range(1 << PHY_OCTET_BITS))
+
+
 def crc24(pdu: bytes, crc_init: int = PDU_ADV_CRC_INIT) -> bytes:
     """Core Vol 6, Part B, 3.1.1: 24-bit CRC over the PDU, LSB of each octet first."""
     state = int(f'{crc_init:0{PDU_CRC_SIZE * PHY_OCTET_BITS}b}'[::-1], 2)
     for byte in pdu:
-        for bit in range(PHY_OCTET_BITS):
-            feedback = (state & 1) ^ ((byte >> bit) & 1)
-            state >>= 1
-            if feedback:
-                state ^= PDU_CRC_POLYNOMIAL_REFLECTED
+        state = state >> PHY_OCTET_BITS ^ _CRC_TABLE[(state ^ byte) & 0xFF]
     return state.to_bytes(PDU_CRC_SIZE, 'little')

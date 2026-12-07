@@ -57,7 +57,6 @@ from tests.qualification.connection import (
     ADV_INTERVAL_US,
     ADVERTISING_OBSERVATION_US,
     ARQ_PAYLOAD,
-    CONNECTION_HANDLE_MAX,
     CONNECTION_INTERVAL,
     HCI_OBSERVATION_STEP_US,
     INITIATING_SCAN_INTERVAL,
@@ -71,27 +70,21 @@ from tests.qualification.connection import (
     check_central_timing,
     check_duplicate_advertiser_request,
     check_duplicate_initiator_request,
-    check_rf_stopped,
     completion_events,
     connection_complete,
-    data_pdu,
-    disconnected,
     incoming_connection,
     initiate,
     initiate_auxiliary,
     no_creation_events,
     no_initiation_complete,
-    observe_advertising,
     observe_disconnection,
     pending_connection,
-    receive_central_event,
-    restore_peer,
-    sequence_bits,
+    receive_advertisement,
     service_peer,
-    wire_event,
+    take_disconnection,
 )
 from tests.qualification.decision import flag_vectors
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     create_connection,
     extended_enable,
     extended_parameters,
@@ -108,13 +101,15 @@ from tests.qualification.packets import (
     adv_pdu,
     aux_pointer,
     check_access_address,
+    data_pdu,
     decode_aux,
     decode_extended,
     ext_pdu,
     request_pdu,
+    sequence_bits,
     window_widening,
 )
-from tests.qualification.peer import PeerLink, establish
+from tests.qualification.peer import CONNECTION_HANDLE_MAX, PeerLink, establish
 
 ErrorCode = hci.HCI_ErrorCode
 
@@ -234,12 +229,12 @@ async def _initiating_failure(tester, *, bad_crc=False):
 
     def reply(packet):
         _empty_data(packet, (0, 0))
-        link._accept(packet)
+        link.accept(packet)
         return data_pdu(link.sn, link.nesn)
 
     while link.anchor < deadline:
         channel = link.channel
-        packet = await receive_central_event(link)
+        packet = await link.receive_central_event()
         _empty_data(packet, (0, 0))
         starts.append(packet.start_us)
         if bad_crc:
@@ -285,7 +280,7 @@ async def _initiating_failure(tester, *, bad_crc=False):
         ),
     )
     for _ in range(LL_CONN_ESTABLISHMENT_EVENTS):
-        await check_rf_stopped(link)
+        await link.check_rf_stopped()
 
 
 ACCESS_ADDRESS_BIT_MINIMUM = 3
@@ -422,7 +417,7 @@ async def _parallel_connections(tester, *, incoming_first=False):
             hci.HCI_LE_Set_Advertising_Data_Command(PARALLEL_ADVERTISING_DATA)
         )
     await tester.ut.command(hci.HCI_LE_Set_Advertising_Enable_Command(1))
-    packet = await observe_advertising(tester, [], directed=incoming_first)
+    packet = await receive_advertisement(tester, [], directed=incoming_first)
     assert packet.pdu[0] & PDU_ADV_CHSEL_MASK
     if incoming_first:
         first = await incoming_connection(tester, [], packet)
@@ -430,7 +425,7 @@ async def _parallel_connections(tester, *, incoming_first=False):
     else:
         first = await _outgoing_connection(tester, [])
         for _ in range(CONTINUED_ADVERTISEMENTS):
-            packet = await observe_advertising(tester, [first])
+            packet = await receive_advertisement(tester, [first])
         second = await incoming_connection(tester, [first], packet, serving=(first,))
     links = [first, second]
     while min(link.counter for link in links) < MAINTAINED_EVENTS:
@@ -582,14 +577,14 @@ async def _central_timing_events(
     replies = 0
     while replies < count:
         channel = link.channel
-        packet = await receive_central_event(link, window_delay_us=window_delay_us)
+        packet = await link.receive_central_event(window_delay_us=window_delay_us)
         if replies:
             assert bool(packet.pdu[0] & PDU_DATA_NESN_MASK) != bool(link.sn)
         elif silent_until_us:
             _empty_data(packet, (0, 0))
         if packet.start_us >= silent_until_us:
-            link._accept(packet)
-            await link._send(channel, b'', LlId.CONTINUATION, packet.end_us + LL_IFS_US)
+            link.accept(packet)
+            await link.send(channel, b'', LlId.CONTINUATION, packet.end_us + LL_IFS_US)
             replies += 1
         starts.append(packet.start_us)
     check_central_timing(
@@ -1095,7 +1090,7 @@ async def accepting_connections_timeout(tester):
     )
     event = None
     while tester.radio.now_us <= latest + HCI_OBSERVATION_STEP_US:
-        event = disconnected(tester)
+        event = take_disconnection(tester)
         if event is not None:
             assert tester.radio.now_us >= earliest
             break
@@ -1204,7 +1199,7 @@ async def central_missing_peripheral_packets(tester):
         if duration > 0:
             assert await tester.receive(37, duration_us=duration) is None
         sent = data_pdu(peer_sn, acknowledgement)
-        packet, _ = await wire_event(link, lambda _, value=sent: value, required=False)
+        packet, _ = await link.wire_event(lambda _, value=sent: value, required=False)
         gap += 1
         if packet is not None:
             _empty_data(packet)
@@ -1217,7 +1212,7 @@ async def central_missing_peripheral_packets(tester):
             else:
                 assert gap <= PERIPHERAL_LATENCY + 1
             acknowledgement = 0 if index < LATENCY_EVENTS - 1 else sn ^ 1
-            restore_peer(link, packet, sent)
+            link.restore_sequence(packet, sent)
             gap = 0
         if index == LATENCY_EVENTS - 1:
             assert responses >= MINIMUM_NAK_RESPONSES
@@ -2094,8 +2089,8 @@ async def connection_supervision_timeout_during_fail_connection_setup(tester):
         if duration > 0:
             channel = LL_ADV_PRIMARY_CHANNELS[total % len(LL_ADV_PRIMARY_CHANNELS)]
             assert await tester.receive(channel, duration_us=duration) is None
-        packet, _ = await wire_event(
-            link, lambda _: data_pdu(0, 0), bad_crc=True, required=False
+        packet, _ = await link.wire_event(
+            lambda _: data_pdu(0, 0), bad_crc=True, required=False
         )
         total += 1
         if packet:
@@ -2111,7 +2106,7 @@ async def connection_supervision_timeout_during_fail_connection_setup(tester):
         link.handle,
         ErrorCode.CONNECTION_TIMEOUT_ERROR,
     )
-    await check_rf_stopped(link)
+    await link.check_rf_stopped()
     _no_connection_events(tester)
     assert not any(
         isinstance(event, hci.HCI_AclDataPacket) for event in tester.ut.events
@@ -2638,7 +2633,7 @@ async def connection_initiation_missed_replies(tester):
     check_access_address(link.parameters.access_address)
     until = end + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US // 2
     await _central_timing_events(link, RECOVERY_EVENTS, silent_until_us=until)
-    assert disconnected(tester) is None
+    assert take_disconnection(tester) is None
     _no_connection_events(tester)
     await link.disconnect()
     _no_connection_events(tester)
@@ -3692,8 +3687,7 @@ async def peripheral_asymmetric_connections(tester):
     for _ in range(30):
         sent_sn = link.sn
         expected_sn = link.nesn
-        packet, _sent = await wire_event(
-            link,
+        packet, _sent = await link.wire_event(
             lambda _: data_pdu(link.sn, link.nesn, ARQ_PAYLOAD, llid=LlId.START),
             required=False,
         )
@@ -3701,7 +3695,7 @@ async def peripheral_asymmetric_connections(tester):
             assert packet.pdu[0] & PDU_DATA_LLID_MASK == LlId.CONTINUATION
             assert len(packet.pdu) == PDU_HEADER_SIZE and packet.pdu[1] == 0
             assert sequence_bits(packet) == (expected_sn, sent_sn ^ 1)
-            link._accept(packet)
+            link.accept(packet)
             responses += 1
             event = await tester.ut.event(hci.HCI_AclDataPacket, serving=(link,))
             assert event.connection_handle == link.handle and event.data == ARQ_PAYLOAD

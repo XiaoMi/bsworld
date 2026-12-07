@@ -35,21 +35,14 @@ from bscontroller.radio.base import (
     PHY_OCTET_BITS,
     Phy,
 )
-from tests.qualification.hci_tester import (
-    UT_POLL_US,
-    RemoteUpperTester,
-    check_wait_budget,
-)
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
+from tests.qualification.hci_tester import RemoteUpperTester, check_wait_budget
 from tests.qualification.packets import (
     adv_pdu,
     airtime_us,
     crc24,
     decode_aux,
     decode_extended,
-)
-from tests.qualification.upper_tester import (
-    HCI_REPLY_TIMEOUT_US,
-    UtRun,
 )
 
 # How long before its event starts the Lower Tester starts to serve a role.
@@ -63,18 +56,16 @@ IFS_TOLERANCE_US = 2
 ADVERTISING_EVENT_US = HCI_LE_ADV_INTERVAL_MIN * hci.HCI_LE_ADV_INTERVAL_UNIT_US
 
 
-# While it waits for the IUT, the tester checks for the IUT's HCI no later
-# than this before a role's next event, so a test that goes on can still
-# serve that event. It exceeds the free time any helper keeps before an event
+# While it waits for the IUT, the tester also checks for the IUT's HCI this
+# long before a role's next event, so a test that goes on can still serve
+# that event. It exceeds the free time any helper keeps before an event
 # (transfer.GUARD_US).
 HANDOVER_US = 2000
 
 
-def _result_us(value, run) -> float:
-    """The IUT time a ``serve()`` result bears: a run's end or an HCI event's
-    time; infinite for a result without one."""
-    if run is not None:
-        return run.end_us if run.end_us is not None else math.inf
+def _result_us(value) -> float:
+    """The IUT time a ``serve()`` result bears, such as an HCI event's or the
+    end of an Upper Tester run; infinite for a result without one."""
     time_us = getattr(value, 'time_us', None)
     return math.inf if time_us is None else time_us
 
@@ -144,24 +135,35 @@ async def receive_frame(
 
 class AirTester:
     """The Lower Tester, on its own PHY device, and the Upper Tester, ``ut``
-    (a ``RemoteUpperTester``).
+    (a ``RemoteUpperTester``), which waits through ``serve()``.
 
-    ``serve(*roles, until=...)`` serves the named roles event by event while
-    the test waits. A role is a connection, a CIS, a periodic train or a BIG
-    the Lower Tester transmits or observes, or advertising. It has
-    ``keep_us``, when its next event starts, and ``keep()``, which serves that
-    event without taking anything a later test step needs; if the event
-    passed while the radio served another role, ``keep()`` lets it pass.
-    ``keep(role)`` marks the role up until ``release(role)``: a ``serve()``
-    that does not name it fails. A role may also have ``heard(packet,
-    access_address)``, which gets each packet the tester receives.
+    ``serve(*roles, until=...)`` serves the named roles (``Role``) event by
+    event while the test waits. ``keep(role)`` marks a role up until
+    ``release(role)``: a ``serve()`` that does not name it fails. Each role
+    kept up hears each packet the tester receives and each HCI event the IUT
+    reports.
     """
 
-    def __init__(self, radio, output):
+    def __init__(self, radio, output, *, results_dir, scan_max_coded_range_m=0):
         self.radio = radio
         self.output = output
+        # Where the PHY writes its dumps, and the IXIT the tests read.
+        self.results_dir = results_dir
+        self.scan_max_coded_range_m = scan_max_coded_range_m
         self.roles = []
-        self.ut = RemoteUpperTester(self, output)
+        # The peer Lower Testers on radios of their own, if any.
+        self.peers = []
+        self.ut = RemoteUpperTester(
+            output,
+            serve=self.serve,
+            clock=lambda: self.radio.now_us,
+            on_event=self.iut_event,
+        )
+
+    def iut_capture(self, kind):
+        """The PHY's dump ``kind`` (``Tx``, ``Rx``, ``Txv2``...) of the IUT, the
+        simulation's first device."""
+        return self.results_dir / f'd_2G4_00.{kind}.csv'
 
     def keep(self, role):
         """Note that the Lower Tester has ``role`` up: each wait serves it."""
@@ -183,23 +185,13 @@ class AirTester:
         )
 
     def reached(self, time_us):
-        """A condition for ``serve()``: the tester's time reached ``time_us``,
-        such as the start of an Upper Tester run."""
+        """A condition for ``serve()``: the tester's time reached ``time_us``."""
         return lambda: self.radio.now_us >= time_us
 
-    def end_roles(self, handle=None):
-        """The IUT ended the roles on connection ``handle``: a connection, or
-        a CIS or session on it; without ``handle``, it reset, which ends
-        every connection, CIS, train and BIG."""
+    def iut_event(self, event):
+        """Pass an HCI event of the IUT to the roles kept up."""
         for role in list(self.roles):
-            if isinstance(role, Advertiser):
-                continue
-            if handle is not None and getattr(role, 'handle', None) != handle:
-                continue
-            if (release := getattr(role, 'release', None)) is not None:
-                release()
-            else:
-                self.release(role)
+            role.iut_event(event)
 
     def _kept(self):
         """The roles the tester still keeps up that have events to serve."""
@@ -215,42 +207,37 @@ class AirTester:
             return not ended
         return any(item is role for item in self.roles)
 
-    async def serve(self, *roles, until, within_us=HCI_REPLY_TIMEOUT_US):
-        """Serve ``roles`` event by event until ``until``; return its value.
+    async def serve(
+        self, *roles, until, within_us=HCI_REPLY_TIMEOUT_US, name='condition'
+    ):
+        """Serve ``roles`` event by event until ``until()`` holds; return its
+        value.
 
         The Lower Tester's step while the Upper Tester or the IUT works:
-        ``until`` is an Upper Tester run, whose result it returns, or a
-        condition, such as on the HCI the IUT sent, whose true value it
-        returns. The budget starts now or at the run's scheduled start,
-        whichever comes later. None leaves the procedure to bound its own
-        waits. A role that ``ended`` needs no
-        more. A role the tester keeps up that ``roles`` does not name fails
-        the wait. The tester checks ``until`` between events and every
-        UT_POLL_US, a run's from its start, until HANDOVER_US before a role's
-        next event, which it serves: once ``until`` holds, the next test step
-        can serve the next event itself.
+        ``until`` is a condition, such as on the HCI the IUT sent. The budget
+        ``within_us`` starts now; None leaves the procedure to bound its own
+        waits. Serving a role's event can carry the tester past the budget: a
+        value that bears an IUT time, ``time_us``, then counts by it. A role
+        that ``ended`` needs no more. A role the tester keeps up that
+        ``roles`` does not name fails the wait. The tester checks ``until``
+        after each role's event and at each of the IUT's sync points, where
+        it sees what the IUT reported up to then, and serves a role's next
+        event from HANDOVER_US before it: once ``until`` holds, the next test
+        step can serve that event itself. ``name`` names the condition in the
+        error of a wait that fails.
         """
         check_wait_budget(within_us)
-        run = until if isinstance(until, UtRun) else None
-        condition = until.done if run is not None else until
-        start_us = self.radio.now_us if run is None else run.at_us
-        deadline = (
-            math.inf
-            if within_us is None
-            else max(self.radio.now_us, start_us) + within_us
-        )
+        deadline = math.inf if within_us is None else self.radio.now_us + within_us
         unnamed = [
             role for role in self._kept() if all(role is not named for named in roles)
         ]
         assert not unnamed, ('the Lower Tester waits without serving', unnamed)
         while True:
-            value = condition()
+            value = until()
             now = self.radio.now_us
             if value:
-                # Serving a role's event can carry the tester past the
-                # budget; an HCI result then counts by the IUT time it bears.
-                if now <= deadline or _result_us(value, run) <= deadline:
-                    return run.result() if run is not None else value
+                if now <= deadline or _result_us(value) <= deadline:
+                    return value
                 break
             if now >= deadline:
                 break
@@ -266,18 +253,12 @@ class AirTester:
             ):
                 await role.keep()
             else:
-                # A run cannot end before it starts: wait for its start.
-                target = (
-                    run.at_us
-                    if run is not None and run.at_us > now
-                    else now + UT_POLL_US
-                )
+                target = min(self.ut.next_sync_us, deadline)
                 if role is not None and role.keep_us < deadline:
                     target = min(target, role.keep_us - HANDOVER_US)
-                await self.wait(min(target, deadline) - now)
+                await self.wait(target - now)
             # Take the HCI the IUT sent up to this time.
             await self.wait(0)
-        name = 'condition' if run is None else f'Upper Tester run {run.name}'
         raise AssertionError(f'{name} not met within {within_us} us')
 
     async def wait(self, duration_us):
@@ -306,8 +287,7 @@ class AirTester:
             # role still hears the IUT, for its supervision.
             access_address = parameters.get('access_address', PDU_ADV_ACCESS_ADDRESS)
             for role in self.roles:
-                if (heard := getattr(role, 'heard', None)) is not None:
-                    heard(packet, access_address)
+                role.heard(packet, access_address)
         return packet
 
     async def expect_pdu(self, channel=37, *, kind=None, **parameters):
@@ -357,7 +337,41 @@ class AirTester:
         return end
 
 
-class Advertiser:
+class Role:
+    """A role of the Lower Tester, which ``AirTester.serve`` serves: a
+    connection, a CIS, a periodic train or a BIG the Lower Tester transmits
+    or observes, or advertising.
+
+    A role has its ``tester``; ``keep_us``, when its next event starts; and
+    ``keep()``, which serves that event without taking anything a later test
+    step needs: if the event passed while the radio served another role,
+    ``keep()`` lets it pass. ``heard(packet, access_address)`` gets each
+    packet the tester receives, and ``iut_event(event)`` each HCI event the
+    IUT reports; by default a role ignores them. A role that ends with the
+    IUT's side of it, such as a connection, releases itself there, and has
+    ``ended``. ``release()``, or the end of a ``with`` block, stops it.
+    """
+
+    tester: AirTester
+
+    def release(self):
+        """The Lower Tester stops serving the role."""
+        self.tester.release(self)
+
+    def heard(self, packet, access_address):
+        """Note a packet the tester received, by any test step."""
+
+    def iut_event(self, event):
+        """Take an HCI event the IUT reported."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.release()
+
+
+class Advertiser(Role):
     """The Lower Tester advertising, as a conformance tester does, while the test
     waits for the IUT.
 
@@ -367,7 +381,7 @@ class Advertiser:
     starts it. Each call takes up to ``duration_us`` of radio time; the
     advertiser leaves the rest of an event out rather than meet another
     role's event, as advertising timing is free and theirs is not.
-    ``Advertiser.legacy`` sends one legacy PDU on each channel. ``stop()``,
+    ``Advertiser.legacy`` sends one legacy PDU on each channel. ``release()``,
     or the end of a ``with`` block, ends advertising.
     """
 
@@ -404,15 +418,6 @@ class Advertiser:
             await self.advertise(channel, start)
             start = tester.radio.now_us + ROLE_LEAD_US
 
-    def stop(self):
-        self.tester.release(self)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        self.stop()
-
 
 class MultiAirTester(AirTester):
     """An ``AirTester`` with peer Lower Tester radios (``radio_peers``).
@@ -446,7 +451,7 @@ async def check_scan_stopped(tester, reply):
 
 def check_advertising_stopped(tester, connection_end, observation_end):
     """Check all primary channels without interrupting the connection peer."""
-    with (tester.phy_results / 'd_2G4_00.Tx.csv').open() as capture:
+    with tester.iut_capture('Tx').open() as capture:
         for packet in csv.DictReader(capture):
             if (
                 connection_end <= int(packet['start_time']) <= observation_end

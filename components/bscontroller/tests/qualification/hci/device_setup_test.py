@@ -7,8 +7,6 @@ import pytest
 
 from bscontroller import hci
 from bscontroller.linklayer import (
-    LL_CONN_INTERVAL_UNIT_US,
-    LL_EVENT_COUNTER_MASK,
     LL_SUPERVISION_TIMEOUT_UNIT_US,
     AdvertisingPduType,
     LlId,
@@ -20,7 +18,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     create_connection,
     legacy_parameters,
     scan_parameters,
@@ -81,13 +79,12 @@ async def _observe_reset_connection(tester, link):
         tester.radio.now_us + link.parameters.timeout * LL_SUPERVISION_TIMEOUT_UNIT_US
     )
     # Observe from the reply on.
-    while link.anchor <= tester.radio.now_us + 1:
-        link.skip()
+    link.skip_until(tester.radio.now_us + 2)
     while link.anchor < deadline:
         channel = link.channel
         if not link.central:
             # The independent Central continues sending despite the reset.
-            await link._send(channel, b'', LlId.CONTINUATION, link.anchor)
+            await link.send(channel, b'', LlId.CONTINUATION, link.anchor)
         assert (
             await tester.receive(
                 channel,
@@ -100,8 +97,7 @@ async def _observe_reset_connection(tester, link):
             )
             is None
         )
-        link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-        link.counter = (link.counter + 1) & LL_EVENT_COUNTER_MASK
+        link.skip()
 
 
 async def reset_to_peripheral(tester):

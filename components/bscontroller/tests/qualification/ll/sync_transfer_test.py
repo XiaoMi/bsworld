@@ -27,7 +27,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     extended_enable,
     extended_parameters,
     scan_parameters,
@@ -39,9 +39,13 @@ from tests.qualification.packets import (
     SYNC_OFFSET_MAX_US,
     decode_extended,
 )
-from tests.qualification.peer import PEER_FEATURES, establish, phy_bit
-from tests.qualification.peer import change_phy as _change_phy
-from tests.qualification.peer import exchange_iut_features as _iut_features
+from tests.qualification.peer import (
+    PEER_FEATURES,
+    change_phy,
+    establish,
+    exchange_iut_features,
+    phy_bit,
+)
 from tests.qualification.periodic import PeriodicTrain
 from tests.qualification.transfer import (
     ADVERTISER,
@@ -52,15 +56,14 @@ from tests.qualification.transfer import (
     SyncIndication,
     TransferSession,
     lower_train,
+    receive_transfer,
+    set_transfer_mode,
     signed,
+    sync_timeout,
     train_anchor,
+    transfer_link,
     transferred_anchor,
 )
-from tests.qualification.transfer import disconnect as _disconnect
-from tests.qualification.transfer import receive_transfer as _received
-from tests.qualification.transfer import set_transfer_mode as _transfer_mode
-from tests.qualification.transfer import sync_timeout as _timeout
-from tests.qualification.transfer import transfer_link as _link
 
 Opcode = ControlOpcode
 ErrorCode = hci.HCI_ErrorCode
@@ -163,7 +166,7 @@ async def accepting_different_phys(
         LL.TS.p28.pdf, 4.3.7.4, Table 4.3-75, Steps 1-12; PDF 908-911,
         printed 4.3-435..438. Source [13] 4.6.24.
     """
-    link = await _link(tester, central=central, phy=connection_phy, pawr=pawr)
+    link = await transfer_link(tester, central=central, phy=connection_phy, pawr=pawr)
     del primary_phy
     rounds = (False, True) if advertiser_list else (False,)
     for listed in rounds:
@@ -177,18 +180,18 @@ async def accepting_different_phys(
         session = TransferSession(
             tester, link, lower_train(link, phy=secondary_phy, pawr=pawr)
         )
-        await _transfer_mode(session, 0x02)
+        await set_transfer_mode(session, 0x02)
         await session.send_control(session.indication(address=ADVERTISER))
-        event = await _received(session, sid=5)
+        event = await receive_transfer(session, sid=5)
         await _reports(session, event.sync_handle)
         assert not session.transfers()
-        await session.terminate(event.sync_handle)
+        await session.terminate_sync(event.sync_handle)
         session.mode = 'off'
         if listed:
             await tester.ut.command(
                 hci.HCI_LE_Clear_Periodic_Advertiser_List_Command(), serving=(link,)
             )
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def _wait_until(session, predicate, *, events=RESPONSE_EVENTS * 4):
@@ -264,18 +267,20 @@ async def accepting_skipping_events(tester, *, central, pawr=False):
         printed 4.3-438..441. Source [13] 4.6.24.
     """
     for skip, sets in ((0x0000, 30), (0x0001, 30), (0x0013, 3)):
-        link = await _link(
+        link = await transfer_link(
             tester, central=central, interval=400, timeout=600, pawr=pawr
         )
         session = TransferSession(
             tester, link, lower_train(link, interval=4800, pawr=pawr)
         )
-        await _transfer_mode(session, 0x02, skip=skip, timeout=_timeout(4800, skip + 3))
+        await set_transfer_mode(
+            session, 0x02, skip=skip, timeout=sync_timeout(4800, skip + 3)
+        )
         offset = _nearest_event(session)
         await session.send_control(
             session.indication(event_offset=offset, address=ADVERTISER)
         )
-        event = await _received(session, sid=5)
+        event = await receive_transfer(session, sid=5)
         counters = []
         span = sets * (skip + 1)
         while not counters or counters[-1] - counters[0] < span - 1:
@@ -288,8 +293,8 @@ async def accepting_skipping_events(tester, *, central, pawr=False):
                 'reports stopped'
             )
         _check_spacing(counters, skip + 1, sets)
-        await session.terminate(event.sync_handle)
-        await _disconnect(tester, link)
+        await session.terminate_sync(event.sync_handle)
+        await TransferSession(tester, link).terminate()
 
 
 async def accepting_already_synchronized(tester, *, central, pawr=False):
@@ -332,11 +337,11 @@ async def accepting_already_synchronized(tester, *, central, pawr=False):
         printed 4.3-441..445. Source [13] 4.6.24; Core Vol 4, Part E,
         7.7.65.24 Note.
     """
-    link = await _link(tester, central=central, pawr=pawr)
+    link = await transfer_link(tester, central=central, pawr=pawr)
     session = TransferSession(tester, link, lower_train(link, pawr=pawr))
-    await _transfer_mode(session, 0x02)
+    await set_transfer_mode(session, 0x02)
     await session.send_control(session.indication(address=ADVERTISER))
-    event = await _received(session, sid=5)
+    event = await receive_transfer(session, sid=5)
     await _reports(session, event.sync_handle)
     for _ in range(2):
         await session.send_control(session.indication(address=ADVERTISER))
@@ -344,9 +349,9 @@ async def accepting_already_synchronized(tester, *, central, pawr=False):
         assert not session.transfers(), 'second Sync Transfer Received event'
     await _reports(session, event.sync_handle)
     assert not session.transfers()
-    await session.terminate(event.sync_handle)
+    await session.terminate_sync(event.sync_handle)
     session.mode = 'off'
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def _extreme_round(session, distance):
@@ -441,24 +446,24 @@ async def accepting_extreme_timings(tester, *, central, pawr=False):
         (48 if pawr else 24, 16 if pawr else 6, 'future-minimum'),
     ):
         tester.output.write(f'ROUND interval={interval} period={period} {distance}\n')
-        link = await _link(
+        link = await transfer_link(
             tester, central=central, interval=interval, timeout=600, pawr=pawr
         )
         session = TransferSession(
             tester, link, lower_train(link, interval=period, pawr=pawr)
         )
-        await _transfer_mode(session, 0x02)
+        await set_transfer_mode(session, 0x02)
         events, counter, last = await _extreme_round(session, distance)
         await session.send_control(
             session.indication(
                 event_offset=events, counter=counter, last=last, address=ADVERTISER
             )
         )
-        event = await _received(session, sid=5)
+        event = await receive_transfer(session, sid=5)
         await _reports(session, event.sync_handle)
-        await session.terminate(event.sync_handle)
+        await session.terminate_sync(event.sync_handle)
         session.mode = 'off'
-        await _disconnect(tester, link)
+        await TransferSession(tester, link).terminate()
 
 
 async def accepting_synchronization_failure(tester, *, central, pawr=False):
@@ -499,17 +504,17 @@ async def accepting_synchronization_failure(tester, *, central, pawr=False):
         LL.TS.p28.pdf, 4.3.7.8, Table 4.3-81, Steps 1-5; PDF 921-923,
         printed 4.3-448..450. Source [13] 4.6.24; Core Vol 6, Part B, 4.4.5.1.
     """
-    link = await _link(tester, central=central, pawr=pawr)
+    link = await transfer_link(tester, central=central, pawr=pawr)
     session = TransferSession(
         tester, link, lower_train(link, interval=72, pawr=pawr), mode='silent'
     )
-    await _transfer_mode(session, 0x02, timeout=_timeout(72, 12))
+    await set_transfer_mode(session, 0x02, timeout=sync_timeout(72, 12))
     indication = session.indication(address=ADVERTISER)
     # The first expected event: the one SyncInfo describes.
     first = session.train.anchor
     await session.send_control(indication)
     period = 72 * LL_PERIODIC_INTERVAL_UNIT_US
-    event = await _received(
+    event = await receive_transfer(
         session, sid=5, status=ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR
     )
     assert first + 5 * period <= session.now_us, 'failure before six periodic events'
@@ -519,7 +524,7 @@ async def accepting_synchronization_failure(tester, *, central, pawr=False):
     await _no_reports(session)
     assert session.sent and not session.transfers()
     session.mode = 'off'
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def accepting_mode_change(tester, *, central, pawr=False):
@@ -559,18 +564,18 @@ async def accepting_mode_change(tester, *, central, pawr=False):
         LL.TS.p28.pdf, 4.3.7.10, Table 4.3-84, Steps 1-7; PDF 931-933,
         printed 4.3-458..460. Source [13] 4.6.24; Core Vol 4, Part E, 7.8.91.
     """
-    link = await _link(tester, central=central, pawr=pawr)
+    link = await transfer_link(tester, central=central, pawr=pawr)
     session = TransferSession(tester, link, lower_train(link, interval=480, pawr=pawr))
-    await _transfer_mode(session, 0x01)
+    await set_transfer_mode(session, 0x01)
     period = 480 * LL_PERIODIC_INTERVAL_UNIT_US
     await _wait_until(session, _until_train(period - 4 * session.interval_us, period))
     await session.send_control(session.indication(address=ADVERTISER))
-    await _transfer_mode(session, 0x02)
+    await set_transfer_mode(session, 0x02)
     assert session.train.anchor > session.now_us, 'mode changed after the train'
-    await _received(session, sid=5)
+    await receive_transfer(session, sid=5)
     await _no_reports(session)
     session.mode = 'off'
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def _receive_enable(session, handle, enable):
@@ -656,11 +661,11 @@ async def accepting_modes_and_addresses(tester, *, central, pawr=False):
         printed 4.3-450..458. Source [13] 4.6.24; Core Vol 4, Part E,
         7.8.88, 7.8.91, 7.8.92.
     """
-    timeout = _timeout(96, 30)
+    timeout = sync_timeout(96, 30)
     await privacy_peer.add_peer(
         tester, identity=IDENTITY, peer_irk=PEER_IRK, local_irk=bytes(16)
     )
-    link = await _link(tester, central=central, pawr=pawr)
+    link = await transfer_link(tester, central=central, pawr=pawr)
     rounds = (
         (None, False, None, 0x00),
         (0x02, False, None, 0x00),
@@ -677,8 +682,8 @@ async def accepting_modes_and_addresses(tester, *, central, pawr=False):
                 DefaultParameters(default, 0, timeout, 0), serving=(link,)
             )
         if new:
-            await _disconnect(tester, link)
-            link = await _link(tester, central=central, pawr=pawr)
+            await TransferSession(tester, link).terminate()
+            link = await transfer_link(tester, central=central, pawr=pawr)
         session = TransferSession(tester, link, lower_train(link, pawr=pawr))
         if specific is not None:
             await session.command(
@@ -691,7 +696,7 @@ async def accepting_modes_and_addresses(tester, *, central, pawr=False):
             # The round is over: the Lower Tester stops its train.
             session.mode = 'off'
             continue
-        event = await _received(session, sid=sid)
+        event = await receive_transfer(session, sid=sid)
         handle = event.sync_handle
         if mode == 0x02:
             await _reports(session, handle)
@@ -703,7 +708,7 @@ async def accepting_modes_and_addresses(tester, *, central, pawr=False):
             await _no_reports(session)
         await _toggle_reports(session, handle)
         assert not session.transfers(), 'second transfer event for the train'
-        await session.terminate(handle)
+        await session.terminate_sync(handle)
         session.mode = 'off'
     await session.command(TransferParameters(link.handle, 0x02, 0, timeout, 0))
     for sid, address, expected, kind in (
@@ -713,13 +718,13 @@ async def accepting_modes_and_addresses(tester, *, central, pawr=False):
         tester.output.write(f'ROUND privacy sid={sid}\n')
         session = TransferSession(tester, link, lower_train(link, pawr=pawr))
         await session.send_control(session.indication(sid=sid, address=address))
-        event = await _received(
+        event = await receive_transfer(
             session, sid=sid, address=expected or address, address_type=kind
         )
         await _reports(session, event.sync_handle)
-        await session.terminate(event.sync_handle)
+        await session.terminate_sync(event.sync_handle)
         session.mode = 'off'
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 def _did_session(session, sid):
@@ -783,28 +788,28 @@ async def accepting_duplicate_filter(tester, *, central, pawr=False):
         LL.TS.p28.pdf, 4.3.7.38, Table 4.3-120, Steps 1-17; PDF 987-992,
         printed 4.3-514..519. Source [13] 4.4.5.1; Core Vol 4, Part E, 7.8.91.
     """
-    link = await _link(tester, central=central, pawr=pawr)
+    link = await transfer_link(tester, central=central, pawr=pawr)
     session = _did_session(
         TransferSession(tester, link, lower_train(link, pawr=pawr)), 5
     )
-    await _transfer_mode(session, 0x02)
+    await set_transfer_mode(session, 0x02)
     await session.send_control(session.indication(address=ADVERTISER))
-    event = await _received(session, sid=5)
+    event = await receive_transfer(session, sid=5)
     start = len(session.sent)
     await session.run_for(
         REPORTS * session.train.interval * LL_PERIODIC_INTERVAL_UNIT_US
     )
     count = len(session.reports(event.sync_handle))
     assert count >= len(session.sent) - start >= REPORTS - 1, 'unreported event'
-    await session.terminate(event.sync_handle)
-    await _transfer_mode(session, 0x03)
+    await session.terminate_sync(event.sync_handle)
+    await set_transfer_mode(session, 0x03)
     await session.send_control(session.indication(address=ADVERTISER))
-    event = await _received(session, sid=5)
+    event = await receive_transfer(session, sid=5)
     await _single_report(session, event.sync_handle, warn=True)
     session.did ^= 0x5A5
     await _single_report(session, event.sync_handle, warn=True)
     session.mode = 'off'
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def accepting_default_duplicate_filter(tester, *, central, pawr=False):
@@ -848,20 +853,20 @@ async def accepting_default_duplicate_filter(tester, *, central, pawr=False):
         LL.TS.p28.pdf, 4.3.7.39, Table 4.3-121, Steps 1-12; PDF 992-996,
         printed 4.3-519..523. Source [13] 4.4.5.1; Core Vol 4, Part E, 7.8.92.
     """
-    await tester.ut.command(DefaultParameters(0x03, 0, _timeout(96, 3), 0))
-    link = await _link(tester, central=central, pawr=pawr)
+    await tester.ut.command(DefaultParameters(0x03, 0, sync_timeout(96, 3), 0))
+    link = await transfer_link(tester, central=central, pawr=pawr)
     session = _did_session(
         TransferSession(tester, link, lower_train(link, pawr=pawr)), 5
     )
     if pawr:
         session.train.pawr = (1, 6, 1, 10)
     await session.send_control(session.indication(address=ADVERTISER))
-    event = await _received(session, sid=5)
+    event = await receive_transfer(session, sid=5)
     await _single_report(session, event.sync_handle, warn=False)
     session.did ^= 0x5A5
     await _single_report(session, event.sync_handle, warn=False)
     session.mode = 'off'
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def _sender_link(
@@ -878,9 +883,9 @@ async def _sender_link(
         peer_address=peer,
         air_address=air_address,
     )
-    await _iut_features(tester, link, features)
+    await exchange_iut_features(tester, link, features)
     if phy != Phy.LE_1M:
-        await _change_phy(tester, link, phy, local=central)
+        await change_phy(tester, link, phy, local=central)
     return link
 
 
@@ -1033,8 +1038,10 @@ async def advertising_iut_initiated(
         await session.step()
         # The Upper Tester enables periodic advertising as far after a
         # connection event as the Lower Tester is now after this one, so the
-        # train stays between connection events whatever the handoff.
-        later = -(-(tester.ut.handoff_us - tester.radio.now_us) // session.interval_us)
+        # train stays between connection events whatever the sync interval.
+        later = -(
+            -(tester.ut.next_sync_us - tester.radio.now_us) // session.interval_us
+        )
         enable = tester.ut.issue(
             hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0),
             at_us=tester.radio.now_us + later * session.interval_us,
@@ -1070,7 +1077,7 @@ async def advertising_iut_initiated(
         await session.command(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(0, 0))
         session.mode = 'off'
         await session.run(2)
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def _receive_announcement(tester, primary_phy, secondary_phy, *, attempts=8):
@@ -1145,7 +1152,7 @@ async def _synchronize_lower(
             else hci.AddressType.PUBLIC_DEVICE,
             report.address,
             0,
-            _timeout(session.train.interval, 6),
+            sync_timeout(session.train.interval, 6),
             0,
         )
     )
@@ -1186,7 +1193,7 @@ async def _transfer_lower(session, handle, *, sid, address, phy, resolvable=None
 
 
 async def _stop_lower(session, handle):
-    await session.terminate(handle)
+    await session.terminate_sync(handle)
     await session.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
     session.mode, session.announce = 'off', None
     session.take_all(hci.HCI_LE_Extended_Advertising_Report_Event)
@@ -1304,7 +1311,7 @@ async def synchronized_iut_initiated(
         resolvable=resolvable,
     )
     await _stop_lower(session, established.sync_handle)
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def multiple_resolvable_private_addresses(tester, *, central):
@@ -1391,7 +1398,7 @@ async def multiple_resolvable_private_addresses(tester, *, central):
         used.append(indication.address)
         await _stop_lower(session, established.sync_handle)
         await session.run(2)
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def invalid_or_unsupported_phy(tester, *, central, phy):
@@ -1427,9 +1434,9 @@ async def invalid_or_unsupported_phy(tester, *, central, phy):
         LL.TS.p28.pdf, 4.3.7.46, Table 4.3-128, Steps 1-7; PDF 1007-1008,
         printed 4.3-534..535. Source [19] 5.1.13.
     """
-    link = await _link(tester, central=central)
+    link = await transfer_link(tester, central=central)
     session = TransferSession(tester, link, lower_train(link))
-    await _transfer_mode(session, 0x01)
+    await set_transfer_mode(session, 0x01)
     await session.send_control(session.indication(address=ADVERTISER, phy=phy))
     start = session.now_us
     while session.now_us < start + 5_000_000:
@@ -1439,9 +1446,9 @@ async def invalid_or_unsupported_phy(tester, *, central, phy):
         )
     assert not session.transfers(), 'transfer event for an unusable PHY'
     await session.send_control(session.indication(address=ADVERTISER))
-    await _received(session, sid=5)
+    await receive_transfer(session, sid=5)
     session.mode = 'off'
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 async def _supply_first_subevent(ut, within_us):
@@ -1556,7 +1563,7 @@ async def pawr_advertising_sync_transfer(tester, *, central):
     _check_train(indication, target, info, session.train, phy=Phy.LE_1M)
     session.mode = 'off'
     await pawr_peer.stop_advertising(tester, serving=(link,))
-    await _disconnect(tester, link)
+    await TransferSession(tester, link).terminate()
 
 
 PROCEDURES = ProcedureMap()

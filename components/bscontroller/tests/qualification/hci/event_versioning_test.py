@@ -15,7 +15,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_tester import create_connection, create_sync
+from tests.qualification.hci_commands import create_connection, create_sync
 from tests.qualification.packets import LOWER_PERIPHERAL_PUBLIC_ADDRESS, PEER_ADDRESS
 from tests.qualification.peer import establish, host_send
 from tests.qualification.periodic import (
@@ -295,7 +295,7 @@ async def periodic_report_versions(tester):
     await advertiser.transmit(tester, b'setup')
     sync = await tester.ut.event(SYNC_EVENTS[0], serving=(advertiser,))
     assert sync.status == ErrorCode.SUCCESS
-    advertiser.stop()
+    advertiser.release()
     setup = _version_events(tester, REPORT_EVENTS)
     assert setup and all(type(report) is REPORT_EVENTS[0] for report in setup)
     sent = {b'setup'}

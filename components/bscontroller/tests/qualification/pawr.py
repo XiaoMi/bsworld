@@ -13,10 +13,11 @@ from contextlib import asynccontextmanager
 from bscontroller import hci
 from tests.qualification.air_tester import (
     ROLE_LEAD_US,
+    Role,
     follow_auxiliary,
     receive_extended,
 )
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     create_sync,
     extended_parameters,
     scan_parameters,
@@ -298,7 +299,7 @@ async def scanner(
             )
             return train, None
         with Indicating(tester, train) as indicating:
-            event = await tester.ut.expect(
+            event = await tester.ut.event(
                 established,
                 within_us=ACQUISITION_US,
                 serving=(announcer, indicating),
@@ -311,10 +312,11 @@ async def scanner(
     return train, event.sync_handle
 
 
-class Indicating:
+class Indicating(Role):
     """The Lower Tester's PAwR train while the test waits: each event
     sends ``data`` in ``subevents``, as a conformance tester does. An event that passed
-    meanwhile goes unserved. The end of a ``with`` block stops it."""
+    meanwhile goes unserved. ``release()``, or the end of a ``with`` block,
+    stops it."""
 
     def __init__(self, tester, train, data=b'indication', *, subevents=(0,)):
         self.tester, self.train, self.data = tester, train, data
@@ -331,12 +333,6 @@ class Indicating:
             for subevent in self.subevents:
                 await transmit_indication(tester, train, subevent, self.data)
         train.next_event()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc_info):
-        self.tester.release(self)
 
 
 @asynccontextmanager

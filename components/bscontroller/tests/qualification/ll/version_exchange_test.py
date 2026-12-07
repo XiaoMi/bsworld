@@ -11,7 +11,6 @@ from bscontroller import hci
 from bscontroller.linklayer import (
     LL_CHANNEL_MAP_SIZE,
     LL_CONN_INTERVAL_UNIT_US,
-    LL_EVENT_COUNTER_MASK,
     LL_IFS_US,
     LL_RESPONSE_TIMEOUT_US,
     LL_SUPERVISION_TIMEOUT_MAX,
@@ -282,7 +281,7 @@ async def _same_event(
         assert packet.pdu[1] == len(packet.pdu) - PDU_HEADER_SIZE
         assert packet.start_us == expected_start
         assert int(bool(packet.pdu[0] & PDU_DATA_SN_MASK)) == link.nesn
-        link._accept(packet)
+        link.accept(packet)
         link.last_received = packet
         packets.append(packet)
         return packet
@@ -331,8 +330,7 @@ async def _same_event(
             tester.radio.now_us
             < anchor + link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
         )
-    link.anchor += link.parameters.interval * LL_CONN_INTERVAL_UNIT_US
-    link.counter = link.counter + 1 & LL_EVENT_COUNTER_MASK
+    link.skip()
     return packets
 
 

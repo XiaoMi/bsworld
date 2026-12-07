@@ -34,8 +34,8 @@ T = TypeVar('T')
 
 # Wall-clock watchdog for terminating the worker thread.
 RADIO_WORKER_JOIN_TIMEOUT_SECONDS = 5.0
-# The default inbox poll period: how often the Controller reads the messages
-# of other threads. Only those messages wait for it.
+# The default inbox poll period: the Controller reads the messages of other
+# threads at each multiple of it. Only those messages wait for it.
 DEFAULT_INBOX_POLL_US = 100_000
 
 
@@ -48,7 +48,8 @@ class RadioController:
     The Host runs in this Controller's thread: start it with ``call()`` and
     connect it through ``host_port()``. Other threads reach that Host only
     through ``post()`` and ``call()``: their messages wait in an inbox that
-    the Controller reads once per inbox poll period.
+    the Controller reads at its sync points, each multiple of the inbox poll
+    period in simulation time.
     A Host in another process can still be served from this thread, for
     example by a coroutine that bridges a socket to ``host_port()``.
 
@@ -57,9 +58,10 @@ class RadioController:
             entry of a configuration mapping or file.
         public_address: Public address in ``AA:BB:CC:DD:EE:FF`` format. Give
             each Controller that uses its public address a distinct one.
-        inbox_poll_us: Positive inbox poll period in microseconds, how often
-            the Controller reads the messages of other threads; it bounds
-            their latency. Defaults to ``DEFAULT_INBOX_POLL_US``.
+        inbox_poll_us: Positive inbox poll period in microseconds. The
+            Controller reads the messages of other threads at each multiple
+            of it, its sync points; the period bounds their latency. Defaults
+            to ``DEFAULT_INBOX_POLL_US``.
         hci_snoop_file: Path for an HCI BTSnoop capture, or ``None``.
         rf_pcap_file: Path for this Controller's radio PCAPNG capture, or ``None``.
         ellisys_capture: Shared ``EllisysCapture`` for simulation-wide TX records.
@@ -123,18 +125,20 @@ class RadioController:
         """Run ``await function(*args)`` on the Controller's loop.
 
         Call it from another thread's running loop; await the returned future
-        for the result or exception. The coroutine starts when the Controller
-        next reads its inbox. Cancelling the future cancels the coroutine; if
-        the Controller stops first, the future raises ``RuntimeError``.
+        for the result or exception. The coroutine starts at the Controller's
+        next sync point, where it reads its inbox. Cancelling the future
+        cancels the coroutine; if the Controller stops first, the future
+        raises ``RuntimeError``.
         """
         return asyncio.wrap_future(self._calls.start(partial(function, *args)))
 
     def post(self, function: Callable[..., object], *args: Any) -> None:
         """Queue ``function(*args)`` for the Controller's loop, without waiting.
 
-        The Controller reads its inbox once per inbox poll period, so the call
-        runs at most ``inbox_poll_us`` later in simulation time, in posting
-        order.
+        The Controller reads its inbox at its next sync point, the next
+        multiple of ``inbox_poll_us`` in simulation time, so the call runs at
+        most that much later, in posting order. A TX or RX in progress pauses
+        there for the read.
         A callback exception goes to the Controller loop's exception handler.
         Posting before startup or after shutdown starts raises ``RuntimeError``.
         """
@@ -159,9 +163,13 @@ class RadioController:
                 )
 
     async def _poll_inbox(self) -> None:
-        # The poll timer also bounds each wait, so none outlasts the period.
+        # Read at each sync point. The poll timer also bounds each wait, so
+        # none outlasts the period.
+        loop = asyncio.get_running_loop()
+        period = self.inbox_poll_us
         while True:
-            await asyncio.sleep(self.inbox_poll_us / PHY_TIME_UNITS_PER_SECOND)
+            sync_us = (loop.now_us // period + 1) * period
+            await asyncio.sleep((sync_us - loop.now_us) / PHY_TIME_UNITS_PER_SECOND)
             self._read_inbox()
 
     def start(self, endpoint: PhyEndpoint) -> None:

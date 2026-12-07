@@ -252,7 +252,7 @@ async def receiver_loss(tester):
     """
     peer, event = await acquire_receiver(tester)
     assert event.status == 0
-    peer.stop()
+    peer.release()
     await tester.wait(110000)
     lost = await tester.ut.event(hci.HCI_LE_BIG_Sync_Lost_Event)
     assert lost.big_handle == 0 and lost.reason == 8

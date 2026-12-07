@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bscontroller"
-version = "0.1.7"
+version = "0.1.8"
 description = "Standalone Bluetooth LE controller with discrete simulation time"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,7 +30,8 @@ bscontroller = ["py.typed"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra"
+# With -n, idle workers take cases still queued for busy ones.
+addopts = "-ra --dist worksteal"
 
 [tool.ruff]
 required-version = "==0.14.10"

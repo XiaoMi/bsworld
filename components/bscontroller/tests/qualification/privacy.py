@@ -3,13 +3,12 @@
 
 """Independent privacy stimuli and observations at the HCI/RF boundaries."""
 
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
 from bscontroller import hci
 from bscontroller.linklayer import LL_IFS_US, AdvertisingPduType
 from bscontroller.radio.base import Phy
-from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.hci_commands import scan_parameters
 from tests.qualification.packets import PEER_ADDRESS, adv_pdu, aux_pointer, ext_pdu
+from tests.qualification.security import aes
 
 PEER_IRK = bytes.fromhex('00112233445566778899aabbccddeeff')
 LOCAL_IRK = bytes.fromhex('ffeeddccbbaa99887766554433221100')
@@ -19,9 +18,7 @@ FALLBACK = hci.Address('01:23:45:67:89:AB')
 def private_address(key, value=0x456789):
     """Core Vol 3, Part H, 2.2.2: test-side AES ah, HCI octet order."""
     prand = value.to_bytes(3, 'little')
-    cipher = Cipher(algorithms.AES(key[::-1]), modes.ECB()).encryptor()
-    result = cipher.update(bytes(13) + prand[::-1])[-3:][::-1]
-    return hci.Address(result + prand)
+    return hci.Address(aes(key, prand + bytes(13))[:3] + prand)
 
 
 def check_private_address(address, key):

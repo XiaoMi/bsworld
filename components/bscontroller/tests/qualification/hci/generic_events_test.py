@@ -15,7 +15,7 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.hci.capabilities import COMMAND_BITS, EXPECTED_COMMANDS
-from tests.qualification.hci_tester import (
+from tests.qualification.hci_commands import (
     create_connection,
     create_sync,
     extended_enable,
@@ -102,7 +102,7 @@ async def unsupported_commands_on_each_supported_controller(tester):
     assert opcodes, 'no unsupported commands in the declared test matrix'
     for opcode in opcodes:
         tester.ut.send(bytes(hci.HCI_Command(b'', op_code=opcode)))
-        event = await tester.ut.expect(
+        event = await tester.ut.event(
             lambda event: isinstance(
                 event, (hci.HCI_Command_Complete_Event, hci.HCI_Command_Status_Event)
             )

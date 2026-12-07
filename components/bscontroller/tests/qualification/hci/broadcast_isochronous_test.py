@@ -334,7 +334,7 @@ async def encryption_mode_mismatch(tester):
             hci.HCI_LE_Periodic_Advertising_Terminate_Sync_Command(peer.sync_handle),
             serving=(peer,),
         )
-        peer.stop()
+        peer.release()
         await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
 
 

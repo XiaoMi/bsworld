@@ -15,6 +15,7 @@ from bscontroller.linklayer import (
     ControlOpcode,
     LlId,
 )
+from tests.qualification.air_tester import Role
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -787,11 +788,15 @@ async def test_connected_isochronous(
     await verify_case(air_iut, identifier, description, procedure, parameters, marks)
 
 
-class _Listening:
+class _Listening(Role):
     """Serve ``peer``'s CIS events in its place without responding."""
 
     def __init__(self, peer):
         self.peer = peer
+
+    @property
+    def tester(self):
+        return self.peer.tester
 
     @property
     def ended(self):
@@ -900,9 +905,9 @@ async def test_cis_established_precedes_first_iso_sdu(air_iut, central):
 
     assert tester.ut.take(for_stream) is None
     await peer.exchange(b'first', header=PDU_DATA_SN_MASK)
-    established = await tester.ut.expect(for_stream, serving=(link, peer))
+    established = await tester.ut.event(for_stream, serving=(link, peer))
     assert isinstance(established, hci.HCI_LE_CIS_Established_Event)
     assert established.status == ErrorCode.SUCCESS
-    packet = await tester.ut.expect(for_stream, serving=(link, peer))
+    packet = await tester.ut.event(for_stream, serving=(link, peer))
     assert isinstance(packet, hci.HCI_IsoDataPacket)
     assert (packet.packet_status_flag, packet.iso_sdu_fragment) == (0, b'first')

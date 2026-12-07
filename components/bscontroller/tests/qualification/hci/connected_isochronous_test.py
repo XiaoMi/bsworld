@@ -21,6 +21,7 @@ from tests.qualification.cis import (
     establish_configured_cis,
     establish_peer_cis,
 )
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.iso import (
     data_path,
     expect_iso_credits,
@@ -28,7 +29,6 @@ from tests.qualification.iso import (
     iso_packet,
     received_sdu,
 )
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 from tests.support import LE_EVENT_MASK_ALL
 
 ErrorCode = hci.HCI_ErrorCode
@@ -1140,8 +1140,9 @@ async def premature_cis_request_commands(tester):
             event.sdu_interval_p_to_c,
             event.framing,
         ) == (5000, 251, 251, 20_000, 20_000, 0)
-    await tester.serve(
-        link, air, until=tester.ut.perform(repeat_decision, event.connection_handle)
+    await tester.ut.finish(
+        tester.ut.perform(repeat_decision, event.connection_handle),
+        serving=(link, air),
     )
 
 
@@ -1487,7 +1488,7 @@ async def test_cis_credits_follow_establishment_and_disconnection(air_iut):
         assert tester.ut.take(lambda event: isinstance(event, completed)) is None
         first = await air.exchange()
         assert first.pdu[1] == 0
-        event = await tester.ut.expect(
+        event = await tester.ut.event(
             lambda event: isinstance(event, (established, completed)),
             serving=(link, air),
         )

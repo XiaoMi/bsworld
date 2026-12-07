@@ -46,7 +46,7 @@ jobs:
       - name: Run unit tests
         run: |
           mkdir -p "$RUNNER_TEMP/bscontroller-results"
-          python -m pytest tests/unit -n auto --dist worksteal -q \
+          python -m pytest tests/unit -n auto -q \
             -p pytest_asyncio.plugin -p xdist.plugin -p no:cacheprovider \
             --junitxml="$RUNNER_TEMP/bscontroller-results/unit.xml"
 
@@ -75,7 +75,7 @@ jobs:
 
       - name: Run HCI and Link Layer protocol tests
         run: |
-          python -m pytest tests/qualification -n auto --dist worksteal -v -rs \
+          python -m pytest tests/qualification -n auto -v -rs \
             -p pytest_asyncio.plugin -p xdist.plugin -p no:cacheprovider \
             --basetemp="$RUNNER_TEMP/bscontroller-results/protocol" \
             --junitxml="$RUNNER_TEMP/bscontroller-results/protocol.xml"
@@ -83,7 +83,7 @@ jobs:
       - name: Run BSClock tests on the PHY
         working-directory: components/bsclock
         run: |
-          python -m pytest tests/integration -n auto -v -rs \
+          python -m pytest tests/integration -n auto --dist worksteal -v -rs \
             -p xdist.plugin -p no:cacheprovider \
             --basetemp="$RUNNER_TEMP/bscontroller-results/bsclock" \
             --junitxml="$RUNNER_TEMP/bscontroller-results/bsclock.xml"
@@ -91,7 +91,7 @@ jobs:
       - name: Run BS2G4PHY tests on the PHY
         working-directory: components/bs2g4phy
         run: |
-          python -m pytest tests/integration -n auto -v -rs \
+          python -m pytest tests/integration -n auto --dist worksteal -v -rs \
             -p pytest_asyncio.plugin -p xdist.plugin -p no:cacheprovider \
             --basetemp="$RUNNER_TEMP/bscontroller-results/bs2g4phy" \
             --junitxml="$RUNNER_TEMP/bscontroller-results/bs2g4phy.xml"

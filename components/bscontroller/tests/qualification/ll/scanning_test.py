@@ -6,7 +6,6 @@
 import csv
 import random
 from itertools import pairwise
-from types import SimpleNamespace
 
 import pytest
 
@@ -62,6 +61,7 @@ from tests.qualification.discovery import (
     Report,
     ScanRound,
     advertising_public_peer_addresses,
+    check_round_reports,
     check_scan_reports,
     enable_legacy_scan,
     enable_scan,
@@ -69,7 +69,7 @@ from tests.qualification.discovery import (
     scan_reports,
     scanning_check_reports,
 )
-from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.hci_commands import scan_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
@@ -572,12 +572,10 @@ async def _reporting_power(tester, *, active=False, phy=Phy.LE_1M):
 
 
 def _scan_power_take_reports(tester, records, received):
-    for event in list(tester.ut.events):
-        if isinstance(event, Report):
-            records.extend(
-                (tester.radio.now_us, received, report) for report in event.reports
-            )
-            tester.ut.events.remove(event)
+    for event in tester.ut.take_all(Report):
+        records.extend(
+            (tester.radio.now_us, received, report) for report in event.reports
+        )
 
 
 # Table4.2-52: minimum twenty advertising intervals and ten reported advertisements.
@@ -849,10 +847,8 @@ async def _multiple_scanning(tester, *, active=False):
                         secondary,
                         PHY_CODED_S8_FACTOR,
                     )
-                    _, full = scanning_check_reports(
-                        SimpleNamespace(
-                            ut=SimpleNamespace(events=[Report(reports=collected)])
-                        ),
+                    _, full = check_round_reports(
+                        collected,
                         ScanRound(sid, length),
                         expected,
                         sid << PDU_ADV_ADI_DID_BITS,
@@ -893,8 +889,8 @@ async def _multiple_scanning(tester, *, active=False):
         assert not any(peer.busy for peer in tester.peers)
         await tester.ut.command(hci.HCI_LE_Set_Extended_Scan_Enable_Command(0, 0, 0, 0))
     if not active:
-        for suffix in ('Tx.csv', 'Txv2.csv'):
-            with (tester.phy_results / f'd_2G4_00.{suffix}').open() as capture:
+        for kind in ('Tx', 'Txv2'):
+            with tester.iut_capture(kind).open() as capture:
                 assert next(csv.DictReader(capture), None) is None, (
                     'passive scanner transmitted'
                 )

@@ -25,9 +25,9 @@ from tests.qualification.cis import (
     establish_peer_cis,
     host_stream,
 )
+from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.iso import data_path, iso_packet, random_sdu
 from tests.qualification.packets import airtime_us
-from tests.qualification.upper_tester import HCI_REPLY_TIMEOUT_US
 
 CIS_COMPLETE = hci.HCI_LE_CIS_Established_Event
 NPI, NESN, SN, RFU = 0x40, 0x04, 0x08, 0x80
@@ -293,7 +293,7 @@ async def central_normal_setup(tester, *, phy, latency_ms):
         packet = await peer.exchange(payload, header=(counter & 1) * SN)
         assert packet.pdu[0] & (NPI | RFU | SN) == NPI and packet.pdu[1] == 0
         await _finish_event(peer)
-        got = await tester.ut.expect(
+        got = await tester.ut.event(
             lambda packet: isinstance(packet, hci.HCI_IsoDataPacket)
             and packet.connection_handle == handle
             and packet.packet_sequence_number == counter,
@@ -369,7 +369,7 @@ async def _start_peripheral_cis(
 
 
 async def _iso_received(tester, handle, counter, *, serving=()):
-    return await tester.ut.expect(
+    return await tester.ut.event(
         lambda packet: isinstance(packet, hci.HCI_IsoDataPacket)
         and packet.connection_handle == handle
         and packet.packet_sequence_number == counter,

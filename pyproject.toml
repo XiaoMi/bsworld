@@ -48,7 +48,8 @@ test = [
 where = ["src"]
 
 [tool.pytest.ini_options]
-addopts = "-ra"
+# With -n, idle workers take cases still queued for busy ones.
+addopts = "-ra --dist worksteal"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

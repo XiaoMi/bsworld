@@ -5,20 +5,20 @@ import asyncio
 import logging
 import os
 import uuid
-from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from bs2g4phy import BSIM_IO_TIMEOUT_SECONDS, ChannelAttenuation, PhySimulation
 
-from bscontroller import RadioController, hci
+from bscontroller import RadioController
 from bscontroller.hci.backend import RadioBackend
 from bscontroller.hci.controller import Controller
 from bscontroller.radio.babblesim import BabbleSimRadio
 from bscontroller.radio.base import Phy
 from tests.qualification.air_tester import AirTester, MultiAirTester
 from tests.qualification.cases import protocol_labels
-from tests.qualification.hci_tester import IUT_HANDOFF_US, IUT_STEP_US, HciTester
+from tests.qualification.hci_commands import reset_iut
+from tests.qualification.hci_tester import HciTester
 from tests.qualification.packets import IUT_ADDRESS, airtime_us
 from tests.qualification.upper_tester import UtInbox, UtRunner
 
@@ -48,6 +48,14 @@ def pytest_collection_modifyitems(items):
                 f'Duplicate {identifier} in {seen[identifier]} and {item.nodeid}'
             )
         seen[identifier] = item.nodeid
+
+
+# The tester and the IUT exchange messages at the IUT's sync points, each
+# multiple of this interval of simulation time: 100 ms by default;
+# BSIM_IUT_SYNC_US selects another, in microseconds. A message without a set
+# IUT time takes effect at the next sync point, so the results depend on the
+# interval; at one interval they repeat exactly. PROTOCOL.md compares them.
+IUT_SYNC_US = int(os.environ.get('BSIM_IUT_SYNC_US', '100000'))
 
 
 @pytest.fixture(scope='session', autouse=True)
@@ -89,25 +97,27 @@ def pytest_runtest_makereport(item, call):
     return report
 
 
+class _NoRadio:
+    """The radio of an HCI-only IUT: it never goes on air, so its time
+    stays 0."""
+
+    now_us = 0
+
+
 @pytest_asyncio.fixture
 async def hci_iut(tmp_path, request):
     with (tmp_path / 'protocol.log').open('w') as trace:
         trace.write(f'TEST {request.node.nodeid}\n')
-        tester = HciTester(trace)
-        tester.ut.input = Controller(
-            'iut',
-            public_address=IUT_ADDRESS,
-            backend=RadioBackend(SimpleNamespace(now_us=0)),
+        controller = Controller(
+            'iut', public_address=IUT_ADDRESS, backend=RadioBackend(_NoRadio())
         )
-        tester.ut.input.set_packet_sink(tester.ut)
-        yield tester
+        yield HciTester(trace, controller)
 
 
 @pytest_asyncio.fixture
 async def air_iut(tmp_path, request, controller_log):
     if not os.environ.get('BSIM_OUT_PATH'):
         pytest.skip('set BSIM_OUT_PATH to run real-PHY Controller behavior tests')
-    assert IUT_STEP_US <= IUT_HANDOFF_US, 'the IUT step exceeds the handoff'
     scan_max_coded_range_m = int(os.environ.get('BSIM_SCAN_MAX_CODED_RANGE_M', '0'))
     assert scan_max_coded_range_m >= 0
     sim_id = f'bscontroller_ll_{uuid.uuid4().hex[:12]}'
@@ -116,9 +126,8 @@ async def air_iut(tmp_path, request, controller_log):
         'iut',
         public_address=str(IUT_ADDRESS).split('/')[0],
         hci_snoop_file=tmp_path / 'hci.snoop',
-        # The IUT reads the tester's messages every step; each names the
-        # IUT time to act at, a handoff ahead.
-        inbox_poll_us=IUT_STEP_US,
+        # The IUT reads the tester's messages at its sync points.
+        inbox_poll_us=IUT_SYNC_US,
     )
     # The lower tester injects/observes RF without modeling IUT hardware delays.
     radio = BabbleSimRadio(switch_time_us=0)
@@ -140,10 +149,14 @@ async def air_iut(tmp_path, request, controller_log):
     peer_endpoints = [simulation.add_device() for _ in peers]
     with simulation:
         with (tmp_path / 'protocol.log').open('w') as trace:
-            tester = (MultiAirTester if peers else AirTester)(radio, trace)
-            tester.phy_results = simulation.results_dir
-            # The default simulated path has colocated endpoints and no range delay.
-            tester.scan_max_coded_range_m = scan_max_coded_range_m
+            tester = (MultiAirTester if peers else AirTester)(
+                radio,
+                trace,
+                results_dir=simulation.results_dir,
+                # The default simulated path has colocated endpoints and no
+                # range delay.
+                scan_max_coded_range_m=scan_max_coded_range_m,
+            )
             trace.write(f'TEST {request.node.nodeid}\n')
             trace.write(
                 f'IXIT TSPX_scan_max_coded_range={tester.scan_max_coded_range_m} m\n'
@@ -152,17 +165,11 @@ async def air_iut(tmp_path, request, controller_log):
 
             async def attach():
                 # The Upper Tester sits at the IUT's HCI, in the IUT's thread.
-                port = await worker.host_port()
-                post = tester_loop.call_soon_threadsafe
-                runner = UtRunner(
-                    port,
-                    lambda packet, arrival, time_us, run: post(
-                        tester.ut.on_packet, packet, arrival, time_us, run
-                    ),
-                    lambda run, packets: post(tester.ut.note_sent, run, packets),
-                    lambda arrival: post(tester.ut.claim, arrival),
+                return UtRunner(
+                    await worker.host_port(),
+                    tester.ut,
+                    tester_loop.call_soon_threadsafe,
                 )
-                return runner
 
             try:
                 worker.start(iut_endpoint)
@@ -170,7 +177,6 @@ async def air_iut(tmp_path, request, controller_log):
                 # does not advance the tester's PHY time while it waits.
                 attached = worker.call(attach)
                 radio.connect(tester_endpoint)
-                tester.peers = []
                 for endpoint, peer_radio in zip(peer_endpoints, peers, strict=True):
                     peer_radio.connect(endpoint)
                     peer = peer_config.kwargs['factory'](
@@ -182,18 +188,19 @@ async def air_iut(tmp_path, request, controller_log):
                 await asyncio.wait_for(
                     radio.connection.wait(0), BSIM_IO_TIMEOUT_SECONDS
                 )
-                tester.ut.runner = await asyncio.wait_for(
-                    attached, BSIM_IO_TIMEOUT_SECONDS
+                tester.ut.attach(
+                    await asyncio.wait_for(attached, BSIM_IO_TIMEOUT_SECONDS),
+                    UtInbox(worker),
+                    IUT_SYNC_US,
                 )
-                tester.ut.inbox = UtInbox(worker)
-                await tester.ut.command(hci.HCI_Reset_Command())
-                await tester.ut.masks()
+                await tester.ut.run(reset_iut)
                 yield tester
                 if radio.connection.read_fd is not None:
-                    # Stop the IUT at a set IUT time, as any other input, and
-                    # let the PHY complete the grants up to it and dump.
-                    tester.ut.inbox.post(tester.ut.handoff_us, worker.stop)
-                    await tester.wait(IUT_HANDOFF_US)
+                    # Stop the IUT at its next sync point, as any other
+                    # input, and let the PHY complete the grants up to it and
+                    # dump.
+                    worker.post(worker.stop)
+                    await tester.wait(tester.ut.next_sync_us - tester.radio.now_us)
                 # Each Upper Tester run of a test that passed must have
                 # ended, checked; the error of any is the test's.
                 tester.ut.check_runs(ended=request.node.stash.get(CALL_PASSED, False))

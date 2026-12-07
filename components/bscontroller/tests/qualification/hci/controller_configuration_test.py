@@ -33,8 +33,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_tester import (
-    IUT_HANDOFF_US,
+from tests.qualification.hci_commands import (
     create_connection,
     create_sync,
     extended_enable,
@@ -103,7 +102,7 @@ async def bredr_not_supported(tester):
         op_code=hci.hci_command_op_code(0x01, 0x0001),
     )
     tester.ut.send(bytes(command))
-    event = await tester.ut.expect(
+    event = await tester.ut.event(
         lambda event: (
             isinstance(
                 event, (hci.HCI_Command_Complete_Event, hci.HCI_Command_Status_Event)
@@ -521,7 +520,7 @@ async def invalid_data_length(tester):
     )
     await tester.wait(0)
     tester.ut.send(bytes(command))
-    event = await tester.ut.expect(
+    event = await tester.ut.event(
         lambda event: (
             isinstance(event, hci.HCI_Command_Complete_Event)
             and event.command_opcode == command.op_code
@@ -1209,7 +1208,9 @@ async def pawr_invalid_response_data(tester):
         # Table 4.58 repeats Steps 2-4 on a fresh subevent-0 report. The Host's
         # command answers the report, Upper Tester steps, in this event's response
         # window; row 2 answers just after that window, to be Too Late.
-        train.next_free_event(tester, lead_us=IUT_HANDOFF_US + 1000)
+        train.next_free_event(
+            tester, lead_us=tester.ut.next_sync_us - tester.radio.now_us + 1000
+        )
         due = train.anchor + train.pawr[2] * 1250
         run = tester.ut.perform(
             _answer_round, handle, command, status, due + 200 if row == 2 else None
@@ -1277,7 +1278,7 @@ async def pawr_invalid_sync_subevents(tester):
     # Well within the sync timeout, the train resumes after the replies.
     train.next_free_event(tester)
     await pawr_peer.transmit_indication(tester, train, data=b'still synchronized')
-    report = await tester.ut.expect(
+    report = await tester.ut.event(
         lambda event: isinstance(event, pawr_peer.REPORT)
         and event.sync_handle == handle
         and event.data == b'still synchronized'
@@ -2443,7 +2444,7 @@ async def rate_request_interval_too_short(tester, *, phy, dle):
         received = await link.control(Opcode.LL_LENGTH_RSP, request)
         rx_octets, rx_time, _, _ = struct.unpack('<HHHH', received[1:])
         octets, time = min(maximum, rx_octets), min(max_time, rx_time)
-        event = await tester.ut.expect(
+        event = await tester.ut.event(
             lambda event: isinstance(event, hci.HCI_LE_Data_Length_Change_Event)
             and (event.connection_handle, event.max_rx_octets, event.max_rx_time)
             == (link.handle, octets, time),

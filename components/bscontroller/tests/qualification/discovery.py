@@ -25,7 +25,7 @@ from bscontroller.linklayer import (
 )
 from bscontroller.radio.base import Phy
 from tests.qualification.air_tester import ADVERTISING_EVENT_US, IFS_TOLERANCE_US
-from tests.qualification.hci_tester import scan_parameters
+from tests.qualification.hci_commands import scan_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
@@ -99,9 +99,7 @@ def check_scan_reports(tester, peer, kind, sent, accepted):
         AdvertisingPduType.ADV_DIRECT_IND: report_type.ADV_DIRECT_IND,
     }[kind]
     advertisements = responses = 0
-    for event in list(tester.ut.events):
-        if not isinstance(event, hci.HCI_LE_Advertising_Report_Event):
-            continue
+    for event in tester.ut.take_all(hci.HCI_LE_Advertising_Report_Event):
         for report in event.reports:
             assert accepted, 'filtered advertiser was reported'
             assert report.address == peer and report.address_type == peer.address_type
@@ -116,7 +114,6 @@ def check_scan_reports(tester, peer, kind, sent, accepted):
                     else report.data in sent
                 )
                 advertisements += 1
-        tester.ut.events.remove(event)
     return (advertisements, responses)
 
 
@@ -352,17 +349,32 @@ def scanning_check_reports(
     properties=0,
     report_filter=None,
 ):
-    """Validate one logical result, including fragment order and legal truncation
-    points."""
-    reports = []
-    for event in list(tester.ut.events):
-        if isinstance(event, Report):
-            reports.extend(
-                report
-                for report in event.reports
-                if report_filter is None or report_filter(report)
-            )
-            tester.ut.events.remove(event)
+    """Take the IUT's extended advertising reports that pass ``report_filter``
+    and check them as one logical result (``check_round_reports``)."""
+    reports = [
+        report
+        for event in tester.ut.take_all(Report)
+        for report in event.reports
+        if report_filter is None or report_filter(report)
+    ]
+    return check_round_reports(
+        reports,
+        round_,
+        data,
+        adi,
+        primary_phy,
+        secondary_phy,
+        boundaries,
+        properties=properties,
+    )
+
+
+def check_round_reports(
+    reports, round_, data, adi, primary_phy, secondary_phy, boundaries, *, properties=0
+):
+    """Validate the reports of one logical result, including fragment order and
+    legal truncation points; return whether there were any and whether they
+    are complete."""
     accepted = round_.target is None or round_.target == IUT_ADDRESS
     if not accepted:
         assert not reports, (
