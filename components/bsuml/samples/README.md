@@ -44,14 +44,13 @@ cd ..
 
 ## Run the sample
 
-Pass the kernel to the sample. The guest mounts your root filesystem read-only and runs `/bin/sh` from it.
+Pass the kernel to the sample.
 
 ```sh
 python virtio_console_shell.py linux/linux
 ```
 
 ```text
-guest| /bin/sh: 0: can't access tty; job control turned off
 guest| # date -u +%T
 guest| 00:00:00
 guest| # sleep 5

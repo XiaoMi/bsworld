@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   checks:
-    name: Lint and unit tests
+    name: Lint
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -37,18 +37,3 @@ jobs:
 
       - name: Check Python formatting
         run: python -m ruff format --check --no-cache .
-
-      - name: Run unit tests
-        run: python -m pytest tests/unit -n auto -q -p no:cacheprovider
-
-      - name: Run BSClock unit tests
-        working-directory: components/bsclock
-        run: python -m pytest -q -p no:cacheprovider
-
-      - name: Run BS2G4PHY unit tests
-        working-directory: components/bs2g4phy
-        run: python -m pytest -q -p no:cacheprovider
-
-      - name: Run BSUML unit tests
-        working-directory: components/bsuml
-        run: python -m pytest -q -p no:cacheprovider

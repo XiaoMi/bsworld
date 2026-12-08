@@ -1,0 +1,47 @@
+# Copyright 2026 Xiaomi Corporation
+# SPDX-License-Identifier: Apache-2.0
+
+name: BabbleSim
+description: >-
+  Build the BabbleSim 2.4 GHz PHY from components/babblesim.xml, or restore
+  the build, and point BSIM_OUT_PATH at it.
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the BabbleSim build
+      id: cache
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ runner.temp }}/babblesim/build
+        key: babblesim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('components/babblesim.xml') }}
+
+    - name: Install BabbleSim build tools
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          repo build-essential gcc-multilib g++-multilib gawk
+
+    - name: Fetch and build BabbleSim
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BSIM_OUT_PATH: ${{ runner.temp }}/babblesim/build
+        BSIM_COMPONENTS_PATH: ${{ runner.temp }}/babblesim/components
+        BSIM_BUILD_FAIL_ASAP: '1'
+      run: |
+        mkdir -p "$RUNNER_TEMP/babblesim"
+        cd "$RUNNER_TEMP/babblesim"
+        repo init --standalone-manifest --depth=1 \
+          -u "file://$GITHUB_WORKSPACE/components/babblesim.xml"
+        repo sync -c --no-tags
+        make -j2 ext_2G4_phy_v1 ext_2G4_modem_BLE_simple ext_2G4_channel_multiatt \
+          ext_2G4_channel_NtNcable ext_2G4_device_burst_interferer
+
+    - name: Point the tests at the build
+      shell: bash
+      run: |
+        test -x "$RUNNER_TEMP/babblesim/build/bin/bs_2G4_phy_v1"
+        printf 'BSIM_OUT_PATH=%s\n' "$RUNNER_TEMP/babblesim/build" >> "$GITHUB_ENV"

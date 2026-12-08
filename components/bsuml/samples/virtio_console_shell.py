@@ -121,7 +121,9 @@ async def run(kernel: Path, rootfs: Path, work: Path) -> None:
         "rootfstype=hostfs",
         f"rootflags={rootfs}",
         "ro",
-        "init=/bin/sh",
+        # setsid makes the shell's console its controlling terminal, so the
+        # shell runs with job control. Arguments after "--" go to init.
+        "init=/usr/bin/setsid",
         f"time-travel=ext:{calendar.path}",
         f"virtio_uml.device={console.backend.path}:{CONSOLE_ID}",
         "console=hvc0",
@@ -129,6 +131,9 @@ async def run(kernel: Path, rootfs: Path, work: Path) -> None:
         "umid=bsuml-sample",
         f"uml_dir={work}",
         f"ubd0={disk}",
+        "--",
+        "-c",
+        "/bin/sh",
     ]
     process = subprocess.Popen(
         command,

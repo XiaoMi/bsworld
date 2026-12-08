@@ -44,15 +44,30 @@ jobs:
     if: github.event_name != 'release'
     uses: ./.github/workflows/checks.yml
 
+  bs2g4phy:
+    name: BS2G4PHY
+    if: github.event_name != 'release'
+    uses: ./.github/workflows/bs2g4phy.yml
+
+  bsclock:
+    name: BSClock
+    if: github.event_name != 'release'
+    uses: ./.github/workflows/bsclock.yml
+
   bscontroller:
     name: BSController
     if: github.event_name != 'release'
     uses: ./.github/workflows/bscontroller.yml
 
+  bsuml:
+    name: BSUML
+    if: github.event_name != 'release'
+    uses: ./.github/workflows/bsuml.yml
+
   # A release tags the image its commit already published.
-  uml:
-    name: UML
-    uses: ./.github/workflows/uml.yml
+  bsworld:
+    name: BSWorld
+    uses: ./.github/workflows/bsworld.yml
     permissions:
       contents: read
       packages: write
@@ -62,7 +77,7 @@ jobs:
   result:
     # The one check branch protection requires.
     name: CI result
-    needs: [checks, bscontroller, uml]
+    needs: [checks, bs2g4phy, bsclock, bscontroller, bsuml, bsworld]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

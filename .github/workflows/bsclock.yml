@@ -1,0 +1,66 @@
+# Copyright 2026 Xiaomi Corporation
+# SPDX-License-Identifier: Apache-2.0
+
+name: BSClock
+
+# The CI workflow runs these tests for pull requests and pushes to main.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: components/bsclock
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PIP_NO_CACHE_DIR: '1'
+
+jobs:
+  test:
+    name: BSClock result
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the commit under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Install BSClock and test dependencies
+        working-directory: .
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run unit tests
+        run: python -m pytest -q -p no:cacheprovider
+
+      - name: Build BabbleSim
+        uses: ./.github/actions/babblesim
+
+      - name: Run BSClock tests on the PHY
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bsclock-results"
+          python -m pytest tests/integration -n auto --dist worksteal -v -rs \
+            -p xdist.plugin -p no:cacheprovider \
+            --basetemp="$RUNNER_TEMP/bsclock-results/integration" \
+            --junitxml="$RUNNER_TEMP/bsclock-results/integration.xml"
+
+      - name: Upload test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bsclock-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bsclock-results
+          if-no-files-found: warn
+          retention-days: 14

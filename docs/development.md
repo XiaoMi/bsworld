@@ -64,10 +64,15 @@ Pull requests to `main` and pushes to `main` run these workflows.
 
 | Workflow | Runs |
 |---|---|
-| `Checks` | Ruff, `tests/unit`, and the BSClock, BS2G4PHY and BSUML tests |
-| `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, BSClock and BS2G4PHY PHY integration tests, and its Bumble samples |
-| `UML image` | Builds the Docker image and runs `tests/integration` and the BSUML sample in it. Uploads the reports, logs and captures as `bsworld-results-uml-<run-id>-<attempt>` for 14 days. |
+| `Checks` | Ruff lint and format checks over the repository |
+| `BS2G4PHY` | BS2G4PHY unit tests, then its integration tests on BabbleSim. Uploads the reports as `bs2g4phy-results-<run-id>-<attempt>` for 14 days. |
+| `BSClock` | BSClock unit tests, then its integration tests on BabbleSim. Uploads the reports as `bsclock-results-<run-id>-<attempt>` for 14 days. |
+| `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, and its Bumble samples |
+| `BSUML` | BSUML unit tests, then the sample on the runner's root filesystem, with a UML kernel the workflow builds from a pinned Linux revision |
+| `BSWorld` | `tests/unit`, then builds the Docker image and runs `tests/integration` in it. Uploads the reports, logs and captures as `bsworld-results-<run-id>-<attempt>` for 14 days. |
 | `PyPI` | Builds the component distributions and runs `twine check --strict`, then installs all the wheels into one clean environment, runs `pip check` and imports each package |
+
+The workflows that run on BabbleSim build it with `.github/actions/babblesim`, which caches the build for each `components/babblesim.xml`.
 
 ## Releases
 

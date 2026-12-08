@@ -64,10 +64,15 @@ ruff format .
 
 | 工作流 | 运行内容 |
 |---|---|
-| `Checks` | Ruff、`tests/unit`，以及 BSClock、BS2G4PHY 和 BSUML 的测试 |
-| `BSController` | BSController 的 lint 和单元测试、基于 BabbleSim 的 HCI 和链路层测试、BSClock 和 BS2G4PHY 的 PHY 集成测试，以及 Bumble 示例 |
-| `UML image` | 构建 Docker 镜像并在其中运行 `tests/integration` 和 BSUML 示例。将报告、日志和抓包上传为 `bsworld-results-uml-<run-id>-<attempt>`，保留 14 天。 |
+| `Checks` | 对整个仓库运行 Ruff 的 lint 和格式检查 |
+| `BS2G4PHY` | BS2G4PHY 的单元测试，然后是基于 BabbleSim 的集成测试。将报告上传为 `bs2g4phy-results-<run-id>-<attempt>`，保留 14 天。 |
+| `BSClock` | BSClock 的单元测试，然后是基于 BabbleSim 的集成测试。将报告上传为 `bsclock-results-<run-id>-<attempt>`，保留 14 天。 |
+| `BSController` | BSController 的 lint 和单元测试、基于 BabbleSim 的 HCI 和链路层测试，以及 Bumble 示例 |
+| `BSUML` | BSUML 的单元测试，然后在 runner 的根文件系统上运行示例；UML 内核由工作流从固定的 Linux 版本编译 |
+| `BSWorld` | `tests/unit`，然后构建 Docker 镜像并在其中运行 `tests/integration`。将报告、日志和抓包上传为 `bsworld-results-<run-id>-<attempt>`，保留 14 天。 |
 | `PyPI` | 构建各组件的发行包并运行 `twine check --strict`，然后把所有 wheel 安装到同一个干净环境中，运行 `pip check` 并导入每个包 |
+
+需要 BabbleSim 的工作流通过 `.github/actions/babblesim` 构建它，并按 `components/babblesim.xml` 缓存构建结果。
 
 ## 发布
 

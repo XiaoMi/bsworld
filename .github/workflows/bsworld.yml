@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Build and test the UML image before publishing it.
-name: UML image
+# Test BSWorld: its unit tests, and its integration tests in the Docker image
+# that a push to main then publishes.
+name: BSWorld
 
 on:
   workflow_call:
@@ -40,8 +41,30 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
+  unit:
+    name: Unit tests
+    if: github.event_name != 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the commit under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Install BSWorld and test dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run unit tests
+        run: python -m pytest tests/unit -n auto -q -p no:cacheprovider
+
   test:
-    name: Build and test
+    name: Build and test the image
     if: github.event_name != 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -123,17 +146,6 @@ jobs:
               --out-dir /output/integration --junitxml=/output/integration.xml \
             2>&1 | tee "$CI_RESULTS/integration.log"
 
-      - name: Run the BSUML sample
-        timeout-minutes: 5
-        run: |
-          # The sample types shell commands into a guest on simulated time.
-          docker run --rm \
-            --security-opt seccomp=docker/uml-seccomp.json \
-            --env PYTHONDONTWRITEBYTECODE \
-            "$CANDIDATE_IMAGE" bash -c \
-              'python components/bsuml/samples/virtio_console_shell.py "$BSWORLD_UML_KERNEL" --rootfs "$BSWORLD_UML_ROOTFS"' \
-            2>&1 | tee "$CI_RESULTS/bsuml-sample.log"
-
       - name: Summarize test reports
         if: ${{ always() && env.CI_RESULTS != '' }}
         timeout-minutes: 5
@@ -162,7 +174,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bsworld-results-uml-${{ github.run_id }}-${{ github.run_attempt }}
+          name: bsworld-results-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.CI_RESULTS }}
           if-no-files-found: warn
           retention-days: 14
