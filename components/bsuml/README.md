@@ -56,12 +56,15 @@ The calendar never runs the guest on its own: your code decides when it runs, wh
 | --- | --- |
 | `request_ns` | The time the guest asked to run, or `None`. |
 | `next_ns` | The earliest time the guest needs a turn, including device interrupts, or `None`. |
-| `resume(free_until_ns, deadline)` | Run the guest at `request_ns` until it waits again. |
+| `resume(free_until_ns, deadline)` | Run the guest at `request_ns` until it waits again, and return `None`, or until it reports its time, and return that time. |
+| `proceed(free_until_ns, deadline)` | Let the guest go on from the time it reported, with a new FREE_UNTIL. It returns like `resume()`. |
 | `service_idle(deadline)` | Service the devices of a waiting guest, and deliver interrupts that are due. |
 | `devices_changed()` | Report device input queued by your code, such as console input. It calls `on_ready`. |
 | `close()` | Disconnect the guest. Afterwards it is never due. |
 
 `on_ready` runs when the devices of a waiting guest have input. Give the guest a turn then, or at `next_ns`, by calling `service_idle()`. When simulation time reaches `request_ns`, call `resume()`. `free_until_ns` becomes the guest's FREE_UNTIL: it handles its own events before that time without reporting them, so pick the earliest time another participant may need to act. The calendar injects later interrupts no earlier than that time, so guest time never moves back. `deadline` is a `time.monotonic()` limit for the guest to yield. The event loop is blocked meanwhile, so simulation time stands still.
+
+The guest reports its time with UPDATE before it notifies a device, so the world can see what it does then. The calendar holds the guest there and `resume()` returns that time. Let simulation time reach it, then call `proceed()`, usually with a FREE_UNTIL that ends sooner, since the world may now answer the guest. The guest's devices are not serviced while it is held.
 
 ## API
 

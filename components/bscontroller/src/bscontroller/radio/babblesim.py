@@ -103,7 +103,8 @@ class BabbleSimRadio:
         The radio's PHY I/O then blocks the thread, so that no simulation time
         passes while the PHY works. Each TX, RX and wait first lets the work
         due before it run, and a TX or RX pauses at the loop's next deadline
-        to run the work due then.
+        to run the work due then. Each also tells the loop when it returns to
+        the Link Layer.
         """
         if not self._connection().blocking or loop.clock is not self.clock:
             raise ValueError(
@@ -124,14 +125,31 @@ class BabbleSimRadio:
         if self._loop is None:
             await asyncio.sleep(0)
         else:
-            await self._loop.run_due_before_us(self.now_us + 1)
+            await self._loop.run_due_now()
 
-    async def _recheck_us(self, start_us: int) -> int:
-        """Run the work due before ``start_us``; return when to pause after it."""
+    async def _recheck_us(
+        self,
+        start_us: int,
+        plan_us: int,
+        wanted: Callable[[], bool] | None = None,
+    ) -> int | None:
+        """Run the work due before ``start_us``; return when to pause after it.
+
+        Each timer's work runs at its own time, and ``wanted()`` is checked
+        right after it: once false, this returns None there, so the Link Layer
+        plans anew at once. The request returns to the Link Layer at
+        ``plan_us``, unless the loop's next timer cuts it short.
+        """
         if self._loop is None:
             return NEVER
-        deadline = await self._loop.run_due_before_us(start_us)
-        return NEVER if deadline is None else deadline
+        while True:
+            deadline = await self._loop.run_due_now(plan_us)
+            if wanted is not None and not wanted():
+                return None
+            if deadline is None or deadline >= start_us:
+                return NEVER if deadline is None else deadline
+            await self._connection().wait(deadline)
+            self.now_us = deadline
 
     def _request(
         self,
@@ -161,7 +179,7 @@ class BabbleSimRadio:
         assert self._loop is not None
         # The node's time is the pause's, for the work that runs at it.
         self.now_us = max(self.now_us, now_us)
-        deadline = await self._loop.run_due_before_us(now_us)
+        deadline = await self._loop.run_due_now()
         if wanted is not None and not wanted():
             # The work at the pause ended every use of the result; stop here.
             return now_us, NEVER
@@ -182,7 +200,7 @@ class BabbleSimRadio:
             raise ValueError('target must be a finite uint64 time')
         if target_us > self.now_us:
             # The wait ends at the loop's next deadline, to run its work.
-            target_us = min(target_us, await self._recheck_us(self.now_us))
+            target_us = min(target_us, await self._recheck_us(self.now_us, target_us))
             await self._connection().wait(target_us)
             self.now_us = target_us
         return self.now_us
@@ -244,8 +262,11 @@ class BabbleSimRadio:
         if start_us < ready_us:
             raise ValueError('transmission starts before the radio is ready')
         connection = self._connection()
-        recheck_us = await self._recheck_us(start_us)
-        if wanted is not None and not wanted():
+        # The transmission returns at its last tick.
+        recheck_us = await self._recheck_us(
+            start_us, start_us + duration_us - 1, wanted
+        )
+        if recheck_us is None:
             # The work due before the start ended every use of the frame.
             return None
         async with self._request(connection, recheck_us, wanted):
@@ -328,13 +349,18 @@ class BabbleSimRadio:
                 await self.advance_toward_us(until_us)
             return None
         connection = self._connection()
-        recheck_us = await self._recheck_us(start_us)
-        if wanted is not None and not wanted():
+
+        def still_wanted() -> bool:
+            # An interruption at or before the start leaves nothing to receive.
+            limit = None if interrupt_at_us is None else interrupt_at_us()
+            return (wanted is None or wanted()) and (limit is None or start_us < limit)
+
+        # A frame can end the reception at any time after its start.
+        recheck_us = await self._recheck_us(start_us, start_us, still_wanted)
+        if recheck_us is None:
             return None
         if interrupt_at_us is not None and (limit := interrupt_at_us()) is not None:
             abort = min(abort, limit)
-            if start_us >= abort:
-                return None
             until_us = min(until_us, abort)
         async with self._request(connection, recheck_us, wanted, interrupt_at_us):
             try:

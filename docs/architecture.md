@@ -19,13 +19,13 @@ A Bumble Host runs on its Controller's event loop. `main()` reaches a Host only 
 
 Calls from `main()` wait in the Controller's inbox until its next poll. HCI from a Host on the Controller's loop reaches the Controller at once. [BSController](../components/bscontroller/README.md) describes the in-thread Host API.
 
-Before a TX, RX or WAIT, the Controller loop runs the work due before the request. A TX or RX can ask the PHY to pause at the next timer deadline. At that pause the Host runs at the corresponding radio time, and the radio resumes or aborts the transaction. Each radio operation runs only if its role still wants it after the work due before it, and a pause ends it once the role does not.
+Before a TX, RX or WAIT, the Controller loop runs the work due before the request. A TX or RX can ask the PHY to pause at the next timer deadline. At that pause the Host runs at the corresponding radio time, and the radio resumes or aborts the transaction. Before a TX or RX starts, the work due before it runs at each timer's time, and the radio checks after each that its role still wants the operation. The operation runs only if it does, and a pause ends it once the role does not.
 
 ## UML Guests
 
 A Guest boots from the read-only root filesystem. `/init` mounts writable runtime directories and starts a shell on the Virtio console. Virtio Bluetooth carries HCI packets between the Guest's `hci0` and its Controller, in the Controller's thread.
 
-Each Guest's Controller loop drives the Guest's clock through UML's `time-travel=ext` socket. Each Guest is scheduled on its own: when simulation time reaches its request, it runs while its Controller keeps its PHY turn, so other PHY devices do not run until it yields. During a long radio transaction, the PHY pauses the Controller at the Guest's request, so the Guest still runs on time. Guests due in the same microsecond run one after another. An idle Guest stops its scheduler tick, and incoming HCI packets or console input wake it.
+Each Guest's Controller loop drives the Guest's clock through UML's `time-travel=ext` socket. Each Guest is scheduled on its own: when simulation time reaches its request, it runs while its Controller keeps its PHY turn, so other PHY devices do not run until it yields. During a long radio transaction, the PHY pauses the Controller at the Guest's request, so the Guest still runs on time. Guests due in the same microsecond run one after another. A Guest handles its own events without reporting them until its Controller can next act, at the Controller loop's next timer or when the Link Layer runs again. Before it notifies a device, it reports its time and is held there until simulation time reaches it. An idle Guest stops its scheduler tick, and incoming HCI packets or console input wake it.
 
 BSWorld derives each Guest's random seed from its label and passes it to the kernel as `UML_RANDOM_SEED`.
 

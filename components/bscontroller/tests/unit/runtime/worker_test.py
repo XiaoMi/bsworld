@@ -158,7 +158,7 @@ async def test_in_thread_host_runs_hci_on_the_controller_thread(
     async def advance(target):
         # Like BabbleSimRadio, wait up to the loop's next timer at most.
         loop = asyncio.get_running_loop()
-        deadline = await loop.run_due_before_us(loop.now_us)
+        deadline = await loop.run_due_now()
         target = target if deadline is None else min(target, deadline)
         entered.set()
         # Like the PHY, block the thread until the grant.
@@ -288,7 +288,7 @@ async def test_deferred_hci_notifications_precede_next_phy_request(monkeypatch):
     Steps:
         1. Patch ``Controller.on_packet`` to append 'command' and schedule a
            'notification' callback.
-        2. Make ``advance_toward_us`` assert, after ``run_due_before_us``, that
+        2. Make ``advance_toward_us`` assert, after ``run_due_now``, that
            both ran in order, then block.
         3. Hold the first grant until a Host that sends Reset is submitted.
 
@@ -305,7 +305,7 @@ async def test_deferred_hci_notifications_precede_next_phy_request(monkeypatch):
 
     async def advance(target):
         loop = asyncio.get_running_loop()
-        await loop.run_due_before_us(loop.now_us)
+        await loop.run_due_now()
         assert events == ['command', 'notification']
         entered.set()
         await asyncio.Future()

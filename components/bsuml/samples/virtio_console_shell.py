@@ -5,7 +5,8 @@
 
 The commands reach the guest's shell through a Virtio console. `sleep 5` takes
 5 seconds of simulation time, which pass at once: this script is the only
-other participant, so it resumes the guest as soon as it asks to run.
+other participant, so it resumes the guest as soon as it asks to run, and
+lets it go on at once when it reports its time.
 """
 
 import argparse
@@ -160,7 +161,12 @@ async def run(kernel: Path, rootfs: Path, work: Path) -> None:
             # Deliver the console interrupt, then run the guest if it asks to.
             calendar.service_idle(deadline)
             if calendar.request_ns is not None and calendar.request_ns <= now_ns:
-                calendar.resume(now_ns + FREE_RUN_NS, deadline)
+                update_ns = calendar.resume(now_ns + FREE_RUN_NS, deadline)
+                # The guest reports its time before it notifies the console:
+                # time jumps there too, and the guest goes on.
+                while update_ns is not None:
+                    now_ns = max(now_ns, update_ns)
+                    update_ns = calendar.proceed(now_ns + FREE_RUN_NS, deadline)
     finally:
         # Stop the kernel before closing the calendar: UML panics when the
         # calendar closes while it runs.

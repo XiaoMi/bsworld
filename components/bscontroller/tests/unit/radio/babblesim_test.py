@@ -57,14 +57,14 @@ def test_controller_drains_callbacks_before_wait_and_blocks_until_ack(
     Purpose: Verify ``BabbleSimRadio.advance_toward_us`` flushes all queued
     callbacks before sending the WAIT request, does not run a callback submitted
     during the wait until the PHY acknowledges, and resumes that callback after
-    ``run_due_before_us``, whether or not the ack was already buffered.
+    ``run_due_now``, whether or not the ack was already buffered.
 
     Steps:
         1. Run the radio's controller loop; optionally pre-buffer WAIT_END.
         2. Queue a chain of 8 nested callbacks and, mid-wait, a 'send' callback.
         3. On the PHY side, read the WAIT, assert the nested callbacks ran and
            (when not buffered) that the mid-wait callback did not, then send
-           WAIT_END; await ``advance_toward_us`` and ``run_due_before_us``.
+           WAIT_END; await ``advance_toward_us`` and ``run_due_now``.
 
     Expected:
         - The WAIT target is 1000; the nested callbacks ran in order before the
@@ -109,7 +109,7 @@ def test_controller_drains_callbacks_before_wait_and_blocks_until_ack(
             loop.call_soon(nested, 8)
             assert await radio.advance_toward_us(1000) == 1000
             events.append('ack')
-            await loop.run_due_before_us(loop.now_us)
+            await loop.run_due_now()
             assert events == [*range(8, -1, -1), 'ack', 'io']
 
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -460,6 +460,57 @@ def test_transmission_is_skipped_once_work_before_it_ends_every_use(blocking_end
             response.result(timeout=5)
     assert not captured
     assert radio.earliest_start_us(37, Phy.LE_1M, transmit=True) == max(ready_us, 51)
+
+
+def test_transmission_is_skipped_at_the_first_work_that_ends_every_use(
+    blocking_endpoints,
+):
+    """The radio checks a pending TX right after each timer before its start.
+
+    Purpose: Verify that once work at one timer ends every use of the frame,
+    ``transmit`` returns at that timer's time, before a later timer that is
+    still due before the start, so the Link Layer plans anew at once.
+
+    Expected:
+        - The PHY sees only the WAIT up to the first timer; ``transmit``
+          returns None at 50 us, and the 70 us timer has not run.
+    """
+    device, phy = blocking_endpoints
+    radio = BabbleSimRadio()
+    radio.connection = device
+    advertising = True
+    later = []
+    with asyncio.Runner(
+        loop_factory=lambda: ControllerEventLoop(radio.clock)
+    ) as runner:
+        loop = runner.get_loop()
+        radio.attach_loop(loop)
+
+        def respond():
+            assert _read_exactly(phy.read_fd, HEADER.size) == HEADER.pack(WAIT)
+            assert TIME.unpack(_read_exactly(phy.read_fd, TIME.size)) == (50,)
+            os.write(phy.write_fd, HEADER.pack(WAIT_END))
+            assert not select.select([phy.read_fd], [], [], 0.5)[0]
+
+        def disable():
+            nonlocal advertising
+            advertising = False
+
+        async def exercise():
+            loop.call_later(0.00005, disable)
+            timer = loop.call_later(0.00007, later.append, 'ran')
+            sent = await radio.transmit(
+                37, bytes(2), start_us=100, wanted=lambda: advertising
+            )
+            timer.cancel()
+            assert sent is None
+            assert radio.now_us == 50
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            response = executor.submit(respond)
+            runner.run(exercise())
+            response.result(timeout=5)
+    assert later == []
 
 
 def test_reception_is_skipped_once_work_before_it_ends_every_use(blocking_endpoints):
@@ -997,3 +1048,43 @@ def test_negative_radio_switch_time_is_rejected():
     """
     with pytest.raises(ValueError, match='nonnegative'):
         BabbleSimRadio(switch_time_us=-1)
+
+
+class _Planned(Exception):
+    """Ends a request once it has told the loop its plan."""
+
+
+def test_each_request_tells_the_loop_when_it_returns(blocking_endpoints):
+    """Each request tells the loop when it returns to the Link Layer.
+
+    Purpose: Verify that a wait plans its target, a TX its last tick, and an
+    RX its start, after which a frame can end it at any time.
+
+    Expected:
+        - The loop sees the plans 500, 1127 for the 128 us frame starting at
+          1000 us, and 2000.
+    """
+    device, _ = blocking_endpoints
+    radio = BabbleSimRadio()
+    radio.connection = device
+    plans = []
+
+    class Loop:
+        clock = radio.clock
+
+        async def run_due_now(self, plan_us=None):
+            plans.append(plan_us)
+            raise _Planned
+
+    radio.attach_loop(Loop())
+
+    async def exercise():
+        with pytest.raises(_Planned):
+            await radio.advance_toward_us(500)
+        with pytest.raises(_Planned):
+            await radio.transmit(37, bytes(8), start_us=1_000)
+        with pytest.raises(_Planned):
+            await radio.receive(37, 3_000, start_us=2_000)
+
+    asyncio.run(exercise())
+    assert plans == [500, 1_127, 2_000]

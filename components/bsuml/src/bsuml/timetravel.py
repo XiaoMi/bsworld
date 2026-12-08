@@ -52,9 +52,10 @@ class GuestDevices(Protocol):
     from outside, such as a peer's socket, belongs in `read_fds` only, so it
     reaches the guest when it next waits instead of during its free run. While
     the guest waits, the calendar watches `read_fds` and `write_fds` in the
-    event loop. A device that has completed a request reports
-    `has_notifications`; the calendar calls `flush_notifications()` when the
-    guest can take the interrupt, and waits while `notifications_pending`.
+    event loop; while it is held at an UPDATE, nothing services them. A device
+    that has completed a request reports `has_notifications`; the calendar
+    calls `flush_notifications()` when the guest can take the interrupt, and
+    waits while `notifications_pending`.
     """
 
     @property
@@ -89,6 +90,11 @@ class TimeTravelCalendar:
     handle its own events before a limit the caller chooses, without reporting
     each one. The event loop holds still until the guest yields.
 
+    The guest reports its time with UPDATE before it notifies a device. The
+    calendar holds the guest there and returns that time, so the caller can
+    let simulation time reach it first; `proceed()` then lets the guest go on,
+    with a new limit.
+
     The calendar services the guest's devices while it runs. A device
     interrupt for a waiting guest makes `next_ns` due; the caller then gives
     the guest a turn with `service_idle()`.
@@ -114,6 +120,8 @@ class TimeTravelCalendar:
         # The guest may have run up to, but not including, this time unseen.
         self._free_until_ns: int | None = None
         self._seq = 0
+        # The sequence number of the UPDATE the guest is held at.
+        self._update_seq = 0
 
     def listen(self) -> None:
         """Open the socket the guest connects to while it boots."""
@@ -164,9 +172,8 @@ class TimeTravelCalendar:
         self._server.close()
         self._server = None
         self.path.unlink(missing_ok=True)
-        self._serve_until_wait(time.monotonic() + UML_TIMEOUT)
+        self._serve(time.monotonic() + UML_TIMEOUT, hold=False)
         loop.add_reader(self._conn, self._on_readable)
-        self._watch_devices()
 
     def close(self) -> None:
         """Disconnect the guest. Afterwards it has no request and is never due."""
@@ -221,11 +228,13 @@ class TimeTravelCalendar:
         return max(now_ns, self._free_until_ns)
 
     def _watch_devices(self) -> None:
+        if self._devices is not None:
+            self._watch(set(self._devices.read_fds), set(self._devices.write_fds))
+
+    def _watch(self, readers: set[int], writers: set[int]) -> None:
         loop = self._loop
-        if loop is None or self._devices is None:
+        if loop is None:
             return
-        readers = set(self._devices.read_fds)
-        writers = set(self._devices.write_fds)
         for fd in self._readers - readers:
             loop.remove_reader(fd)
         for fd in self._writers - writers:
@@ -265,18 +274,27 @@ class TimeTravelCalendar:
                     self._answer(*message)
             self._devices.flush_notifications()
 
-    def _serve_until_wait(self, deadline: float) -> None:
-        """Answer the running guest until it hands back its turn."""
+    def _serve(self, deadline: float, *, hold: bool) -> int | None:
+        """Answer the running guest until it hands back its turn.
+
+        Returns None once the guest waits. With ``hold``, an UPDATE ends it
+        too: the guest stays blocked for its ACK, and this returns the time it
+        reports. Devices are watched in the event loop only while it waits.
+        """
         while True:
             op, seq, value = self._receive(deadline)
             if op == _Op.ACK:
                 # The guest acknowledges FREE_UNTIL and RUN.
                 continue
-            if op != _Op.WAIT:
-                self._answer(op, seq, value)
-                continue
-            self._send(_Op.ACK, seq, 0)
-            return
+            if op == _Op.WAIT:
+                self._send(_Op.ACK, seq, 0)
+                self._watch_devices()
+                return None
+            if hold and op == _Op.UPDATE:
+                self._guest_ns, self._update_seq = value, seq
+                self._watch(set(), set())
+                return value
+            self._answer(op, seq, value)
 
     def _answer(self, op: int, seq: int, value: int) -> None:
         if op == _Op.START:
@@ -308,20 +326,49 @@ class TimeTravelCalendar:
         assert self._conn is not None and self._request_ns is not None
         self._guest_ns, self._request_ns = self._request_ns, None
         free_until = self._free_until_ns = max(free_until_ns, self._guest_ns)
-        free_seq = (self._seq + 1) % (1 << 32)
-        self._seq = (free_seq + 1) % (1 << 32)
+        free_seq = self._next_seq()
         self._conn.sendall(
             _MESSAGE.pack(_Op.FREE_UNTIL, free_seq, free_until)
-            + _MESSAGE.pack(_Op.RUN, self._seq, self._guest_ns)
+            + _MESSAGE.pack(_Op.RUN, self._next_seq(), self._guest_ns)
         )
 
-    def resume(self, free_until_ns: int, deadline: float) -> None:
-        """Run the guest from its request until it waits, free until a limit."""
+    def _next_seq(self) -> int:
+        self._seq = (self._seq + 1) % (1 << 32)
+        return self._seq
+
+    def resume(self, free_until_ns: int, deadline: float) -> int | None:
+        """Run the guest from its request, free until a limit.
+
+        Returns None once the guest waits. At an UPDATE, it returns the time
+        the guest reports, and the guest stays there until `proceed()`.
+        """
         try:
             self._run(free_until_ns)
-            self._serve_until_wait(deadline)
+            return self._serve(deadline, hold=True)
         except Exception as exc:
             self._fail(exc)
+            return None
+
+    def proceed(self, free_until_ns: int, deadline: float) -> int | None:
+        """Let the guest go on from its UPDATE, free until a new limit.
+
+        Returns like `resume()`.
+        """
+        try:
+            assert self._conn is not None
+            messages = _MESSAGE.pack(_Op.ACK, self._update_seq, 0)
+            if free_until_ns != self._free_until_ns:
+                # The guest applies the new limit before the ACK releases it.
+                self._free_until_ns = free_until_ns
+                messages = (
+                    _MESSAGE.pack(_Op.FREE_UNTIL, self._next_seq(), free_until_ns)
+                    + messages
+                )
+            self._conn.sendall(messages)
+            return self._serve(deadline, hold=True)
+        except Exception as exc:
+            self._fail(exc)
+            return None
 
     def _on_readable(self) -> None:
         """Waiting guests exchange time messages during notification delivery."""
