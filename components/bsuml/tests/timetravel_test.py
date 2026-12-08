@@ -10,6 +10,7 @@ calls the calendar the way a scheduler would.
 from __future__ import annotations
 
 import os
+import select
 import socket
 import threading
 import time
@@ -128,6 +129,8 @@ def test_boot_answers_the_handshake_at_the_launch_instant(
     start = guest.send(_Op.START)
     tod = guest.send(_Op.GET_TOD)
     get = guest.send(_Op.GET)
+    # A booting guest's UPDATE is answered at once.
+    update = guest.send(_Op.UPDATE, 1_000_000)
     request = guest.send(_Op.REQUEST, 1_500_000)
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
 
@@ -140,7 +143,7 @@ def test_boot_answers_the_handshake_at_the_launch_instant(
     assert (_MESSAGE.unpack(data), len(fds)) == ((_Op.ACK, start, 0), 2)
     assert guest.receive() == (_Op.ACK, tod, timetravel._TIME_OF_DAY_NS + 1_000_000)
     assert guest.receive() == (_Op.ACK, get, 1_000_000)
-    assert guest.acks(2) == [request, wait]
+    assert guest.acks(3) == [update, request, wait]
     assert (calendar.request_ns, calendar.next_ns) == (1_500_000, 1_500_000)
     assert not calendar.path.exists()
 
@@ -177,6 +180,56 @@ def test_resume_runs_the_guest_at_its_request_until_the_free_limit(
     assert guest.receive() == (_Op.RUN, 4, 2_001_000)
     assert guest.acks(1) == [wait]
     assert calendar.request_ns is None
+
+
+def test_update_holds_the_guest_until_it_proceeds_with_a_new_limit(
+    calendar, loop, guest
+) -> None:
+    device, peer = socket.socketpair()
+    devices = SimpleNamespace(
+        read_fds=(device.fileno(),),
+        transport_read_fds=(),
+        write_fds=(),
+        has_notifications=False,
+        notifications_pending=False,
+        service=lambda readable, writable: None,
+        flush_notifications=lambda: None,
+    )
+    try:
+        guest.send(_Op.REQUEST, 2_000_999)
+        guest.send(_Op.WAIT, _WAIT_FOREVER)
+        _connect(calendar, loop, devices)
+        guest.acks(2)
+        assert device.fileno() in loop.readers
+
+        guest.send(_Op.ACK)
+        guest.send(_Op.ACK)
+        update = guest.send(_Op.UPDATE, 2_300_400)
+        loop.now_ns = 2_000_000
+        assert calendar.resume(2_500_000, _deadline()) == 2_300_400
+
+        assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_500_000)
+        assert guest.receive() == (_Op.RUN, 2, 2_000_999)
+        # The guest stays blocked for its ACK, and its devices wait with it.
+        assert not select.select([guest.sock], [], [], 0)[0]
+        assert device.fileno() not in loop.readers
+
+        guest.send(_Op.ACK)
+        same_us = guest.send(_Op.UPDATE, 2_300_700)
+        loop.now_ns = 2_300_000
+        assert calendar.proceed(2_301_000, _deadline()) == 2_300_700
+        assert guest.receive() == (_Op.FREE_UNTIL, 3, 2_301_000)
+        assert guest.acks(1) == [update]
+
+        # An unchanged limit needs no FREE_UNTIL.
+        wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
+        assert calendar.proceed(2_301_000, _deadline()) is None
+        assert guest.acks(2) == [same_us, wait]
+        assert device.fileno() in loop.readers
+        assert calendar.next_ns is None
+    finally:
+        device.close()
+        peer.close()
 
 
 def test_virtio_notification_after_a_run_waits_for_the_free_limit(

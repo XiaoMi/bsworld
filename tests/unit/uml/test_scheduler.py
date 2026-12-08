@@ -14,13 +14,15 @@ import select
 import socket
 from collections.abc import Callable
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from bscontroller.runtime.event_loop import ControllerEventLoop
 from bsuml import timetravel
 from bsuml.timetravel import TimeTravelCalendar, _Op
-from tests.unit.helpers import run_on_test_clock
+from tests.unit.helpers import FakeClock
 
 from bsworld.uml import scheduler as scheduler_module
 from bsworld.uml.scheduler import TimeTravelScheduler
@@ -46,17 +48,24 @@ class _Timer:
 
 
 class _Loop:
-    """The part of an event loop the calendar uses, driven by the test."""
+    """The part of a Controller's loop the scheduler uses, driven by the test.
+
+    ``work_us`` is when the Controller next acts, as far as the loop knows.
+    """
 
     def __init__(self, now_us: int = 0) -> None:
         self.now_us = now_us
+        self.work_us = 0
         self.timers: list[_Timer] = []
         self.readers: dict[object, Callable[[], None]] = {}
 
-    def call_at(self, when: float, callback: Callable[[], None]) -> _Timer:
-        timer = _Timer(when, callback)
+    def call_at(self, when: float, callback: Callable[..., None], *args) -> _Timer:
+        timer = _Timer(when, partial(callback, *args))
         self.timers.append(timer)
         return timer
+
+    def next_work_us(self) -> int:
+        return max(self.now_us, self.work_us)
 
     def add_reader(self, fd: object, callback: Callable[[], None]) -> None:
         self.readers[fd] = callback
@@ -262,11 +271,86 @@ def test_virtio_notification_after_a_run_uses_the_next_microsecond(
     assert loop.pending() == []
 
 
+def test_guest_runs_free_until_the_controller_next_acts(calendar, loop, guest) -> None:
+    loop.now_us, loop.work_us = 2_000, 2_500
+    guest.send(_Op.REQUEST, 2_000_999)
+    guest.send(_Op.WAIT, _WAIT_FOREVER)
+    guest.send(_Op.ACK)
+    guest.send(_Op.ACK)
+    guest.send(_Op.REQUEST, 2_500_000)
+    guest.send(_Op.WAIT, _WAIT_FOREVER)
+
+    _connect(calendar, loop)
+
+    guest.acks(2)
+    assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_500_000)
+    assert guest.receive() == (_Op.RUN, 2, 2_000_999)
+    guest.acks(2)
+    assert [timer.when for timer in loop.pending()] == [_us(2_500)]
+
+
+def test_update_ahead_holds_the_guest_until_simulation_time_reaches_it(
+    calendar, loop, guest
+) -> None:
+    loop.now_us, loop.work_us = 2_000, 2_500
+    guest.send(_Op.REQUEST, 2_000_400)
+    guest.send(_Op.WAIT, _WAIT_FOREVER)
+    guest.send(_Op.ACK)
+    guest.send(_Op.ACK)
+    update = guest.send(_Op.UPDATE, 2_300_400)
+
+    scheduler = _connect(calendar, loop)
+
+    guest.acks(2)
+    assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_500_000)
+    assert guest.receive() == (_Op.RUN, 2, 2_000_400)
+    (hold,) = loop.pending()
+    assert hold.when == _us(2_300)
+    # The held guest gets no other turn, and no ACK yet.
+    scheduler.io_ready()
+    assert loop.pending() == [hold]
+    assert not select.select([guest.sock], [], [], 0)[0]
+
+    guest.send(_Op.ACK)
+    wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
+    loop.now_us = 2_300
+    hold.fire()
+
+    assert guest.receive() == (_Op.FREE_UNTIL, 3, 2_301_000)
+    assert guest.acks(2) == [update, wait]
+    assert loop.pending() == []
+
+
+def test_update_in_the_current_microsecond_shrinks_the_limit_at_once(
+    calendar, loop, guest
+) -> None:
+    loop.now_us, loop.work_us = 2_000, 2_500
+    guest.send(_Op.REQUEST, 2_000_400)
+    guest.send(_Op.WAIT, _WAIT_FOREVER)
+    guest.send(_Op.ACK)
+    guest.send(_Op.ACK)
+    update = guest.send(_Op.UPDATE, 2_000_700)
+    guest.send(_Op.ACK)
+    wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
+
+    _connect(calendar, loop)
+
+    guest.acks(2)
+    assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_500_000)
+    assert guest.receive() == (_Op.RUN, 2, 2_000_400)
+    assert guest.receive() == (_Op.FREE_UNTIL, 3, 2_001_000)
+    assert guest.acks(2) == [update, wait]
+    assert loop.pending() == []
+
+
 def test_two_guests_due_in_one_microsecond_run_one_at_a_time(
     tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setattr(scheduler_module, "UML_TIMEOUT", 1)
-    run_on_test_clock(lambda: _run_two_guests(tmp_path))
+    with asyncio.Runner(
+        loop_factory=lambda: ControllerEventLoop(FakeClock())
+    ) as runner:
+        runner.run(_run_two_guests(tmp_path))
 
 
 async def _run_two_guests(tmp_path: Path) -> None:

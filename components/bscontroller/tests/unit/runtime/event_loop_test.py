@@ -25,7 +25,7 @@ class Clock:
 def test_phy_request_drains_nested_callbacks_tasks_and_ready_io():
     """All ready work runs before a PHY request.
 
-    Purpose: Verify ``run_due_before_us`` flushes nested ``call_soon``
+    Purpose: Verify ``run_due_now`` flushes nested ``call_soon``
     callbacks, created tasks and ready socket I/O (including work those produce)
     before returning, and does so without advancing the clock.
 
@@ -33,7 +33,7 @@ def test_phy_request_drains_nested_callbacks_tasks_and_ready_io():
         1. Register a reader that, on ready data, schedules a task which in turn
            schedules a notification callback.
         2. Queue a chain of 8 nested callbacks and send a byte to the socket.
-        3. Await ``run_due_before_us``.
+        3. Await ``run_due_now``.
 
     Expected:
         - It returns ``None`` with all nested callbacks run in order, the
@@ -64,7 +64,7 @@ def test_phy_request_drains_nested_callbacks_tasks_and_ready_io():
                 loop.add_reader(reader, on_read)
                 writer.sendall(b'x')
                 loop.call_soon(nested, 8)
-                assert await loop.run_due_before_us(loop.now_us) is None
+                assert await loop.run_due_now() is None
                 assert [item for item in events if isinstance(item, int)] == list(
                     range(8, -1, -1)
                 )
@@ -77,46 +77,16 @@ def test_phy_request_drains_nested_callbacks_tasks_and_ready_io():
         writer.close()
 
 
-def test_phy_request_runs_timer_before_future_radio_start():
-    """A timer due before a future radio start runs first, keeping RF time.
-
-    Purpose: Verify ``run_due_before_us(time_us=...)`` lets a timer that is
-    due before the requested radio start fire (advancing the clock only to the
-    timer), returning no limit and leaving simulation time short of the start.
-
-    Steps:
-        1. Schedule a 2 ms timer that records the clock when it fires.
-        2. Call ``run_due_before_us`` with a 3000-us start.
-
-    Expected:
-        - The timer fired at ~2000 us; the returned limit is ``None`` and the
-          clock is still below 3000 us.
-    """
-    clock = Clock()
-    events = []
-    with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(clock)) as runner:
-        loop = runner.get_loop()
-
-        async def exercise():
-            loop.call_later(0.002, lambda: events.append(clock.now_us))
-            limit = await loop.run_due_before_us(time_us=3_000)
-            assert events == [pytest.approx(2_000, abs=1)]
-            assert limit is None
-            assert clock.now_us < 3_000
-
-        runner.run(exercise())
-
-
 def test_controller_wait_deadline_uses_simulation_timer():
-    """A request that starts now returns the next timer's deadline.
+    """The work due now returns the next timer's deadline.
 
-    Purpose: Verify ``run_due_before_us`` at the current time returns the
+    Purpose: Verify ``run_due_now`` returns the
     simulation-time deadline of the earliest pending timer without advancing the
     clock, so the caller can bound its radio wait by that timer.
 
     Steps:
         1. Schedule a 0.5 ms timer.
-        2. Call ``run_due_before_us`` and read the returned limit.
+        2. Call ``run_due_now`` and read the returned limit.
 
     Expected:
         - The returned limit approximates 500 us and the clock did not advance.
@@ -128,7 +98,7 @@ def test_controller_wait_deadline_uses_simulation_timer():
         async def exercise():
             timer = loop.call_later(0.0005, lambda: None)
             try:
-                limit = await loop.run_due_before_us(loop.now_us)
+                limit = await loop.run_due_now()
                 assert limit == pytest.approx(500, abs=1)
                 assert clock.targets == []
             finally:
@@ -140,12 +110,12 @@ def test_controller_wait_deadline_uses_simulation_timer():
 def test_controller_rejects_overlapping_requests_and_clears_cancelled_one():
     """Only one PHY request is allowed, and a cancelled one clears it.
 
-    Purpose: Verify ``run_due_before_us`` rejects a second concurrent request,
+    Purpose: Verify ``run_due_now`` rejects a second concurrent request,
     and that cancelling the first clears the pending request so a new one
     succeeds.
 
     Steps:
-        1. Start a first ``run_due_before_us`` task and let it register.
+        1. Start a first ``run_due_now`` task and let it register.
         2. Attempt a second request; cancel the first and await its
            cancellation.
         3. Issue a fresh request.
@@ -159,14 +129,14 @@ def test_controller_rejects_overlapping_requests_and_clears_cancelled_one():
         loop = runner.get_loop()
 
         async def exercise():
-            first = asyncio.create_task(loop.run_due_before_us(loop.now_us))
+            first = asyncio.create_task(loop.run_due_now())
             await asyncio.sleep(0)
             with pytest.raises(RuntimeError, match='one pending PHY request'):
-                await loop.run_due_before_us(loop.now_us)
+                await loop.run_due_now()
             first.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await first
-            assert await loop.run_due_before_us(loop.now_us) is None
+            assert await loop.run_due_now() is None
 
         runner.run(exercise())
 
@@ -174,47 +144,49 @@ def test_controller_rejects_overlapping_requests_and_clears_cancelled_one():
 @pytest.mark.parametrize(
     'delay_us,expected_events,expected_limit', [(500, [500], None), (501, [], 501)]
 )
-def test_phy_request_uses_the_same_rounded_deadline_as_timers(
+def test_work_due_now_uses_the_same_rounded_deadline_as_timers(
     delay_us, expected_events, expected_limit
 ):
-    """PHY requests and timers share one rounded deadline comparison.
+    """The work due now and timers share one rounded deadline comparison.
 
-    Purpose: Verify ``run_due_before_us(time_us=501)`` fires a timer whose
-    rounded deadline is at or before the start (running it and returning no
-    limit), but returns the start as a limit when the timer is later, using the
-    same microsecond rounding as timers.
+    Purpose: Verify ``run_due_now`` at 500 us fires a timer whose rounded
+    deadline is now (running it and returning no limit), but returns a later
+    timer's deadline as the limit, using the same microsecond rounding as
+    timers.
 
     Steps:
-        1. Schedule a timer at ``delay_us`` microseconds that records the clock.
-        2. Call ``run_due_before_us`` with ``start_us=501``.
+        1. At 500 us, schedule a timer at ``delay_us`` that records the clock.
+        2. Call ``run_due_now``.
 
     Expected:
         - For 500 us the timer runs and the limit is ``None``; for 501 us the
           timer does not run and the returned limit is 501.
     """
     clock = Clock()
+    clock.now_us = 500
     with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(clock)) as runner:
         loop = runner.get_loop()
         events = []
 
         async def scenario():
-            timer = loop.call_later(
+            timer = loop.call_at(
                 delay_us / 1_000_000, lambda: events.append(clock.now_us)
             )
             try:
-                assert await loop.run_due_before_us(time_us=501) == expected_limit
+                assert await loop.run_due_now() == expected_limit
                 assert events == expected_events
+                assert clock.targets == []
             finally:
                 timer.cancel()
 
         runner.run(scenario())
 
 
-def test_phy_request_runs_a_timer_due_at_the_requested_start():
-    """A request at the current time waits for a timer due at that time.
+def test_work_due_now_includes_a_timer_due_now():
+    """The work due now includes a timer due at the current time.
 
-    Purpose: Verify the loop does not admit a request whose limit would be the
-    current time, as an abort reevaluation at ``now_us`` asks, while a timer
+    Purpose: Verify the loop does not return a limit that would be the
+    current time, as an abort reevaluation at a pause would see, while a timer
     is due then; the timer runs first and the limit is the next deadline.
     """
     clock = Clock()
@@ -227,10 +199,44 @@ def test_phy_request_runs_a_timer_due_at_the_requested_start():
             loop.call_at(0.001, events.append, 'due')
             later = loop.call_at(0.002, lambda: None)
             try:
-                assert await loop.run_due_before_us(time_us=1_000) == 2_000
+                assert await loop.run_due_now() == 2_000
                 assert events == ['due']
                 assert clock.targets == []
             finally:
                 later.cancel()
+
+        runner.run(scenario())
+
+
+def test_next_work_is_the_radio_plan_or_the_next_timer():
+    """The Controller next acts at its next timer or its Link Layer's plan.
+
+    Purpose: Verify ``next_work_us`` is the earlier of the plan a radio
+    request gives and the next live timer, never before now; a later call for
+    the same request keeps the plan, and ready work makes it now.
+
+    Expected:
+        - 3000 us with a 3 ms timer and a 5000 us plan; 5000 us once the timer
+          is cancelled, also after a call without a plan; 1000 us, the current
+          time, while a callback is ready.
+    """
+    clock = Clock()
+    clock.now_us = 1_000
+    with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(clock)) as runner:
+        loop = runner.get_loop()
+
+        async def scenario():
+            assert loop.next_work_us() == 1_000
+            timer = loop.call_at(0.003, lambda: None)
+            assert await loop.run_due_now(5_000) == 3_000
+            assert loop.next_work_us() == 3_000
+            timer.cancel()
+            assert loop.next_work_us() == 5_000
+            assert await loop.run_due_now() is None
+            assert loop.next_work_us() == 5_000
+            ready = loop.call_soon(lambda: None)
+            assert loop.next_work_us() == 1_000
+            ready.cancel()
+            assert loop.next_work_us() == 5_000
 
         runner.run(scenario())

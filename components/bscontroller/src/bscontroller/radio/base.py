@@ -200,9 +200,9 @@ class Radio(Protocol):
 
         ``start_us`` is an absolute start time; ``None`` uses the earliest
         start. ``coding`` is the LE Coded factor (2 or 8) and ``power_dbm`` the
-        TX power in dBm. ``wanted`` is as for ``receive``: once the work due
-        before the start has run, a false ``wanted()`` returns None without
-        sending, and at a pause it ends the frame there and returns None.
+        TX power in dBm. ``wanted`` is as for ``receive``: false after any
+        work due before the start, it returns None there without sending, and
+        at a pause it ends the frame there and returns None.
         """
         ...
 
@@ -224,11 +224,13 @@ class Radio(Protocol):
 
         Returns ``None`` when no frame is received. ``accept_bad_crc`` also
         returns a matching frame whose CRC failed, with ``valid_crc=False``.
-        If ``wanted()`` is false once the work due before the start has run,
-        the radio returns None without receiving. If it turns false at a
-        pause, the reception ends there and returns None. At the same points,
-        ``interrupt_at_us`` may shorten the reception to an absolute radio
-        deadline; None keeps the current deadline.
+        The work due before the start runs at each timer's time. If
+        ``wanted()`` is false after any of it, the radio returns None there
+        without receiving. If it turns false at a pause, the reception ends
+        there and returns None. At the same points, ``interrupt_at_us`` may
+        shorten the reception to an absolute radio deadline, and one at or
+        before the start returns None without receiving; None keeps the
+        current deadline.
         """
         ...
 
@@ -244,9 +246,12 @@ class DueWorkLoop(Protocol):
         """The clock the loop runs on."""
         ...
 
-    async def run_due_before_us(self, time_us: int) -> int | None:
-        """Run the work due before ``time_us`` and return the next timer's
-        deadline, or None without a timer."""
+    async def run_due_now(self, plan_us: int | None = None) -> int | None:
+        """Run the work due now and return the next timer's deadline, or None
+        without a timer.
+
+        A new request gives ``plan_us``, when it returns to the Link Layer
+        unless a timer cuts it short."""
         ...
 
 
