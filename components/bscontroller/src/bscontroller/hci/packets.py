@@ -1837,6 +1837,24 @@ class HCI_Host_Buffer_Size_Command(HCI_SyncCommand[HCI_StatusReturnParameters]):
 
 
 # -----------------------------------------------------------------------------
+@HCI_SyncCommand.sync_command(HCI_StatusReturnParameters)
+@dataclasses.dataclass
+class HCI_Host_Number_Of_Completed_Packets_Command(
+    HCI_SyncCommand[HCI_StatusReturnParameters]
+):
+    '''
+    See Bluetooth spec @ 7.3.40 Host Number Of Completed Packets Command
+
+    Normally no event follows; only invalid parameters get a Command Complete.
+    '''
+
+    connection_handles: Sequence[int] = field(metadata=metadata(2, list_begin=True))
+    host_num_completed_packets: Sequence[int] = field(
+        metadata=metadata(2, list_end=True)
+    )
+
+
+# -----------------------------------------------------------------------------
 @dataclasses.dataclass
 class HCI_Read_Default_Erroneous_Data_ReturnParameters(HCI_StatusReturnParameters):
     erroneous_data_reporting: int = field(metadata=metadata(1))

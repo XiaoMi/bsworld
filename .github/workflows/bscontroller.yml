@@ -64,7 +64,7 @@ jobs:
         run: |
           for sample in advertise_scan advertising_coding_selection broadcast_iso \
             central_multilink connected_iso connection_rate connection_subrating \
-            flushable_acl frame_space_update gatt periodic power_control \
+            flushable_acl frame_space_update gatt host_flow_control periodic power_control \
             public_key_validation scan_adv sleep_clock_accuracy; do
             python -m "samples.$sample" \
               --log-dir "$RUNNER_TEMP/bscontroller-results/samples"

@@ -45,6 +45,7 @@ from bscontroller.radio.base import PHY_CODED_S2_FACTOR, Phy
 if TYPE_CHECKING:
     from bscontroller.hci.buffers import DataBuffers
     from bscontroller.hci.controller import Controller
+    from bscontroller.hci.host_flow import HostDataFlow
     from bscontroller.hci.iso import IsoAssembly
     from bscontroller.hci.records import ScanDuplicateFilter
     from bscontroller.linklayer.bis import BigInfo
@@ -65,6 +66,7 @@ class LeControllerEvents:
     ll: LinkLayerService
     acl_buffers: DataBuffers
     iso_buffers: DataBuffers
+    host_flow: HostDataFlow
     iso_assemblies: dict[int, IsoAssembly]
     cis_established: dict[int, bool]
     deferred_cis_credits: dict[int, int]
@@ -373,6 +375,8 @@ class LeControllerEvents:
                     status=SUCCESS, connection_handle=connection.handle, reason=reason
                 )
             )
+            # The Host flushes the handle's buffers on this event (4.3).
+            self.host_flow.release(connection.handle)
         else:
             self._emit_hci_packet(
                 self._connection_complete_event(
@@ -388,20 +392,11 @@ class LeControllerEvents:
                 )
             )
 
+    def acl_receive_ready(self, handle: int) -> bool:
+        return self.host_flow.ready(handle)
+
     def on_acl_received(self, handle: int, continuation, data):
-        self._emit_hci_packet(
-            hci.HCI_AclDataPacket(
-                connection_handle=handle,
-                pb_flag=(
-                    hci.HCI_ACL_PB_CONTINUATION
-                    if continuation
-                    else hci.HCI_ACL_PB_FIRST_FLUSHABLE
-                ),
-                bc_flag=0,
-                data_total_length=len(data),
-                data=data,
-            )
-        )
+        self.host_flow.receive(handle, continuation, data)
 
     def _connection_complete_event(self, **parameters):
         """The newest connection complete event the Host unmasked: Enhanced [v2],

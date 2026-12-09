@@ -99,6 +99,7 @@ class LeControllerProcedures(
         self.ll.reset()
         self.acl_buffers.reset()
         self.iso_buffers.reset()
+        self.host_flow.reset()
         self.iso_assemblies.clear()
         self.cis_established.clear()
         self.deferred_cis_credits.clear()
