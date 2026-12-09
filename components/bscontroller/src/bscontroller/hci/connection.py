@@ -40,6 +40,7 @@ from bscontroller.hci.context import (
     UNSUPPORTED,
     LeControllerContext,
 )
+from bscontroller.hci.host_flow import FLOW_CONTROL_ACL, FLOW_CONTROL_MAX
 from bscontroller.linklayer import (
     LL_CHANNEL_MAP_SIZE,
     LL_CONN_WINDOW_SIZE_MIN,
@@ -646,6 +647,49 @@ class LeConnectionCommands(LeControllerContext):
             packet.data,
             flushable=packet.pb_flag == hci.HCI_ACL_PB_FIRST_FLUSHABLE,
         )
+
+    def on_hci_set_controller_to_host_flow_control_command(self, command):
+        '''
+        See Bluetooth spec Vol 4, Part E - 7.3.38 Set Controller To Host Flow Control
+        Command. This Controller has no synchronous data.
+        '''
+        if command.flow_control_enable > FLOW_CONTROL_MAX:
+            return hci.HCI_StatusReturnParameters(INVALID)
+        self.host_flow.set_enabled(bool(command.flow_control_enable & FLOW_CONTROL_ACL))
+        return hci.HCI_StatusReturnParameters(SUCCESS)
+
+    def on_hci_host_buffer_size_command(self, command):
+        '''
+        See Bluetooth spec Vol 4, Part E - 7.3.39 Host Buffer Size Command
+        '''
+        if (
+            not command.host_acl_data_packet_length
+            or not command.host_total_num_acl_data_packets
+            or (
+                command.host_total_num_synchronous_data_packets
+                and not command.host_synchronous_data_packet_length
+            )
+        ):
+            return hci.HCI_StatusReturnParameters(INVALID)
+        self.host_flow.set_buffer_size(
+            command.host_acl_data_packet_length,
+            command.host_total_num_acl_data_packets,
+        )
+        return hci.HCI_StatusReturnParameters(SUCCESS)
+
+    def on_hci_host_number_of_completed_packets_command(self, command):
+        '''
+        See Bluetooth spec Vol 4, Part E - 7.3.40 Host Number Of Completed Packets
+        Command. Only invalid parameters are answered.
+        '''
+        # Ignored while flow control is off (7.3.38) or without a connection.
+        if not self.host_flow.enabled or not self.controller.le_connections:
+            return None
+        if not self.host_flow.complete(
+            command.connection_handles, command.host_num_completed_packets
+        ):
+            return hci.HCI_StatusReturnParameters(INVALID)
+        return None
 
     def on_hci_read_automatic_flush_timeout_command(self, command):
         status, timeout_us = self.ll.connections.acl_flush_timeout(

@@ -199,7 +199,8 @@ class Controller:
 
         if asynchronous:
             self._send_hci_command_status(result, command.op_code)
-        else:
+        elif result is not None:
+            # Host Number Of Completed Packets is normally not answered (7.3.40).
             self.send_hci_packet(
                 hci.HCI_Command_Complete_Event(1, command.op_code, result)
             )

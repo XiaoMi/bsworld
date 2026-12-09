@@ -46,6 +46,10 @@ class ControllerConfig:
     # 7.8.2 LE Read Buffer Size.
     acl_packet_count: int = _option(8, 1, 0xFF)
     acl_packet_length: int = _option(251, 0x1B, 0xFFFF)
+    # Link Layer receive buffers per connection. A received data PDU holds one
+    # until it has gone to the Host; with none free, the Link Layer stops
+    # acknowledging data PDUs (Vol 6, Part B, 4.5.9.1).
+    acl_rx_packet_count: int = _option(2, 1, 0xFF)
     # 7.8.46 LE Read Maximum Data Length.
     max_tx_octets: int = _option(251, 0x1B, 0xFB)
     max_tx_time: int = _option(17040, 0x148, 0x4290)

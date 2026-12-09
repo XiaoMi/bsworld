@@ -37,6 +37,7 @@ The sample prints the JSON results of its Hosts, by device name, on success. Use
 | `python -m samples.sleep_clock_accuracy` | Read the peer's SCA before and after it improves its clock accuracy. |
 | `python -m samples.power_control` | Read the peer's transmit power and receive a path loss zone report. |
 | `python -m samples.flushable_acl` | Queue two ATT writes, let the flushable packet expire, and check delivery and HCI credits. |
+| `python -m samples.host_flow_control` | Give the Controller two 20-octet Host buffers with Controller to Host flow control on, and hold both while subscribing. Three 200-octet notifications fill the Controller's two receive buffers, and the peer's Link Layer waits for the third to be acknowledged. Then return the buffers and check the fragmented values. |
 | `python -m samples.public_key_validation` | Read the local P-256 public key and check rejection of an invalid peer public key. |
 
 `broadcast_iso` accepts `--encrypted`, `--framed`, `--phy 1|2|3` (1M, 2M, Coded; default 2) and `--receivers N` (default 2).

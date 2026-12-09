@@ -190,8 +190,10 @@ class ConnectionEvent:
             or pdu[1] != len(pdu) - PDU_HEADER_SIZE
         ):
             return False
-        header, _ = pdu[:PDU_HEADER_SIZE]
+        header, length = pdu[:PDU_HEADER_SIZE]
         duplicate = bool(header & PDU_DATA_SN_MASK) != self.rx_nesn
+        # Refuse new data before decryption, which would use up its counter.
+        refused = not duplicate and self._no_receive_buffer(header, length)
         acknowledged_control = (
             self.pending.payload
             if self.pending is not None
@@ -200,12 +202,16 @@ class ConnectionEvent:
             and bool(header & PDU_DATA_NESN_MASK) != self.tx_sn
             else None
         )
-        payload = self.control.receive(
-            ReceiveContext(
-                header,
-                pdu[PDU_HEADER_SIZE:],
-                duplicate=duplicate,
-                acknowledged_control=acknowledged_control,
+        payload = (
+            b''
+            if refused
+            else self.control.receive(
+                ReceiveContext(
+                    header,
+                    pdu[PDU_HEADER_SIZE:],
+                    duplicate=duplicate,
+                    acknowledged_control=acknowledged_control,
+                )
             )
         )
         if payload is None or len(payload) > (
@@ -245,6 +251,10 @@ class ConnectionEvent:
             # Retransmissions can carry a new ACK, but must not redeliver their payload.
             self.connection.link.trace("LL RX DUPLICATE")
             return True
+        if refused:
+            # nextExpectedSeqNum stays, so the peer resends the PDU.
+            self.connection.link.trace("LL RX NO BUFFER")
+            return True
         self.rx_nesn ^= 1
         llid = header & PDU_DATA_LLID_MASK
         # Reserved LLID participates in ARQ, but has no payload interpretation.
@@ -255,6 +265,14 @@ class ConnectionEvent:
                 self.connection, llid == LlId.CONTINUATION, payload
             )
         return True
+
+    def _no_receive_buffer(self, header: int, length: int) -> bool:
+        """A new data PDU needs a free receive buffer (Vol 6, Part B, 4.5.9.1)."""
+        return (
+            length > 0
+            and header & PDU_DATA_LLID_MASK in (LlId.START, LlId.CONTINUATION)
+            and not self.connection.listener.acl_receive_ready(self.connection)
+        )
 
     def _sendable(self, item: Outbound, start_us: int) -> bool:
         flush = item.flush

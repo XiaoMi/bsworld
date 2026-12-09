@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from bscontroller import hci
 from bscontroller.hci.buffers import DataBuffers
 from bscontroller.hci.events import LeControllerEvents
+from bscontroller.hci.host_flow import HostDataFlow
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
@@ -37,6 +38,7 @@ class LeControllerContext(LeControllerEvents):
         self.iso_buffers = DataBuffers(
             f'{controller.name} ISO', config.iso_packet_length, config.iso_packet_count
         )
+        self.host_flow = HostDataFlow(controller.send_event, config.acl_rx_packet_count)
         # CIS handles known to the Host and whether CIS Established was sent for each.
         self.iso_assemblies: dict[int, IsoAssembly] = {}
         self.cis_established: dict[int, bool] = {}

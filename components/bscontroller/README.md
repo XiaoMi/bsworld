@@ -123,6 +123,7 @@ To open the trace in [Ellisys](https://www.ellisys.com/products/bex400/), select
 | `manufacturer` | `0xFFFF` | `0`–`0xFFFF` | 7.4.1 |
 | `aclPacketCount` | `8` | `1`–`255` | 7.8.2 |
 | `aclPacketLength` | `251` | `27`–`65535` | 7.8.2 |
+| `aclRxPacketCount` | `2` | `1`–`255` | Implementation limit, per connection (Vol 6, Part B, 4.5.9.1) |
 | `maxTxOctets` | `251` | `27`–`251` | 7.8.46 |
 | `maxTxTime` | `17040` | `328`–`17040` | 7.8.46 |
 | `maxRxOctets` | `251` | `27`–`251` | 7.8.46 |
@@ -141,6 +142,8 @@ To open the trace in [Ellisys](https://www.ellisys.com/products/bex400/), select
 | `maxScanDuplicateEntries` | `1024` | `1`–`65535` | Implementation limit |
 
 All ACL connections share the ACL buffers, and all ISO streams share a separate ISO pool. If the Host exceeds the advertised packet length or sends while the corresponding pool is full, the Controller drops that packet and logs the handle and limit.
+
+Toward the Host, received ACL data goes out whole and without limit until the Host sends HCI Host Buffer Size; from then on the Controller fragments it to the Host's ACL packet length (Vol 4, Part E, 7.3.39). With HCI Set Controller To Host Flow Control on for ACL (7.3.38), the Controller sends at most the Host's buffer count across all connections. It holds later data, in arrival order, until HCI Host Number Of Completed Packets (7.3.40) or a Disconnection Complete (4.3) frees Host buffers. Each held LL data PDU takes one of its connection's `aclRxPacketCount` receive buffers. With none free, the Link Layer does not acknowledge new data PDUs, so the peer resends them (Vol 6, Part B, 4.5.9.1).
 
 When scan duplicate filtering is enabled, the limit counts advertising and scan-response records separately. At capacity, a new record evicts the least recently seen entry.
 
