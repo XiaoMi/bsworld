@@ -54,6 +54,8 @@ Each case is named after its test specification identifier, such as `LL/DDI/SCN/
 | `ll/` | 4.12 Isochronous Testing | [isochronous_testing_test.py](ll/isochronous_testing_test.py) |
 | `ll/` | 4.13 PCL | [power_control_test.py](ll/power_control_test.py) |
 
+HCI.TS 4.8 Host Flow Control covers event masks and event filters, and [host_flow_control_test.py](hci/host_flow_control_test.py) runs its LE Set Event Mask case, `HCI/HFC/BV-04-C`. HCI.TS 4.5 Controller Flow Control covers data from the Host to the Controller. Neither HCI.TS.p39 nor LL.TS.p28 has a case for Controller to Host flow control: HCI Set Controller To Host Flow Control, Host Buffer Size and Host Number Of Completed Packets (Vol 4, Part E, 7.3.38 to 7.3.40), and the Link Layer receive buffers that fill when the Host holds its buffers (Vol 6, Part B, 4.5.9.1). The unit tests [host_flow_scenario_test.py](../unit/hci/host_flow_scenario_test.py) and [receive_buffer_test.py](../unit/linklayer/llcp/receive_buffer_test.py) and the sample [host_flow_control.py](../../samples/host_flow_control.py) cover it instead.
+
 ## Running tests
 
 Run the full qualification suite from `components/bscontroller` using the [test setup instructions](../README.md#run). Use these commands to select a subset.
