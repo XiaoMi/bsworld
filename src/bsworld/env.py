@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Run ID, output paths and the BabbleSim location for one test session.
+"""Run ID, output paths, artifacts and wall-clock start for one test session.
 
 The pytest plugin creates one Env per session and passes it to each topology.
 """
@@ -22,8 +22,27 @@ from __future__ import annotations
 import os
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+
+UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _wall_clock_start_from_env() -> datetime:
+    value = os.environ.get("BSWORLD_START_TIME")
+    if not value:
+        return UNIX_EPOCH
+    try:
+        start = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(
+            f"BSWORLD_START_TIME={value!r} is not an ISO 8601 date and time"
+        ) from None
+    if start.utcoffset() is None:
+        raise ValueError(f"BSWORLD_START_TIME={value!r} needs a UTC offset")
+    if start < UNIX_EPOCH:
+        raise ValueError(f"BSWORLD_START_TIME={value!r} is before the Unix epoch")
+    return start
 
 
 def env_path(name: str) -> Path | None:
@@ -67,6 +86,7 @@ class Env:
     log_dir: Path
 
     bsim_dir: Path | None
+    wall_clock_start: datetime = UNIX_EPOCH
 
     @classmethod
     def detect(
@@ -81,7 +101,8 @@ class Env:
         out_dir is the base output directory; each run writes beneath
         <out_dir>/<now_tag>/<run_uid>. The pytest plugin resolves the identity
         once per session and passes it in, so every xdist worker shares one
-        output directory.
+        output directory. Each Env resolves the wall-clock start once for its
+        topologies.
         """
         base_dir, resolved_tag, uid = resolve_run_identity(
             out_dir=str(out_dir) if out_dir is not None else None,
@@ -98,4 +119,5 @@ class Env:
             out_dir=run_dir,
             log_dir=log_dir,
             bsim_dir=bsim_dir,
+            wall_clock_start=_wall_clock_start_from_env(),
         )

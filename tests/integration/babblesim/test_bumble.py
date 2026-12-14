@@ -13,11 +13,13 @@ import asyncio
 import os
 import struct
 from contextlib import AsyncExitStack
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from bsworld.bumble import open_bumble_host
+from bsworld.env import UNIX_EPOCH
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("BSIM_OUT_PATH"),
@@ -109,8 +111,11 @@ async def test_bumble_scanner_finds_bumble_advertiser(topo):
     received = air_packets(log / "observer" / "radio1.pcapng", 1)
     assert received and set(received) <= set(transmitted)
     trace = log / "babblesim" / "ellisys.bttrp"
+    # Convert PCAPNG timestamps to elapsed simulation time for Ellisys.
+    start_us = (topo.env.wall_clock_start - UNIX_EPOCH) // timedelta(microseconds=1)
     assert trace.read_text().splitlines()[4:] == [
-        f"Item time={time_us * 1000} aa=0x8E89BED6 rssi=-40 rfchannel={channel} "
+        f"Item time={(time_us - start_us) * 1000} aa=0x8E89BED6 rssi=-40 "
+        f"rfchannel={channel} "
         f'phy=1Mbps rawdata="{packet.hex(" ").upper()}"'
         for time_us, channel, packet in sorted(transmitted)
     ]

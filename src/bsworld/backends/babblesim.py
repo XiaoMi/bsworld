@@ -148,7 +148,11 @@ class BabbleSimBackend:
             startup.callback(capture.close)
             workers = []
             for controller in self.controllers:
-                workers.append(controller.create_worker(capture))
+                workers.append(
+                    controller.create_worker(
+                        capture, wall_clock_start=self.env.wall_clock_start
+                    )
+                )
                 startup.callback(controller.release_worker)
             session = RadioSession(
                 simulation,

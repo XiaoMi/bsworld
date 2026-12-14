@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from bs2g4phy import PhySimulation
 from bscontroller import EllisysCapture
@@ -69,8 +71,9 @@ async def test_controller_hands_its_settings_and_captures_to_its_worker(
     tmp_path, worker, capture
 ):
     ctl = _controller(tmp_path, public_address="c0:ff:ee:00:00:01", inbox_poll_us=250)
+    start = datetime.fromisoformat("2026-12-12T09:30:00+08:00")
 
-    instance = ctl.create_worker(capture)
+    instance = ctl.create_worker(capture, wall_clock_start=start)
 
     assert instance is worker.instances[0]
     assert instance.name == "hci0"
@@ -83,6 +86,7 @@ async def test_controller_hands_its_settings_and_captures_to_its_worker(
         tmp_path / "bscontroller" / "radio0.pcapng"
     )
     assert instance.options["ellisys_capture"] is capture
+    assert instance.options["wall_clock_start"] == start
     with pytest.raises(RuntimeError, match="already has a worker"):
         ctl.create_worker(capture)
     ctl.release_worker()

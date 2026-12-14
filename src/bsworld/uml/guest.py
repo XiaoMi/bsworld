@@ -33,6 +33,8 @@ from .scheduler import TimeTravelScheduler
 from .virtio import GuestVirtio
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from bscontroller import HostPort
 
     from bsworld.devices import BSController
@@ -84,6 +86,7 @@ class UmlGuest:
             kernel=kernel,
             init=init,
             label=label,
+            wall_clock_start=topo.env.wall_clock_start,
             rootfs=rootfs,
             log_subdir=log_subdir,
         )
@@ -174,6 +177,7 @@ class GuestRuntime:
         kernel: Path,
         init: str | Path,
         label: str,
+        wall_clock_start: datetime,
         rootfs: Path = Path("/"),
         log_subdir: Path | str | None = None,
     ) -> None:
@@ -190,6 +194,7 @@ class GuestRuntime:
         self.controller = controller
         self.kernel = kernel.resolve()
         self.label = label
+        self._wall_clock_start = wall_clock_start
         self.log_dir = log_dir / (
             log_subdir if log_subdir is not None else Path("uml") / label
         )
@@ -230,7 +235,9 @@ class GuestRuntime:
                     failure.set_result(error)
 
             self._calendar = calendar = TimeTravelCalendar(
-                self.state_dir / f"{umid}.tt", on_failure=fail
+                self.state_dir / f"{umid}.tt",
+                on_failure=fail,
+                wall_clock_start=self._wall_clock_start,
             )
             calendar.listen()
             pipe = self._pipe = LogCapture.open(self.log_dir / f"{self.label}.log")
