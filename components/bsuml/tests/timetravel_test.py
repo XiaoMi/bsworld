@@ -15,6 +15,8 @@ import socket
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -141,11 +143,41 @@ def test_boot_answers_the_handshake_at_the_launch_instant(
         os.close(fd)
     # UML closes two shared-memory descriptors from this ACK, received or not.
     assert (_MESSAGE.unpack(data), len(fds)) == ((_Op.ACK, start, 0), 2)
-    assert guest.receive() == (_Op.ACK, tod, timetravel._TIME_OF_DAY_NS + 1_000_000)
+    assert guest.receive() == (_Op.ACK, tod, 1_000_000)
     assert guest.receive() == (_Op.ACK, get, 1_000_000)
     assert guest.acks(3) == [update, request, wait]
     assert (calendar.request_ns, calendar.next_ns) == (1_500_000, 1_500_000)
     assert not calendar.path.exists()
+
+
+def test_get_tod_adds_elapsed_time_to_the_configured_start(tmp_path, loop) -> None:
+    calendar = TimeTravelCalendar(
+        tmp_path / "guest.tt",
+        wall_clock_start=datetime.fromisoformat("2026-12-12T09:30:00.000001+08:00"),
+    )
+    with closing(calendar):
+        calendar.listen()
+        with closing(_Guest(calendar.path)) as guest:
+            loop.now_ns = 1_000_000
+            tod = guest.send(_Op.GET_TOD)
+            get = guest.send(_Op.GET)
+            wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
+
+            _connect(calendar, loop)
+
+            assert guest.receive() == (_Op.ACK, tod, 1_797_039_000_001_001_000)
+            assert guest.receive() == (_Op.ACK, get, loop.now_ns)
+            assert guest.acks(1) == [wait]
+
+
+@pytest.mark.parametrize(
+    "start", ["2026-12-12T09:30:00", "1969-12-31T23:59:59Z", "2263-01-01T00:00:00Z"]
+)
+def test_calendar_rejects_unrepresentable_wall_clock_start(tmp_path, start) -> None:
+    with pytest.raises(ValueError, match="UML wall_clock_start"):
+        TimeTravelCalendar(
+            tmp_path / "guest.tt", wall_clock_start=datetime.fromisoformat(start)
+        )
 
 
 def test_resume_runs_the_guest_at_its_request_until_the_free_limit(

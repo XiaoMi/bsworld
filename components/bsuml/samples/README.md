@@ -14,10 +14,10 @@ python3 -m venv .venv
 python -m pip install bsuml
 ```
 
-In a checkout of the BSWorld repository, install it from `components/bsuml` instead.
+For an editable install from a source checkout, run this command from the BSUML package directory.
 
 ```sh
-python -m pip install -e components/bsuml
+python -m pip install -e .
 ```
 
 Install the kernel build tools: `gcc`, `make`, `flex`, `bison` and `bc`. Then fetch the Linux source.
@@ -61,7 +61,7 @@ guest| done
 5.004 s of simulation time in 0.036 s of wall-clock time
 ```
 
-The guest's clock starts at 2026-01-01 00:00:00 UTC, and the wall-clock time varies. For a kernel built for another architecture than your system, such as a 32-bit one, pass a root filesystem for it with `--rootfs`.
+The guest's clock starts at 1970-01-01 00:00:00 UTC. The elapsed time on the host varies. For a kernel built for another architecture than your system, such as a 32-bit one, pass a root filesystem for it with `--rootfs`.
 
 ## How it works
 
