@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
 from contextlib import ExitStack
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -18,6 +19,7 @@ from typing import Any, TypeVar
 
 from bs2g4phy import PhyEndpoint
 
+from bscontroller.capture_time import UNIX_EPOCH, capture_start_us
 from bscontroller.config import ConfigSource, ControllerConfig
 from bscontroller.hci.backend import RadioBackend
 from bscontroller.hci.controller import Controller
@@ -64,6 +66,8 @@ class RadioController:
             to ``DEFAULT_INBOX_POLL_US``.
         hci_snoop_file: Path for an HCI BTSnoop capture, or ``None``.
         rf_pcap_file: Path for this Controller's radio PCAPNG capture, or ``None``.
+        wall_clock_start: Datetime for simulation time zero in BTSnoop and
+            PCAPNG. Defaults to the Unix epoch.
         ellisys_capture: Shared ``EllisysCapture`` for simulation-wide TX records.
         config: A ``ControllerConfig``, a ``{defaults, controllers}`` mapping,
             a JSON file path, or ``None`` for the built-in defaults; see
@@ -87,6 +91,7 @@ class RadioController:
         inbox_poll_us: int = DEFAULT_INBOX_POLL_US,
         hci_snoop_file: Path | None = None,
         rf_pcap_file: Path | None = None,
+        wall_clock_start: datetime = UNIX_EPOCH,
         ellisys_capture: EllisysCapture | None = None,
         config: ConfigSource = None,
     ):
@@ -99,6 +104,7 @@ class RadioController:
         self.inbox_poll_us = inbox_poll_us
         self.hci_snoop_file = hci_snoop_file
         self.rf_pcap_file = rf_pcap_file
+        self._capture_start_us = capture_start_us(wall_clock_start)
         self.ellisys_capture = ellisys_capture
         self._ready: Future[None] = Future()
         self._result: Future[None] = Future()
@@ -252,7 +258,10 @@ class RadioController:
         pcap = None
         if self.rf_pcap_file is not None:
             self.rf_pcap_file.parent.mkdir(parents=True, exist_ok=True)
-            pcap = PcapngWriter(resources.enter_context(self.rf_pcap_file.open('wb')))
+            pcap = PcapngWriter(
+                resources.enter_context(self.rf_pcap_file.open('wb')),
+                start_us=self._capture_start_us,
+            )
 
         def record_air_packet(packet: AirPacket) -> None:
             if self.ellisys_capture is not None and packet.rssi is None:
@@ -264,7 +273,11 @@ class RadioController:
             radio.on_air_packet = record_air_packet
         snoop = (
             resources.enter_context(
-                BtsnoopWriter(self.hci_snoop_file, lambda: radio.now_us)
+                BtsnoopWriter(
+                    self.hci_snoop_file,
+                    lambda: radio.now_us,
+                    start_us=self._capture_start_us,
+                )
             )
             if self.hci_snoop_file is not None
             else None

@@ -221,8 +221,8 @@ def test_template_round_trips_to_the_defaults():
 def test_resolve_selects_by_name_for_every_source_kind(tmp_path):
     """``resolve`` gives the named Controller its entry from any source.
 
-    Purpose: Verify the single selection rule used by ``RadioController``, the
-    CLI and BSWorld: an explicit ``ControllerConfig`` is used as given, a
+    Purpose: Verify the selection rule used by ``RadioController``. An
+    explicit ``ControllerConfig`` is used as given, a
     mapping or JSON path applies ``defaults`` and the entry for the name, and
     ``None`` gives the built-in defaults.
 

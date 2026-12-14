@@ -7,7 +7,9 @@ Each Controller serves one Host on its own socket, from a coroutine on the
 Controller's loop that bridges the socket to ``host_port()``. Hosts in other
 processes run on wall time and expect prompt replies, so the Controllers and
 the PHY clock step every simulated millisecond. With ``--realtime``,
-simulation time also follows wall-clock time.
+simulation time also follows wall-clock time, and BTSnoop and PCAPNG put
+simulation time zero at the local time when the sample starts, unless
+``--start-time`` sets another start.
 
 Run it as ``python serve.py --hci-socket /tmp/radio.sock``.
 """
@@ -24,6 +26,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -31,6 +34,7 @@ from bs2g4phy import ChannelAttenuation, PhySimulation
 from bsclock import MICROSECONDS_PER_SECOND, SimulationClock, SimulationEventLoop
 
 from bscontroller import EllisysCapture, HostPort, RadioController, RadioSession
+from bscontroller.capture_time import UNIX_EPOCH, capture_start_us
 from bscontroller.hci import H4Parser
 
 # Hosts on sockets wait at most this long for the Controllers to read them.
@@ -227,7 +231,7 @@ async def serve_hosts(controllers, listeners) -> None:
         loop.remove_signal_handler(signal.SIGTERM)
 
 
-def serve(args, capture) -> None:
+def serve(args, capture, *, wall_clock_start: datetime) -> None:
     addresses = controller_addresses(args.address, len(args.hci_socket))
     controllers = [
         RadioController(
@@ -237,6 +241,7 @@ def serve(args, capture) -> None:
             config=args.config,
             hci_snoop_file=args.log_dir / f'hci{index}.btsnoop' if capture else None,
             rf_pcap_file=args.log_dir / f'radio{index}.pcapng' if capture else None,
+            wall_clock_start=wall_clock_start,
             ellisys_capture=capture,
         )
         for index, address in enumerate(addresses)
@@ -263,6 +268,15 @@ def serve(args, capture) -> None:
                 runner.run(serve_hosts(controllers, listeners))
 
 
+def capture_wall_clock_start(realtime: bool, value: str | None = None) -> datetime:
+    """Choose one wall-clock start for this sample's BTSnoop and PCAPNG files."""
+    if value is None:
+        return datetime.now().astimezone() if realtime else UNIX_EPOCH
+    start = datetime.fromisoformat(value)
+    capture_start_us(start)
+    return start
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description='Run Controllers on one PHY, each serving H4 HCI on a socket'
@@ -278,6 +292,10 @@ def main() -> None:
         '--capture-air',
         action='store_true',
         help='write Ellisys, PCAPNG and HCI BTSnoop captures to --log-dir',
+    )
+    parser.add_argument(
+        '--start-time',
+        help='capture start as an ISO 8601 datetime with a UTC offset',
     )
     parser.add_argument(
         '--hci-socket',
@@ -311,9 +329,18 @@ def main() -> None:
         controller_addresses(args.address, len(args.hci_socket))
     except ValueError as error:
         parser.error(str(error))
+    try:
+        start = capture_wall_clock_start(args.realtime, args.start_time)
+    except ValueError as error:
+        parser.error(f'--start-time: {error}')
     args.sim_id = args.sim_id or ('bscontroller_' + uuid.uuid4().hex[:12])
     args.log_dir = args.log_dir or Path('/tmp') / args.sim_id
     logging.basicConfig(level=logging.WARNING)
+    if args.capture_air:
+        print(
+            f'BTSnoop and PCAPNG start at {start.isoformat()} in {args.log_dir}',
+            flush=True,
+        )
     capture = (
         EllisysCapture(args.log_dir / 'ellisys.bttrp')
         if args.capture_air
@@ -321,7 +348,7 @@ def main() -> None:
     )
     try:
         with capture as trace:
-            serve(args, trace)
+            serve(args, trace, wall_clock_start=start)
     except asyncio.CancelledError:
         return
     except KeyboardInterrupt:

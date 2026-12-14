@@ -169,3 +169,24 @@ async def test_capture_precedes_host_loop_delivery_and_does_not_advance_time(tmp
         await asyncio.sleep(0)
         assert delivered == [bytes.fromhex('040e0401030c00')]
         assert path.read_bytes() == expected
+
+
+def test_timestamps_start_at_the_capture_start(tmp_path):
+    """BTSnoop timestamps put simulation time zero at the capture start.
+
+    Purpose: Keep HCI captures aligned with the radio captures of the same run.
+    Steps:
+        1. Supply 2026-12-12 09:30 UTC+8 in Unix microseconds.
+        2. Capture one packet at 250 us.
+    Expected:
+        - The record's timestamp is the BTSnoop epoch delta, plus that
+          instant in microseconds since the Unix epoch, plus 250.
+    """
+    start_us = 1_797_039_000_000_000
+    path = tmp_path / 'hci.btsnoop'
+
+    with BtsnoopWriter(path, lambda: 250, start_us=start_us) as writer:
+        writer.capture(bytes.fromhex('01030c00'), received=False)
+
+    (timestamp,) = struct.unpack_from('>Q', path.read_bytes(), len(HEADER) + 16)
+    assert timestamp == EPOCH + start_us + 250
