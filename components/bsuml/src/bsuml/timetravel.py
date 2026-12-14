@@ -12,6 +12,7 @@ import socket
 import struct
 import time
 from collections.abc import Callable, Collection
+from datetime import datetime, timedelta, timezone
 from enum import IntEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -26,8 +27,10 @@ _log = logging.getLogger(__name__)
 
 # op, seq, time in nanoseconds, in the host's byte order.
 _MESSAGE = struct.Struct("=IIQ")
-# Guest wall-clock time at simulation time zero: 2026-01-01T00:00:00Z.
-_TIME_OF_DAY_NS = 1_767_225_600 * 1_000_000_000
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_MICROSECOND = timedelta(microseconds=1)
+# UML interprets the wall-clock nanoseconds as a signed 64-bit value.
+_MAX_WALL_CLOCK_NS = (1 << 63) - 1
 
 
 class _Op(IntEnum):
@@ -85,6 +88,10 @@ class GuestDevices(Protocol):
 class TimeTravelCalendar:
     """The calendar side of UML's time-travel protocol for one guest.
 
+    `wall_clock_start` gives the guest's wall-clock time at simulation time
+    zero and defaults to the Unix epoch. Supply a datetime with a UTC offset
+    and a nonnegative signed 64-bit Unix timestamp in nanoseconds.
+
     The guest asks to run at `request_ns`; the caller decides when, and calls
     `resume()`. RUN carries the requested time. FREE_UNTIL lets the guest
     handle its own events before a limit the caller chooses, without reporting
@@ -101,8 +108,18 @@ class TimeTravelCalendar:
     """
 
     def __init__(
-        self, path: Path, *, on_failure: Callable[[Exception], None] | None = None
+        self,
+        path: Path,
+        *,
+        on_failure: Callable[[Exception], None] | None = None,
+        wall_clock_start: datetime = _UNIX_EPOCH,
     ) -> None:
+        if wall_clock_start.utcoffset() is None:
+            raise ValueError("UML wall_clock_start needs a UTC offset")
+        wall_clock_start_ns = (wall_clock_start - _UNIX_EPOCH) // _MICROSECOND * 1000
+        if not 0 <= wall_clock_start_ns <= _MAX_WALL_CLOCK_NS:
+            raise ValueError("UML wall_clock_start is outside the supported date range")
+        self._wall_clock_start_ns = wall_clock_start_ns
         self.path = path
         self._on_failure = on_failure
         self._server: socket.socket | None = None
@@ -314,7 +331,11 @@ class TimeTravelCalendar:
         elif op == _Op.GET:
             reply = self._guest_ns
         elif op == _Op.GET_TOD:
-            reply = _TIME_OF_DAY_NS + self._guest_ns
+            reply = self._wall_clock_start_ns + self._guest_ns
+            if reply > _MAX_WALL_CLOCK_NS:
+                raise ValueError(
+                    "UML wall-clock time is outside the supported date range"
+                )
         elif op == _Op.UPDATE:
             self._guest_ns = value
         elif op != _Op.BROADCAST:

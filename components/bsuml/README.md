@@ -70,7 +70,7 @@ The guest reports its time with UPDATE before it notifies a device, so the world
 
 | Name | Use |
 | --- | --- |
-| `bsuml.timetravel.TimeTravelCalendar(path, *, on_failure=None)` | The calendar side of the time-travel protocol for one guest. `on_failure` receives the error when the guest fails after boot. |
+| `bsuml.timetravel.TimeTravelCalendar(path, *, on_failure=None, wall_clock_start=...)` | The calendar side of the time-travel protocol for one guest. `wall_clock_start` is the guest's datetime at simulation time zero, with a UTC offset. It defaults to `1970-01-01T00:00:00Z`, the Unix epoch. `on_failure` receives the error when the guest fails after boot. |
 | `bsuml.timetravel.GuestDevices` | The protocol described above. |
 | `bsuml.timetravel.UML_TIMEOUT` | Wall-clock seconds a guest may take to connect or yield, 60 by default. |
 | `bsuml.vhost.VhostUserBackend(path, *, config=None)` | A vhost-user device backend with split virtqueues. `config` is the device's configuration space. |
