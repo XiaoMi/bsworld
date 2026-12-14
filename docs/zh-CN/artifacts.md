@@ -44,7 +44,7 @@ pytest 在会话开始时打印本次运行的目录。
 | `<log_subdir>/radio<N>.pcapng` | Controller `<N>` 发送和接收的报文。 |
 | `uml/<label>/<label>.log` | UML Guest 的控制台输出。 |
 
-抓包使用仿真时间戳。各格式及打开方式见 [BSController](../../components/bscontroller/README.md#hci-and-radio-captures)。
+BSWorld 为 BTSnoop、PCAPNG 和 UML Guest 的系统时间设置同一个日期零点，默认为 Unix 纪元（1970-01-01 00:00 UTC，即 UTC+8 的 08:00）。如需更改，在运行 pytest 前将 `BSWORLD_START_TIME` 设为带 UTC 偏移的 ISO 8601 日期时间，例如 `2026-12-12T09:30:00+08:00`。Ellisys 抓包以纳秒记录从仿真零点开始的经过时间，内核运行时长从 Guest 启动起算。各格式及打开方式见 [BSController](../../components/bscontroller/README.md#hci-and-radio-captures)。
 
 要在测试运行时跟踪 Guest 控制台，对其日志文件执行 `tail -f`：
 

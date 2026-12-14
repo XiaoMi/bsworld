@@ -23,6 +23,8 @@ from string import hexdigits
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from bs2g4phy import PhyEndpoint, PhySimulation
     from bscontroller import (
         ControllerConfig,
@@ -108,7 +110,12 @@ class BSController:
             f"{(dev_id >> 8) & 255:02X}:{dev_id & 255:02X}"
         )
 
-    def create_worker(self, ellisys_capture: EllisysCapture) -> RadioController:
+    def create_worker(
+        self,
+        ellisys_capture: EllisysCapture,
+        *,
+        wall_clock_start: datetime | None = None,
+    ) -> RadioController:
         """Create the ``RadioController`` that a ``RadioSession`` starts and closes."""
         from bscontroller import RadioController
 
@@ -117,6 +124,8 @@ class BSController:
         options: dict[str, Any] = {}
         if self.inbox_poll_us is not None:
             options["inbox_poll_us"] = self.inbox_poll_us
+        if wall_clock_start is not None:
+            options["wall_clock_start"] = wall_clock_start
         self._worker = RadioController(
             f"hci{self.controller_dev_id}",
             self.address,

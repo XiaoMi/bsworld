@@ -7,6 +7,8 @@ import asyncio
 import os
 import socket
 from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,7 +53,10 @@ def run_on_test_loop(monkeypatch):
 
 @pytest.fixture
 async def model_guest(tmp_path, unit_env, monkeypatch):
-    topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
+    start = datetime.fromisoformat("2026-12-12T09:30:00+08:00")
+    topo = BluetoothTopology(
+        replace(unit_env, wall_clock_start=start), "sim", tmp_path / "log"
+    )
     controller = topo.add_controller()
     run_on_test_loop(monkeypatch)
     events = []
@@ -69,9 +74,10 @@ async def model_guest(tmp_path, unit_env, monkeypatch):
     class Calendar:
         request_ns = next_ns = None
 
-        def __init__(self, path, *, on_failure):
+        def __init__(self, path, *, on_failure, wall_clock_start):
             self.path = path
             self.on_failure = on_failure
+            self.wall_clock_start = wall_clock_start
 
         def listen(self):
             events.append("listen")
@@ -127,15 +133,13 @@ async def model_guest(tmp_path, unit_env, monkeypatch):
     monkeypatch.setattr(guest_module, "TimeTravelScheduler", Scheduler)
     monkeypatch.setattr(topo.pm, "spawn", spawn)
     monkeypatch.setattr(topo.pm, "stop", stop)
-    guest = GuestRuntime(
+    guest = UmlGuest(
+        topo,
         controller,
-        state_dir=topo.bsim.socket_dir,
-        log_dir=topo.test_log_dir,
-        processes=topo.pm,
         kernel=tmp_path / "linux",
         init="/init",
         label="g",
-    )
+    )._runtime
     yield guest, events, Calendar
     await topo.stop()
 
@@ -153,6 +157,16 @@ async def test_guest_passes_label_derived_seed(model_guest, monkeypatch) -> None
     assert env["UML_RANDOM_SEED"] == str(crc32(guest.label.encode()))
     assert "LD_PRELOAD" not in env
     assert os.environ["UML_RANDOM_SEED"] == "0"
+
+
+async def test_guest_uses_the_topologys_wall_clock_start(model_guest, monkeypatch):
+    guest, _, _ = model_guest
+    monkeypatch.setenv("BSWORLD_START_TIME", "2026-01-01T00:00:00Z")
+
+    with booted(guest):
+        assert (
+            guest._calendar.wall_clock_start.isoformat() == "2026-12-12T09:30:00+08:00"
+        )
 
 
 async def test_guest_stops_process_before_closing_calendar(model_guest) -> None:
@@ -301,6 +315,7 @@ async def test_failed_launch_releases_guest_resources(
         kernel=tmp_path / "linux",
         init="/init",
         label="g",
+        wall_clock_start=topo.env.wall_clock_start,
     )
 
     for _ in range(2):

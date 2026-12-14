@@ -36,6 +36,33 @@ def test_detect_does_not_guess_missing_artifacts(monkeypatch) -> None:
     assert env.bsim_dir is None
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        (None, "1970-01-01T00:00:00+00:00"),
+        ("", "1970-01-01T00:00:00+00:00"),
+        ("2026-12-12T09:30:00+08:00", "2026-12-12T09:30:00+08:00"),
+    ],
+)
+def test_detect_resolves_wall_clock_start_once(monkeypatch, configured, expected):
+    if configured is None:
+        monkeypatch.delenv("BSWORLD_START_TIME", raising=False)
+    else:
+        monkeypatch.setenv("BSWORLD_START_TIME", configured)
+
+    env = Env.detect()
+    monkeypatch.setenv("BSWORLD_START_TIME", "2027-01-01T00:00:00Z")
+
+    assert env.wall_clock_start.isoformat() == expected
+
+
+def test_detect_reports_invalid_wall_clock_start(monkeypatch):
+    monkeypatch.setenv("BSWORLD_START_TIME", "2026-12-12T09:30:00")
+
+    with pytest.raises(ValueError, match="BSWORLD_START_TIME.*UTC offset"):
+        Env.detect()
+
+
 def test_env_path_expands_home_and_resolves_relative_paths(
     monkeypatch, tmp_path
 ) -> None:

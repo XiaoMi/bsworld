@@ -44,7 +44,7 @@ Each test writes to `log/<test file path without .py>/<test name>/` in the run d
 | `<log_subdir>/radio<N>.pcapng` | Packets Controller `<N>` transmitted and received. |
 | `uml/<label>/<label>.log` | Console output of a UML Guest. |
 
-Captures use simulation timestamps. [BSController](../components/bscontroller/README.md#hci-and-radio-captures) describes their formats and how to open them.
+BSWorld chooses one wall-clock start for BTSnoop, PCAPNG and the system time in UML Guests. It defaults to the Unix epoch (1970-01-01 00:00 UTC, or 08:00 in UTC+8). Set `BSWORLD_START_TIME` before running pytest to override it with an ISO 8601 datetime that includes a UTC offset, such as `2026-12-12T09:30:00+08:00`. The Ellisys trace records elapsed simulation time in nanoseconds, and kernel uptime timestamps count from the Guest's boot. For capture formats and how to open them, see [BSController](../components/bscontroller/README.md#hci-and-radio-captures).
 
 To follow a Guest console while the test runs, use `tail -f` on its log file:
 
