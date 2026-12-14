@@ -58,7 +58,10 @@ def _ellisys_line(packet: AirPacket) -> str:
 
 
 def write_ellisys(packets: Iterable[AirPacket], output: TextIO) -> None:
-    """Write a merged TX trace with the historical Ellisys import ordering."""
+    """Write a merged TX trace with the historical Ellisys import ordering.
+
+    Times are nanoseconds since simulation time zero.
+    """
     records = [(packet.start_us, _ellisys_line(packet)) for packet in packets]
     records.sort()
     output.write(_ELLISYS_HEADER)
@@ -67,10 +70,14 @@ def write_ellisys(packets: Iterable[AirPacket], output: TextIO) -> None:
 
 
 class PcapngWriter:
-    """Write a single-interface BLE capture to a caller-owned binary stream."""
+    """Write a single-interface BLE capture to a caller-owned binary stream.
 
-    def __init__(self, output: BinaryIO) -> None:
+    ``start_us`` sets simulation time zero in microseconds since the Unix epoch.
+    """
+
+    def __init__(self, output: BinaryIO, *, start_us: int = 0) -> None:
         self._output = output
+        self._start_us = start_us
         self._write_block(
             _SECTION_HEADER_BLOCK, struct.pack('<IHHq', 0x1A2B3C4D, 1, 0, -1)
         )
@@ -108,7 +115,8 @@ class PcapngWriter:
             payload += _CODED_INDICATOR[packet.coding]
         payload += packet.packet
 
-        timestamp_high, timestamp_low = divmod(packet.start_us, 1 << 32)
+        timestamp = self._start_us + packet.start_us
+        timestamp_high, timestamp_low = divmod(timestamp, 1 << 32)
         length = len(payload)
         header = struct.pack('<IIIII', 0, timestamp_high, timestamp_low, length, length)
         received = packet.rssi is not None

@@ -127,3 +127,34 @@ def test_pcapng_writes_ble_pseudo_header_and_direction(
         0,
     )
     assert output.read() == b''
+
+
+def _pcapng_timestamp(output: BytesIO) -> int:
+    output.seek(0)
+    _read_block(output, 0x0A0D0D0A)
+    _read_block(output, 1)
+    _, high, low = struct.unpack_from('<III', _read_block(output, 6))
+    return high << 32 | low
+
+
+@pytest.mark.parametrize('unix_us', [0, 1_797_039_000_000_000])
+def test_pcapng_applies_start_time_and_ellisys_uses_elapsed_time(unix_us):
+    """PCAPNG uses absolute time and Ellisys uses elapsed simulation time.
+
+    Purpose: Keep Ellisys compatible with existing simulation traces.
+    Steps:
+        1. Supply a start timestamp to the PCAPNG writer.
+        2. Write one packet at 1500 us to PCAPNG and to Ellisys.
+    Expected:
+        - PCAPNG holds microseconds since the Unix epoch.
+        - Ellisys holds nanoseconds since simulation time zero for either start.
+    """
+    packet = AirPacket(1500, 37, _ADV_AA, Phy.LE_1M, 0, _PDU_AND_CRC)
+    pcapng = BytesIO()
+    ellisys = StringIO()
+
+    PcapngWriter(pcapng, start_us=unix_us).write(packet)
+    write_ellisys([packet], ellisys)
+
+    assert _pcapng_timestamp(pcapng) == unix_us + 1500
+    assert 'Item time=1500000 ' in ellisys.getvalue()

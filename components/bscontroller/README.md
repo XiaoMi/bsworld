@@ -91,11 +91,13 @@ The docstrings describe the lower-level APIs. `RadioController` covers the in-th
 
 Run `serve.py` with `--capture-air --log-dir /tmp/bscontroller` to save HCI and radio captures for each Controller and a shared Ellisys trace. From Python, set `hci_snoop_file` and `rf_pcap_file` on each `RadioController`, and pass one `EllisysCapture(path)` as `ellisys_capture` to each Controller whose transmissions belong in the shared trace. Close the `EllisysCapture` after the Controllers stop, for example after leaving `RadioSession`. All capture timestamps use simulation time.
 
+BTSnoop and PCAPNG use `RadioController(wall_clock_start=...)` to map simulation time zero to a datetime with a UTC offset. The default is the Unix epoch, `1970-01-01T00:00:00Z`. Both formats store UTC instants, and Wireshark displays them in its configured time zone. Set the capture origin for `serve.py` with `--start-time 2026-12-12T09:30:00+08:00`. By default, `--realtime` uses the local time when the sample launches, and accelerated simulation uses the Unix epoch. With `--capture-air`, the sample prints the chosen start time.
+
 | File from `serve.py` | Format and contents |
 |---|---|
 | `hciN.btsnoop` | BTSnoop v1 with H4 datalink type 1002. Records each HCI packet with its length and direction. Open it with [Wireshark](https://www.wireshark.org/) or `btmon -r`. |
 | `radioN.pcapng` | PCAPNG with Bluetooth LE Link Layer records and a radio pseudo-header. Holds the Controller's transmissions and the packets the PHY returned while it was receiving, each marked inbound or outbound, with CRC status and, for received packets, RSSI. Open it with Wireshark. |
-| `ellisys.bttrp` | Ellisys import trace of the transmissions from all participating Controllers, in simulation timestamp order, with a fixed RSSI. |
+| `ellisys.bttrp` | Ellisys import trace of the transmissions from all participating Controllers, with a fixed RSSI. Timestamps are nanoseconds elapsed since simulation time zero. |
 
 Python callers choose their own file names, such as the `<name>.snoop` files of the samples.
 
