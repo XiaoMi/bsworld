@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from bsclock import SimulationEventLoop
+from bsclock import MICROSECONDS_PER_SECOND, SimulationEventLoop
 from bsclock.event_loop import _SimulationSelector
 
 
@@ -345,6 +345,24 @@ def test_timer_fires_at_deadline_with_large_simulation_time(simulation_loop):
     try:
         loop.run_until_complete(done)
         assert clock.now_us == start_us + 1
+    finally:
+        timer.cancel()
+
+
+def test_call_at_aligns_a_deadline_after_float_addition(simulation_loop):
+    """A deadline rounded above its tick still runs at that tick."""
+    loop, clock = simulation_loop
+    clock.now_us = 2**31 * MICROSECONDS_PER_SECOND + 6
+    delay_us = 7
+    deadline_us = clock.now_us + delay_us
+    done = loop.create_future()
+    timer = loop.call_at(
+        loop.time() + delay_us / MICROSECONDS_PER_SECOND,
+        lambda: done.set_result(clock.now_us),
+    )
+    try:
+        assert loop.run_until_complete(done) == deadline_us
+        assert clock.targets == [deadline_us]
     finally:
         timer.cancel()
 

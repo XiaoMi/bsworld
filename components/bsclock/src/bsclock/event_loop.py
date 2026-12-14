@@ -160,4 +160,4 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
         # Adding an integer-us delay to loop.time() can introduce roundoff.
         if abs(when - aligned) > 2 * ulp(when):
             raise ValueError('simulation timers require whole-microsecond deadlines')
-        return super().call_at(when, callback, *args, context=context)
+        return super().call_at(aligned, callback, *args, context=context)
