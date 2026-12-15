@@ -174,7 +174,12 @@ def device_input(loop):
         delivered.extend((loop.now_us, packet) for packet in pending)
         pending.clear()
 
-    devices = SimpleNamespace(
+    class Devices(SimpleNamespace):
+        @property
+        def has_input(self) -> bool:
+            return bool(pending)
+
+    devices = Devices(
         read_fds=(),
         transport_read_fds=(),
         write_fds=(),
@@ -306,6 +311,7 @@ def test_virtio_notification_after_a_run_uses_the_next_microsecond(
         transport_read_fds=(ack_fd,),
         write_fds=(),
         notification_fds=(ack_fd,),
+        has_input=False,
         has_notifications=False,
         notifications_pending=False,
         service=service,
@@ -399,6 +405,35 @@ def test_guest_output_and_host_reply_are_serviced_across_one_idle_wait(
     assert loop.pending() == []
 
 
+def test_wait_without_request_tries_input_once_until_device_ready(
+    calendar, loop, guest, device_input
+) -> None:
+    devices, pending, delivered = device_input
+    # Input was already queued when the guest first reached WAIT. Give it a
+    # turn even though it has no REQUEST and its receive queue is still full.
+    pending.append(b"HCI event")
+    attempts = []
+    deliver = devices.deliver_input
+    devices.deliver_input = lambda: attempts.append(loop.now_us)
+    guest.send(_Op.WAIT, _WAIT_FOREVER)
+    _connect(calendar, loop, devices)
+    guest.acks(1)
+    loop.run_current_tick()
+
+    assert attempts == [0]
+    assert pending == [b"HCI event"]
+    assert loop.pending() == []
+
+    # A later readiness notification lets the waiting guest receive it.
+    devices.deliver_input = deliver
+    calendar.devices_changed()
+    loop.run_current_tick()
+
+    assert delivered == [(0, b"HCI event")]
+    assert pending == []
+    assert loop.pending() == []
+
+
 def test_update_ahead_holds_the_guest_until_simulation_time_reaches_it(
     calendar, loop, guest, device_input
 ) -> None:
@@ -421,7 +456,6 @@ def test_update_ahead_holds_the_guest_until_simulation_time_reaches_it(
     # Device input must wait until the held guest proceeds and yields again.
     pending.append(b"HCI reply")
     calendar.devices_changed()
-    assert calendar.device_service_pending
     assert loop.pending() == [hold]
     assert delivered == []
     assert not select.select([guest.sock], [], [], 0)[0]
@@ -434,7 +468,7 @@ def test_update_ahead_holds_the_guest_until_simulation_time_reaches_it(
     assert guest.receive() == (_Op.FREE_UNTIL, 3, 2_301_000)
     assert guest.acks(2) == [update, wait]
     assert delivered == [(2_300, b"HCI reply")]
-    assert not calendar.device_service_pending
+    assert not calendar.has_guest_input
     assert loop.pending() == []
 
 

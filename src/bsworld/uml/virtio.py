@@ -114,6 +114,10 @@ class GuestVirtio:
         )
 
     @property
+    def has_input(self) -> bool:
+        return bool(self._hci_input or self._console_input)
+
+    @property
     def has_notifications(self) -> bool:
         return self._bluetooth.has_notifications or self._console.has_notifications
 

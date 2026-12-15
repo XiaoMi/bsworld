@@ -71,7 +71,7 @@ The sample is a calendar, one device and a small scheduling loop.
 | --- | --- |
 | `TimeTravelCalendar` | Answers the kernel on the `time-travel=ext` socket. The guest asks to run at a time, and the sample decides when. |
 | `VirtioConsole` | A `VhostUserBackend` that implements `GuestDevices`. The kernel attaches it with `virtio_uml.device=<socket>:3`, and `console=hvc0` makes it the shell's console. Guest output arrives on the transmit queue. Queued commands fill the buffers the guest posts on the receive queue. |
-| Scheduling loop | When the shell shows its prompt, queue the next command. Otherwise, move simulation time to `calendar.next_ns`, the guest's next turn. Read guest output with `service_guest_output()` and publish commands with `deliver_guest_input()`. Then `resume()` runs the guest if it is due. |
+| Scheduling loop | When the shell shows its prompt, queue the next command. Read guest output with `service_guest_output()` and publish commands with `deliver_guest_input()` at the current time. Then `resume()` runs the guest if it is due. Otherwise, move simulation time to `calendar.next_ns`. |
 
 `resume()` gives the guest a FREE_UNTIL limit 1 ms after its turn. Before that time the guest handles its own timers without asking, which is safe here because nothing else runs. When the commands are done, the sample stops the kernel and then closes the calendar: UML panics when the calendar socket closes while it runs.
 

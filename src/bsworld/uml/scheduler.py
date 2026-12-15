@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from bsuml.timetravel import UML_TIMEOUT
@@ -59,7 +58,7 @@ class TimeTravelScheduler:
 
     def start(self) -> None:
         """Schedule the connected guest's first turn."""
-        self._arm()
+        self._arm(immediate=self.calendar.has_guest_input)
 
     def stop(self) -> None:
         self._stopped = True
@@ -70,12 +69,12 @@ class TimeTravelScheduler:
 
     def io_ready(self) -> None:
         """Give the guest a turn now to handle ready device I/O."""
-        self._arm()
+        self._arm(immediate=True)
 
-    def _arm(self) -> None:
+    def _arm(self, *, immediate: bool = False) -> None:
         if self._turn_active or self._stopped or self.loop.is_closed():
             return
-        if self.calendar.device_service_pending:
+        if immediate:
             due_us = self.loop.now_us
         else:
             next_ns = self.calendar.next_ns
@@ -93,13 +92,13 @@ class TimeTravelScheduler:
         self._due_us = None
         self._turn_active = True
         self.calendar.service_guest_output()
-        self._wait_for_idle(self._run, None)
+        self._wait_for_idle(None)
 
-    def _wait_for_idle(self, callback: Callable[..., None], *args: int | None) -> None:
+    def _wait_for_idle(self, update_ns: int | None) -> None:
         def run_when_idle(ready: asyncio.Future[None]) -> None:
             if ready is self._turn_handle and not ready.cancelled():
                 self._turn_handle = None
-                callback(*args)
+                self._run(update_ns)
 
         ready = self._turn_handle = self.loop.when_idle()
         ready.add_done_callback(run_when_idle)
@@ -113,18 +112,21 @@ class TimeTravelScheduler:
         if update_ns is None:
             self.calendar.deliver_guest_input(deadline)
             request_ns = self.calendar.request_ns
-            if request_ns is not None and request_ns // _NS_PER_US <= now_us:
-                free_until_ns = max(end_ns, self.loop.next_work_us() * _NS_PER_US)
-                update_ns = self.calendar.resume(free_until_ns, deadline)
+            if request_ns is None or request_ns // _NS_PER_US > now_us:
+                self._turn_active = False
+                self._arm()
+                return
+            free_until_ns = max(end_ns, self.loop.next_work_us() * _NS_PER_US)
+            update_ns = self.calendar.resume(free_until_ns, deadline)
         while update_ns is not None:
             if (update_us := update_ns // _NS_PER_US) > now_us:
                 self._turn_handle = self.loop.call_at_us(
-                    update_us, self._wait_for_idle, self._run, update_ns
+                    update_us, self._wait_for_idle, update_ns
                 )
                 return
             update_ns = self.calendar.proceed(end_ns, deadline)
         self._turn_active = False
-        self._arm()
+        self._arm(immediate=self.calendar.has_guest_input)
 
 
 __all__ = ["TimeTravelScheduler"]

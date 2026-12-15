@@ -220,11 +220,13 @@ def test_update_holds_the_guest_until_it_proceeds_with_a_new_limit(
 ) -> None:
     device, peer = socket.socketpair()
     services = []
+    ready = []
     devices = SimpleNamespace(
         read_fds=(device.fileno(),),
         transport_read_fds=(),
         write_fds=(),
         notification_fds=(),
+        has_input=False,
         has_notifications=False,
         notifications_pending=False,
         service=lambda readable, writable: services.append("output"),
@@ -234,7 +236,7 @@ def test_update_holds_the_guest_until_it_proceeds_with_a_new_limit(
     try:
         guest.send(_Op.REQUEST, 2_000_999)
         guest.send(_Op.WAIT, _WAIT_FOREVER)
-        _connect(calendar, loop, devices)
+        _connect(calendar, loop, devices, on_ready=lambda: ready.append(True))
         guest.acks(2)
         assert device.fileno() in loop.readers
 
@@ -250,6 +252,10 @@ def test_update_holds_the_guest_until_it_proceeds_with_a_new_limit(
         assert not select.select([guest.sock], [], [], 0)[0]
         assert device.fileno() not in loop.readers
         services.clear()
+        devices.has_input = True
+        calendar.devices_changed()
+        assert not calendar.has_guest_input
+        assert not ready
         calendar.service_guest_output()
         calendar.deliver_guest_input(_deadline())
         assert services == []
@@ -268,6 +274,9 @@ def test_update_holds_the_guest_until_it_proceeds_with_a_new_limit(
         assert guest.acks(2) == [same_us, wait]
         assert device.fileno() in loop.readers
         assert calendar.next_ns is None
+        assert calendar.has_guest_input
+        calendar.devices_changed()
+        assert ready == [True]
     finally:
         device.close()
         peer.close()
@@ -295,6 +304,7 @@ def test_device_readiness_is_rearmed_after_delivering_input(
             transport_read_fds=(),
             write_fds=(),
             notification_fds=(),
+            has_input=False,
             has_notifications=False,
             notifications_pending=False,
             service=service,
@@ -309,14 +319,13 @@ def test_device_readiness_is_rearmed_after_delivering_input(
             peer.sendall(payload)
             assert select.select([fd], [], [], 0)[0] == [fd]
             loop.readers[fd]()
-            assert calendar.device_service_pending
+            assert not calendar.has_guest_input
             assert fd not in loop.readers
             assert watched_on_ready == [False] * index
             assert len(received) == index - 1
             assert select.select([fd], [], [], 0)[0] == [fd]
 
             calendar.service_guest_output()
-            assert not calendar.device_service_pending
             assert len(received) == index
             assert received[-1] == payload
             assert not select.select([fd], [], [], 0)[0]
@@ -333,10 +342,10 @@ def test_device_readiness_is_rearmed_after_delivering_input(
 def test_input_reported_while_reading_output_is_delivered_in_the_input_phase(
     calendar, loop, guest
 ):
-    passes = []
+    ready = []
 
     def service(readable, writable):
-        passes.append(calendar.device_service_pending)
+        devices.has_input = True
         calendar.devices_changed()
 
     devices = SimpleNamespace(
@@ -344,20 +353,22 @@ def test_input_reported_while_reading_output_is_delivered_in_the_input_phase(
         transport_read_fds=(),
         write_fds=(),
         notification_fds=(),
+        has_input=False,
         has_notifications=False,
         service=lambda readable, writable: None,
-        deliver_input=lambda: passes.append(calendar.device_service_pending),
+        deliver_input=lambda: setattr(devices, "has_input", False),
     )
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, devices)
+    _connect(calendar, loop, devices, on_ready=lambda: ready.append(True))
     guest.acks(1)
 
+    assert not calendar.has_guest_input
     devices.service = service
     calendar.service_guest_output()
-    assert calendar.device_service_pending
+    assert calendar.has_guest_input
+    assert ready == [True]
     calendar.deliver_guest_input(_deadline())
-    assert not calendar.device_service_pending
-    assert passes == [False, False]
+    assert not calendar.has_guest_input
 
 
 def test_virtio_notification_after_a_run_waits_for_the_free_limit(
@@ -368,6 +379,7 @@ def test_virtio_notification_after_a_run_waits_for_the_free_limit(
         transport_read_fds=(),
         write_fds=(),
         notification_fds=(),
+        has_input=False,
         has_notifications=False,
         notifications_pending=False,
         service=lambda readable, writable: None,
@@ -429,6 +441,7 @@ def test_notification_ack_services_the_clock_without_receiving_guest_output(
             transport_read_fds=(device_fd, notification_fd),
             write_fds=(),
             notification_fds=(notification_fd,),
+            has_input=False,
             has_notifications=False,
             notifications_pending=False,
             service=service,
@@ -648,6 +661,7 @@ def test_devices_are_serviced_while_the_guest_runs(
         transport_read_fds=(read_fd,),
         write_fds=(),
         notification_fds=(),
+        has_input=False,
         has_notifications=False,
         notifications_pending=False,
         service=service,

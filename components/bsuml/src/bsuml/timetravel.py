@@ -56,8 +56,9 @@ class GuestDevices(Protocol):
     reaches the guest when it next waits instead of during its free run. While
     the guest waits, the calendar watches `read_fds` and `write_fds` in the
     event loop. While it is held at an UPDATE, nothing services them. Use
-    `deliver_input()` to publish data to a waiting guest. A device that has
-    completed a request reports `has_notifications`. The calendar calls
+    `has_input` reports queued data for the guest, and `deliver_input()`
+    publishes it to a waiting guest. A device that has completed a request
+    reports `has_notifications`. The calendar calls
     `flush_notifications()` when the guest can take the interrupt and services
     only `notification_fds` while `notifications_pending`.
     """
@@ -73,6 +74,9 @@ class GuestDevices(Protocol):
 
     @property
     def notification_fds(self) -> Collection[int]: ...
+
+    @property
+    def has_input(self) -> bool: ...
 
     @property
     def has_notifications(self) -> bool: ...
@@ -137,7 +141,6 @@ class TimeTravelCalendar:
         self._on_ready: Callable[[], None] | None = None
         self._devices: GuestDevices | None = None
         self._waiting = False
-        self._device_service_pending = False
         self._readers: set[int] = set()
         self._writers: set[int] = set()
         self._frame = bytearray()
@@ -176,8 +179,9 @@ class TimeTravelCalendar:
         now_ns returns the current simulation time. alive reports whether the
         guest process still runs, so a guest that exits during boot fails at
         once instead of at the timeout. devices are serviced while the guest
-        runs and watched in loop while it waits; on_ready runs when they have
-        input. The watches are rearmed when the caller delivers guest input.
+        runs and watched in loop while it waits. on_ready reports device I/O
+        or newly queued input while the guest waits. The watches are rearmed
+        when the caller delivers guest input.
         Simulation time stands still until the guest waits, so it starts at
         the instant its process was launched, however long the boot takes.
         """
@@ -218,7 +222,6 @@ class TimeTravelCalendar:
             self._loop = None
         self._devices = None
         self._waiting = False
-        self._device_service_pending = False
         self._request_ns = None
         if self._conn is not None:
             self._conn.close()
@@ -241,16 +244,15 @@ class TimeTravelCalendar:
         return due_ns
 
     @property
-    def device_service_pending(self) -> bool:
-        """Whether device work was reported since the last phase began."""
-        return self._device_service_pending
+    def has_guest_input(self) -> bool:
+        """Whether devices have queued input for a waiting guest."""
+        devices = self._devices
+        return self._waiting and devices is not None and devices.has_input
 
     def devices_changed(self) -> None:
         """Report device input, such as console input queued by the caller."""
-        if self._loop is not None:
-            self._device_service_pending = True
-            if self._on_ready is not None:
-                self._on_ready()
+        if self._waiting and self._on_ready is not None:
+            self._on_ready()
 
     def _notification_ns(self) -> int | None:
         if self._devices is None or not self._devices.has_notifications:
@@ -290,7 +292,6 @@ class TimeTravelCalendar:
         """Receive ready device traffic from a waiting guest without blocking."""
         if not self._waiting:
             return
-        self._device_service_pending = False
         self._watch(set(), set())
         devices = self._devices
         if devices is None:
@@ -307,7 +308,6 @@ class TimeTravelCalendar:
         """Publish input to a waiting guest and settle any interrupts due now."""
         if not self._waiting:
             return
-        self._device_service_pending = False
         devices = self._devices
         if devices is None:
             return

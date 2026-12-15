@@ -43,6 +43,7 @@ A guest needs a calendar and, optionally, devices. The calendar listens on a Uni
 | `read_fds`, `write_fds` | Descriptors the calendar watches in the event loop while the guest waits. |
 | `notification_fds` | Descriptors to service while waiting for the guest to acknowledge interrupts. |
 | `service(readable, writable)` | Handle ready transport and output from the guest. |
+| `has_input` | The device has data queued for the guest. |
 | `deliver_input()` | Publish queued input to the waiting guest, for example by filling its receive buffers. |
 | `has_notifications` | A device completed a request and needs to interrupt the guest. |
 | `flush_notifications()` | Send those interrupts. The calendar calls it when the guest can take them. |
@@ -62,11 +63,13 @@ The calendar never runs the guest on its own: your code decides when it runs, wh
 | `proceed(free_until_ns, deadline)` | Let the guest go on from the time it reported, with a new FREE_UNTIL. It returns like `resume()`. |
 | `service_guest_output()` | Service ready transport and output from the waiting guest without blocking. |
 | `deliver_guest_input(deadline)` | Publish input to the waiting guest, settle due interrupts and rearm device watches. |
-| `device_service_pending` | Device work has been reported since the last service phase began. |
-| `devices_changed()` | Record device input queued by your code, such as console input, and call `on_ready`. |
+| `has_guest_input` | The guest is waiting and a device has input queued for it. |
+| `devices_changed()` | Notify `on_ready` of newly queued input when the guest is waiting. |
 | `close()` | Disconnect the guest. Afterwards it is never due. |
 
 `on_ready` reports device work. Call `service_guest_output()` while the guest waits, then let handlers process that output. Call `deliver_guest_input()` to publish any input they queued and rearm device watches. While the calendar waits for interrupt acknowledgments, it services the notification descriptors and answers time-travel messages on the clock socket. Use the resulting `request_ns` to decide whether to `resume()` the guest at the current time. Use `next_ns` to schedule guest requests and interrupts due later.
+
+Check `has_guest_input` when the guest first waits to find input queued while it was running or held at an UPDATE. The device may need to keep some data queued until the guest offers receive buffers. Device readiness or the guest's next request can trigger another delivery attempt.
 
 `free_until_ns` becomes the guest's FREE_UNTIL. The guest handles its own events before that time without reporting them, so pick the earliest time another participant may need to act. The calendar injects later interrupts no earlier than that time, so guest time never moves back. `deadline` is a `time.monotonic()` limit for the clock or interrupt exchanges. The event loop blocks during those exchanges, so simulation time stands still.
 
