@@ -22,22 +22,11 @@ class Clock:
         return target_us
 
 
-def test_phy_request_drains_nested_callbacks_tasks_and_ready_io():
-    """All ready work runs before a PHY request.
+def test_phy_request_drains_ready_work_and_idle_waiters():
+    """Timers, socket I/O and nested callbacks run before idle waiters.
 
-    Purpose: Verify ``run_due_now`` flushes nested ``call_soon``
-    callbacks, created tasks and ready socket I/O (including work those produce)
-    before returning, and does so without advancing the clock.
-
-    Steps:
-        1. Register a reader that, on ready data, schedules a task which in turn
-           schedules a notification callback.
-        2. Queue a chain of 8 nested callbacks and send a byte to the socket.
-        3. Await ``run_due_now``.
-
-    Expected:
-        - It returns ``None`` with all nested callbacks run in order, the
-          notification scheduled after its task, and no clock advance.
+    ``run_due_now`` returns after both live idle waiters and the work they
+    schedule. A cancelled waiter is skipped and the clock does not advance.
     """
     clock = Clock()
     events = []
@@ -60,15 +49,37 @@ def test_phy_request_drains_nested_callbacks_tasks_and_ready_io():
                 if depth:
                     loop.call_soon(nested, depth - 1)
 
+            def first_idle(_):
+                events.append(('first idle', loop.next_work_us()))
+                loop.call_soon(loop.call_soon, events.append, 'first idle callback')
+
+            def second_idle(_):
+                events.append(('second idle', loop.next_work_us()))
+                loop.call_soon(events.append, 'second idle callback')
+
             async def exercise():
                 loop.add_reader(reader, on_read)
                 writer.sendall(b'x')
                 loop.call_soon(nested, 8)
-                assert await loop.run_due_now() is None
+                loop.call_at_us(clock.now_us, events.append, 'due timer')
+                loop.when_idle().add_done_callback(first_idle)
+                cancelled = loop.when_idle()
+                loop.when_idle().add_done_callback(second_idle)
+                cancelled.cancel()
+                assert await loop.run_due_now(100) is None
+                assert cancelled.cancelled()
                 assert [item for item in events if isinstance(item, int)] == list(
                     range(8, -1, -1)
                 )
                 assert events.index('notification') > events.index('task')
+                assert events.index('due timer') < events.index(('first idle', 0))
+                assert events.index('notification') < events.index(('first idle', 0))
+                assert events[-4:] == [
+                    ('first idle', 0),
+                    'first idle callback',
+                    ('second idle', 100),
+                    'second idle callback',
+                ]
                 assert clock.targets == []
 
             runner.run(exercise())
@@ -197,18 +208,8 @@ def test_work_due_now_includes_a_timer_due_now():
         runner.run(scenario())
 
 
-def test_next_work_is_the_radio_plan_or_the_next_timer():
-    """The Controller next acts at its next timer or its Link Layer's plan.
-
-    Purpose: Verify ``next_work_us`` is the earlier of the plan a radio
-    request gives and the next live timer, never before now; a later call for
-    the same request keeps the plan, and ready work makes it now.
-
-    Expected:
-        - 3000 us with a 3 ms timer and a 5000 us plan; 5000 us once the timer
-          is cancelled, also after a call without a plan; 1000 us, the current
-          time, while a callback is ready.
-    """
+def test_next_work_is_the_idle_waiter_timer_or_radio_plan():
+    """Live idle waiters run now, before the next timer or Link Layer action."""
     clock = Clock()
     clock.now_us = 1_000
     with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(clock)) as runner:
@@ -223,9 +224,9 @@ def test_next_work_is_the_radio_plan_or_the_next_timer():
             assert loop.next_work_us() == 5_000
             assert await loop.run_due_now() is None
             assert loop.next_work_us() == 5_000
-            ready = loop.call_soon(lambda: None)
+            idle = loop.when_idle()
             assert loop.next_work_us() == 1_000
-            ready.cancel()
+            idle.cancel()
             assert loop.next_work_us() == 5_000
 
         runner.run(scenario())

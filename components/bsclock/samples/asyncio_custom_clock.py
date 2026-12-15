@@ -1,14 +1,14 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run integer and asyncio timers on a discrete-event scheduler of your own."""
+"""Run integer and asyncio timers on a custom simulation clock."""
 
 import asyncio
 import functools
 import heapq
 import itertools
 
-from bsclock import SimulationEventLoop
+from bsclock import AsyncioSimulationEventLoop
 
 
 class EventScheduler:
@@ -36,7 +36,7 @@ class EventScheduler:
 
 async def main(scheduler: EventScheduler) -> None:
     loop = asyncio.get_running_loop()
-    assert isinstance(loop, SimulationEventLoop)
+    assert isinstance(loop, AsyncioSimulationEventLoop)
     start_us = loop.now_us
     scheduler.schedule(
         start_us + 3_000, lambda: print(f'Scheduler event at {scheduler.now_us} us')
@@ -52,6 +52,6 @@ async def main(scheduler: EventScheduler) -> None:
 if __name__ == '__main__':
     scheduler = EventScheduler()
     with asyncio.Runner(
-        loop_factory=functools.partial(SimulationEventLoop, scheduler)
+        loop_factory=functools.partial(AsyncioSimulationEventLoop, scheduler)
     ) as runner:
         runner.run(main(scheduler))

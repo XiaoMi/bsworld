@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -218,13 +219,16 @@ def test_update_holds_the_guest_until_it_proceeds_with_a_new_limit(
     calendar, loop, guest
 ) -> None:
     device, peer = socket.socketpair()
+    services = []
     devices = SimpleNamespace(
         read_fds=(device.fileno(),),
         transport_read_fds=(),
         write_fds=(),
+        notification_fds=(),
         has_notifications=False,
         notifications_pending=False,
-        service=lambda readable, writable: None,
+        service=lambda readable, writable: services.append("output"),
+        deliver_input=lambda: services.append("input"),
         flush_notifications=lambda: None,
     )
     try:
@@ -245,6 +249,11 @@ def test_update_holds_the_guest_until_it_proceeds_with_a_new_limit(
         # The guest stays blocked for its ACK, and its devices wait with it.
         assert not select.select([guest.sock], [], [], 0)[0]
         assert device.fileno() not in loop.readers
+        services.clear()
+        calendar.service_guest_output()
+        calendar.deliver_guest_input(_deadline())
+        assert services == []
+        assert device.fileno() not in loop.readers
 
         guest.send(_Op.ACK)
         same_us = guest.send(_Op.UPDATE, 2_300_700)
@@ -264,34 +273,110 @@ def test_update_holds_the_guest_until_it_proceeds_with_a_new_limit(
         peer.close()
 
 
-def test_virtio_notification_after_a_run_waits_for_the_free_limit(
-    calendar, loop, guest
+def test_device_readiness_is_rearmed_after_delivering_input(
+    calendar, loop, guest, failures
 ) -> None:
-    requests = []
-    ready = []
+    device, peer = socket.socketpair()
+    with device, peer:
+        fd = device.fileno()
+        received = []
+        deliveries = []
+        watched_on_ready = []
 
-    def notify():
-        if devices.has_notifications:
-            devices.has_notifications = False
-            devices.notifications_pending = True
-            requests.append(guest.send(_Op.GET))
+        def service(readable, writable):
+            if fd in readable:
+                received.append(device.recv(1024))
+
+        def on_ready():
+            watched_on_ready.append(fd in loop.readers)
+
+        devices = SimpleNamespace(
+            read_fds=(fd,),
+            transport_read_fds=(),
+            write_fds=(),
+            notification_fds=(),
+            has_notifications=False,
+            notifications_pending=False,
+            service=service,
+            deliver_input=lambda: deliveries.append(True),
+            flush_notifications=lambda: None,
+        )
+        guest.send(_Op.WAIT, _WAIT_FOREVER)
+        _connect(calendar, loop, devices, on_ready=on_ready)
+        guest.acks(1)
+
+        for index, payload in enumerate((b"first", b"second"), 1):
+            peer.sendall(payload)
+            assert select.select([fd], [], [], 0)[0] == [fd]
+            loop.readers[fd]()
+            assert calendar.device_service_pending
+            assert fd not in loop.readers
+            assert watched_on_ready == [False] * index
+            assert len(received) == index - 1
+            assert select.select([fd], [], [], 0)[0] == [fd]
+
+            calendar.service_guest_output()
+            assert not calendar.device_service_pending
+            assert len(received) == index
+            assert received[-1] == payload
+            assert not select.select([fd], [], [], 0)[0]
+            assert fd not in loop.readers
+            assert len(deliveries) == index - 1
+
+            calendar.deliver_guest_input(_deadline())
+            assert len(deliveries) == index
+            assert fd in loop.readers
+
+    assert failures == []
+
+
+def test_input_reported_while_reading_output_is_delivered_in_the_input_phase(
+    calendar, loop, guest
+):
+    passes = []
 
     def service(readable, writable):
-        if readable:
-            devices.notifications_pending = False
+        passes.append(calendar.device_service_pending)
+        calendar.devices_changed()
 
     devices = SimpleNamespace(
         read_fds=(),
         transport_read_fds=(),
         write_fds=(),
+        notification_fds=(),
+        has_notifications=False,
+        service=lambda readable, writable: None,
+        deliver_input=lambda: passes.append(calendar.device_service_pending),
+    )
+    guest.send(_Op.WAIT, _WAIT_FOREVER)
+    _connect(calendar, loop, devices)
+    guest.acks(1)
+
+    devices.service = service
+    calendar.service_guest_output()
+    assert calendar.device_service_pending
+    calendar.deliver_guest_input(_deadline())
+    assert not calendar.device_service_pending
+    assert passes == [False, False]
+
+
+def test_virtio_notification_after_a_run_waits_for_the_free_limit(
+    calendar, loop, guest
+) -> None:
+    devices = SimpleNamespace(
+        read_fds=(),
+        transport_read_fds=(),
+        write_fds=(),
+        notification_fds=(),
         has_notifications=False,
         notifications_pending=False,
-        service=service,
-        flush_notifications=notify,
+        service=lambda readable, writable: None,
+        deliver_input=lambda: None,
+        flush_notifications=lambda: setattr(devices, "has_notifications", False),
     )
     guest.send(_Op.REQUEST, 2_000_768)
     guest.send(_Op.WAIT, _WAIT_FOREVER)
-    _connect(calendar, loop, devices, on_ready=lambda: ready.append(True))
+    _connect(calendar, loop, devices)
     guest.acks(2)
 
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
@@ -303,18 +388,78 @@ def test_virtio_notification_after_a_run_waits_for_the_free_limit(
 
     devices.has_notifications = True
     calendar.devices_changed()
-    assert ready == [True]
     # The guest may have run unseen up to its FREE_UNTIL limit, so an
     # interrupt is due no earlier than that.
     assert calendar.next_ns == 2_001_000
-    calendar.service_idle(_deadline())
-    assert requests == []
+    calendar.deliver_guest_input(_deadline())
+    assert devices.has_notifications
 
     loop.now_ns = 2_001_000
-    calendar.service_idle(_deadline())
-    (get,) = requests
-    assert guest.receive() == (_Op.ACK, get, 2_001_000)
+    calendar.deliver_guest_input(_deadline())
+    assert not devices.has_notifications
     assert calendar.next_ns is None
+
+
+def test_notification_ack_services_the_clock_without_receiving_guest_output(
+    calendar, loop, guest, failures
+):
+    device, output_peer = socket.socketpair()
+    notification, notification_peer = socket.socketpair()
+    with device, output_peer, notification, notification_peer:
+        device_fd = device.fileno()
+        notification_fd = notification.fileno()
+        notification_peer.settimeout(2)
+        output = []
+
+        def service(readable, writable):
+            if device_fd in readable:
+                output.append(device.recv(1))
+            if notification_fd in readable:
+                assert notification.recv(1) == b"a"
+                devices.notifications_pending = False
+
+        def notify():
+            if devices.has_notifications:
+                devices.has_notifications = False
+                devices.notifications_pending = True
+                notification.sendall(b"i")
+
+        devices = SimpleNamespace(
+            read_fds=(device_fd, notification_fd),
+            transport_read_fds=(device_fd, notification_fd),
+            write_fds=(),
+            notification_fds=(notification_fd,),
+            has_notifications=False,
+            notifications_pending=False,
+            service=service,
+            deliver_input=lambda: setattr(devices, "has_notifications", True),
+            flush_notifications=notify,
+        )
+        guest.send(_Op.WAIT, _WAIT_FOREVER)
+        _connect(calendar, loop, devices)
+        guest.acks(1)
+
+        def acknowledge_interrupt():
+            assert notification_peer.recv(1) == b"i"
+            output_peer.sendall(b"t")
+            get = guest.send(_Op.GET)
+            assert guest.receive() == (_Op.ACK, get, loop.now_ns)
+            request = guest.send(_Op.REQUEST, loop.now_ns)
+            assert guest.acks(1) == [request]
+            notification_peer.sendall(b"a")
+
+        calendar.service_guest_output()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            acknowledgement = executor.submit(acknowledge_interrupt)
+            calendar.deliver_guest_input(time.monotonic() + 2)
+            acknowledgement.result()
+
+        assert failures == []
+        assert calendar.request_ns == loop.now_ns
+        assert output == []
+        assert device_fd in loop.readers
+        calendar.service_guest_output()
+        assert output == [b"t"]
 
 
 @pytest.mark.parametrize(
@@ -502,9 +647,11 @@ def test_devices_are_serviced_while_the_guest_runs(
         read_fds=(),
         transport_read_fds=(read_fd,),
         write_fds=(),
+        notification_fds=(),
         has_notifications=False,
         notifications_pending=False,
         service=service,
+        deliver_input=lambda: None,
         flush_notifications=lambda: None,
     )
 

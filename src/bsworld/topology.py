@@ -33,7 +33,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import TYPE_CHECKING, TypeVar
 
-from bsclock import SimulationEventLoop
+from bsclock import AsyncioSimulationEventLoop
 
 from .backends.babblesim import BabbleSimBackend
 from .devices.bscontroller import BSController
@@ -75,7 +75,7 @@ class BluetoothTopology:
     _runtime_dir: TemporaryDirectory[str] = field(init=False, repr=False)
     _clock: SimulationClock | None = field(default=None, init=False, repr=False)
     _simulation_thread: Thread | None = field(default=None, init=False, repr=False)
-    _simulation_loop: SimulationEventLoop | None = field(
+    _simulation_loop: AsyncioSimulationEventLoop | None = field(
         default=None, init=False, repr=False
     )
     _main_task: asyncio.Task | None = field(default=None, init=False, repr=False)
@@ -282,7 +282,7 @@ class BluetoothTopology:
     async def run(self, main: Callable[[], Awaitable[T]]) -> T:
         """Run ``main()`` in the simulation thread and return its result.
 
-        ``main()`` runs on a ``SimulationEventLoop`` on the topology clock.
+        ``main()`` runs in an ``AsyncioSimulationEventLoop`` on the topology clock.
         Its idle step is at most ``SIMULATION_MAX_IDLE_STEP_US`` microseconds.
         Open and drive the Hosts inside it. Its exception propagates to the
         caller. A topology runs once.
@@ -315,11 +315,11 @@ class BluetoothTopology:
         try:
             with asyncio.Runner(
                 loop_factory=partial(
-                    SimulationEventLoop, clock, SIMULATION_MAX_IDLE_STEP_US
+                    AsyncioSimulationEventLoop, clock, SIMULATION_MAX_IDLE_STEP_US
                 )
             ) as runner:
                 loop = runner.get_loop()
-                assert isinstance(loop, SimulationEventLoop)
+                assert isinstance(loop, AsyncioSimulationEventLoop)
                 self._simulation_loop = loop
                 value = runner.run(self._run_main(main))
         except BaseException as error:  # noqa: BLE001 - reported to run().

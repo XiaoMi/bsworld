@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0 AND ISC"
 license-files = ["LICENSE", "NOTICE"]
-dependencies = ["bs2g4phy>=0.1.2,<0.2", "bsclock>=0.2.1,<0.3", "cryptography>=44.0.3"]
+dependencies = ["bs2g4phy>=0.1.2,<0.2", "bsclock>=0.3,<0.4", "cryptography>=44.0.3"]
 
 [project.urls]
 Homepage = "https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller"

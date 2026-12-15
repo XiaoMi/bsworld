@@ -67,7 +67,7 @@ scan le
 
 ## Using BSController from Python
 
-Create one `RadioController` per Host and a `bs2g4phy.PhySimulation`, then enter `with RadioSession(simulation, controllers) as session:`. Entry starts the PHY and the Controllers, and exit stops them; both block on wall time. In between, `session.run(main)` runs `main()` on a `SimulationEventLoop` on the session clock, a `bsclock.BabbleSimClock`.
+Create one `RadioController` per Host and a `bs2g4phy.PhySimulation`, then enter `with RadioSession(simulation, controllers) as session:`. Entry starts the PHY and the Controllers, and exit stops them; both block on wall time. In between, `session.run(main)` runs `main()` in a `bsclock.AsyncioSimulationEventLoop` driven by the session's `bsclock.BabbleSimClock`.
 
 Each Host runs in its Controller's thread. `main()` reaches that thread with `await controller.call(function, *args)`, which runs a coroutine on the Controller's loop and returns its result, and `post(function, *args)`, which queues a plain call; there the Host uses `port = await controller.host_port()` and `connection = port.attach(host_sink)`. Send complete H4 packets with `connection.on_packet(packet)` and detach with `connection.close()`. The [Bumble Host samples](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#bumble-host-samples) work this way. To serve a Host in another process, bridge a socket to `host_port()` on the Controller's loop, as [serve.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/serve.py) does. `RadioController(name, public_address='00:00:00:00:00:00', ...)` takes these parameters, all keyword-only after `public_address`.
 

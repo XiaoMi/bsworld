@@ -1,7 +1,7 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Wait for an integer microsecond deadline on a real BabbleSim device clock."""
+"""Run integer and asyncio timers together on a BabbleSim PHY clock."""
 
 import asyncio
 import functools
@@ -10,15 +10,18 @@ from uuid import uuid4
 
 from bs2g4phy import PhySimulation
 
-from bsclock import BabbleSimClock, SimulationEventLoop
+from bsclock import AsyncioSimulationEventLoop, BabbleSimClock
 
 
 async def main() -> None:
     loop = asyncio.get_running_loop()
-    assert isinstance(loop, SimulationEventLoop)
+    assert isinstance(loop, AsyncioSimulationEventLoop)
     print(f'First PHY grant at {loop.now_us} us')
-    await loop.sleep_until_us(loop.now_us + 5_000)
-    print(f'Sleep completed at {loop.now_us} us')
+    integer_wait = asyncio.create_task(loop.sleep_until_us(loop.now_us + 5_000))
+    await asyncio.sleep(0.002)
+    print(f'asyncio.sleep() completed at {loop.now_us} us')
+    await integer_wait
+    print(f'sleep_until_us() completed at {loop.now_us} us')
 
 
 if __name__ == '__main__':
@@ -33,7 +36,7 @@ if __name__ == '__main__':
             simulation.synchronize()
             clock.synchronize()
             with asyncio.Runner(
-                loop_factory=functools.partial(SimulationEventLoop, clock)
+                loop_factory=functools.partial(AsyncioSimulationEventLoop, clock)
             ) as runner:
                 runner.run(main())
         finally:

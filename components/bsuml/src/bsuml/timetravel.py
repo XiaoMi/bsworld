@@ -55,10 +55,11 @@ class GuestDevices(Protocol):
     from outside, such as a peer's socket, belongs in `read_fds` only, so it
     reaches the guest when it next waits instead of during its free run. While
     the guest waits, the calendar watches `read_fds` and `write_fds` in the
-    event loop; while it is held at an UPDATE, nothing services them. A device
-    that has completed a request reports `has_notifications`; the calendar
-    calls `flush_notifications()` when the guest can take the interrupt, and
-    waits while `notifications_pending`.
+    event loop. While it is held at an UPDATE, nothing services them. Use
+    `deliver_input()` to publish data to a waiting guest. A device that has
+    completed a request reports `has_notifications`. The calendar calls
+    `flush_notifications()` when the guest can take the interrupt and services
+    only `notification_fds` while `notifications_pending`.
     """
 
     @property
@@ -71,13 +72,20 @@ class GuestDevices(Protocol):
     def write_fds(self) -> Collection[int]: ...
 
     @property
+    def notification_fds(self) -> Collection[int]: ...
+
+    @property
     def has_notifications(self) -> bool: ...
 
     @property
     def notifications_pending(self) -> bool: ...
 
     def service(self, readable: Collection[int], writable: Collection[int]) -> None:
-        """Handle ready descriptors without advancing simulation time."""
+        """Handle transport and guest output without publishing input to it."""
+        ...
+
+    def deliver_input(self) -> None:
+        """Publish input queued for the guest."""
         ...
 
     def flush_notifications(self) -> None:
@@ -103,8 +111,8 @@ class TimeTravelCalendar:
     with a new limit.
 
     The calendar services the guest's devices while it runs. A device
-    interrupt for a waiting guest makes `next_ns` due; the caller then gives
-    the guest a turn with `service_idle()`.
+    interrupt for a waiting guest makes `next_ns` due. The caller services
+    guest output and delivers input before granting the guest a turn.
     """
 
     def __init__(
@@ -128,6 +136,8 @@ class TimeTravelCalendar:
         self._now_ns: Callable[[], int] = lambda: 0
         self._on_ready: Callable[[], None] | None = None
         self._devices: GuestDevices | None = None
+        self._waiting = False
+        self._device_service_pending = False
         self._readers: set[int] = set()
         self._writers: set[int] = set()
         self._frame = bytearray()
@@ -167,9 +177,9 @@ class TimeTravelCalendar:
         guest process still runs, so a guest that exits during boot fails at
         once instead of at the timeout. devices are serviced while the guest
         runs and watched in loop while it waits; on_ready runs when they have
-        input, so the caller can call `service_idle()`. Simulation time stands
-        still until the guest waits, so it starts at the instant its process
-        was launched, however long the boot takes.
+        input. The watches are rearmed when the caller delivers guest input.
+        Simulation time stands still until the guest waits, so it starts at
+        the instant its process was launched, however long the boot takes.
         """
         if self._server is None:
             raise RuntimeError("time-travel calendar is not listening")
@@ -207,6 +217,8 @@ class TimeTravelCalendar:
             self._writers.clear()
             self._loop = None
         self._devices = None
+        self._waiting = False
+        self._device_service_pending = False
         self._request_ns = None
         if self._conn is not None:
             self._conn.close()
@@ -228,10 +240,17 @@ class TimeTravelCalendar:
             return notification_ns if due_ns is None else min(due_ns, notification_ns)
         return due_ns
 
+    @property
+    def device_service_pending(self) -> bool:
+        """Whether device work was reported since the last phase began."""
+        return self._device_service_pending
+
     def devices_changed(self) -> None:
         """Report device input, such as console input queued by the caller."""
-        if self._loop is not None and self._on_ready is not None:
-            self._on_ready()
+        if self._loop is not None:
+            self._device_service_pending = True
+            if self._on_ready is not None:
+                self._on_ready()
 
     def _notification_ns(self) -> int | None:
         if self._devices is None or not self._devices.has_notifications:
@@ -245,8 +264,13 @@ class TimeTravelCalendar:
         return max(now_ns, self._free_until_ns)
 
     def _watch_devices(self) -> None:
-        if self._devices is not None:
+        if self._waiting and self._devices is not None:
             self._watch(set(self._devices.read_fds), set(self._devices.write_fds))
+
+    def _on_device_ready(self) -> None:
+        # Service the readiness once, even when the caller defers its turn.
+        self._watch(set(), set())
+        self.devices_changed()
 
     def _watch(self, readers: set[int], writers: set[int]) -> None:
         loop = self._loop
@@ -257,13 +281,17 @@ class TimeTravelCalendar:
         for fd in self._writers - writers:
             loop.remove_writer(fd)
         for fd in sorted(readers - self._readers):
-            loop.add_reader(fd, self.devices_changed)
+            loop.add_reader(fd, self._on_device_ready)
         for fd in sorted(writers - self._writers):
-            loop.add_writer(fd, self.devices_changed)
+            loop.add_writer(fd, self._on_device_ready)
         self._readers, self._writers = readers, writers
 
-    def service_idle(self, deadline: float) -> None:
-        """Service device I/O now, and deliver due interrupts to the guest."""
+    def service_guest_output(self) -> None:
+        """Receive ready device traffic from a waiting guest without blocking."""
+        if not self._waiting:
+            return
+        self._device_service_pending = False
+        self._watch(set(), set())
         devices = self._devices
         if devices is None:
             return
@@ -272,6 +300,19 @@ class TimeTravelCalendar:
                 devices.read_fds, devices.write_fds, [], 0
             )
             devices.service(readable, writable)
+        except Exception as exc:
+            self._fail(exc)
+
+    def deliver_guest_input(self, deadline: float) -> None:
+        """Publish input to a waiting guest and settle any interrupts due now."""
+        if not self._waiting:
+            return
+        self._device_service_pending = False
+        devices = self._devices
+        if devices is None:
+            return
+        try:
+            devices.deliver_input()
             now_ns = self._now_ns()
             if self._notification_ns() == now_ns:
                 self._guest_ns = max(self._guest_ns, now_ns)
@@ -285,7 +326,7 @@ class TimeTravelCalendar:
         assert self._devices is not None
         self._devices.flush_notifications()
         while self._devices.notifications_pending:
-            if self._poll(deadline):
+            if self._poll(deadline, notifications_only=True):
                 message = self._read_frame()
                 if message is not None and message[0] != _Op.ACK:
                     self._answer(*message)
@@ -305,6 +346,7 @@ class TimeTravelCalendar:
                 continue
             if op == _Op.WAIT:
                 self._send(_Op.ACK, seq, 0)
+                self._waiting = True
                 self._watch_devices()
                 return None
             if hold and op == _Op.UPDATE:
@@ -364,6 +406,8 @@ class TimeTravelCalendar:
         the guest reports, and the guest stays there until `proceed()`.
         """
         try:
+            self._waiting = False
+            self._watch(set(), set())
             self._run(free_until_ns)
             return self._serve(deadline, hold=True)
         except Exception as exc:
@@ -414,22 +458,28 @@ class TimeTravelCalendar:
         if self._on_failure is not None:
             self._on_failure(exc)
 
-    def _poll(self, deadline: float) -> bool:
+    def _poll(self, deadline: float, *, notifications_only: bool = False) -> bool:
         """Service the guest's backend while waiting for a time-travel frame."""
         assert self._conn is not None
         fd = self._conn.fileno()
         watched = [fd]
         devices = self._devices
+        write_fds: Collection[int] = ()
         if devices is not None:
-            watched.extend(devices.transport_read_fds)
+            write_fds = devices.write_fds
+            if notifications_only:
+                notification_fds = devices.notification_fds
+                watched.extend(notification_fds)
+                write_fds = tuple(fd for fd in write_fds if fd in notification_fds)
+            else:
+                watched.extend(devices.transport_read_fds)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"UML guest did not yield within {UML_TIMEOUT:g} s")
-        readable, writable, _ = select.select(
-            watched, devices.write_fds if devices is not None else [], [], remaining
-        )
+        readable, writable, _ = select.select(watched, write_fds, [], remaining)
         if devices is not None:
-            devices.service(readable, writable)
+            device_readable = [ready_fd for ready_fd in readable if ready_fd != fd]
+            devices.service(device_readable, writable)
         return fd in readable
 
     def _read_frame(self) -> tuple[int, int, int] | None:

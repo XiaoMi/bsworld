@@ -1,26 +1,26 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""An asyncio event loop that runs on a simulation clock."""
+"""Adapt asyncio I/O and tasks to the integer simulation event loop."""
 
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
-from contextvars import Context
+from contextvars import Context, copy_context
+from inspect import iscoroutinefunction
 from math import inf, isinf, isnan
 from typing import Any
 
-from ._asyncio_adapters import (
+from ..clock import MICROSECONDS_PER_SECOND, SimulationClock
+from ..event_loop import DEFAULT_MAX_IDLE_STEP_US, SimulationEventLoop
+from ._dispatch import (
     _AsyncioTimerHandle,
     _SimulationHandle,
     _SimulationSelector,
+    _TimerDispatch,
 )
-from ._timers import SimulationTimers
-from .clock import MICROSECONDS_PER_SECOND, SimulationClock
-
-# Maximum idle simulation step; implementation policy in microseconds.
-DEFAULT_MAX_IDLE_STEP_US = 1000
 
 
 def _delay_us(seconds: float) -> int:
@@ -45,7 +45,7 @@ def _deadline_us(when: float) -> int:
     return -(-numerator * MICROSECONDS_PER_SECOND // denominator)
 
 
-class SimulationEventLoop(asyncio.SelectorEventLoop):
+class AsyncioSimulationEventLoop(asyncio.SelectorEventLoop):
     """An asyncio event loop whose time is `clock` for its whole life.
 
     Create the loop once the clock is ready to grant time, and close it before
@@ -54,75 +54,87 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
     while the clock can still advance: if the clock raises, the error propagates
     and the loop keeps using that clock.
 
-    When nothing is ready at the current time, the loop calls `idle()`, which
-    advances the clock by up to `max_idle_step_us`. Subclasses that pass
-    simulation time another way override `idle()`, using `idle_step_us()` and
-    `io_fileno()`.
+    When no work is ready, the loop wakes one `when_idle()` waiter at the
+    current tick. With no idle waiters it calls `idle()`, which advances the
+    clock by up to `max_idle_step_us`. Subclasses that pass simulation time
+    another way override `idle()`, using `idle_step_us()` and `io_fileno()`.
     """
 
     def __init__(
         self, clock: SimulationClock, max_idle_step_us: int = DEFAULT_MAX_IDLE_STEP_US
     ):
-        self._clock = clock
-        self._max_idle_step_us = max_idle_step_us
-        self._simulation_timers = SimulationTimers[asyncio.Handle]()
-        self._simulation_selector = _SimulationSelector(self._on_idle)
+        self._idle_waiters: deque[asyncio.Future[None]] = deque()
+        self._simulation_selector = _SimulationSelector(
+            self._on_idle, self._enqueue_due_timers
+        )
         super().__init__(selector=self._simulation_selector)
-        if type(max_idle_step_us) is not int or max_idle_step_us <= 0:
-            self.close()
-            raise ValueError('max_idle_step_us must be a positive integer')
+        try:
+            self._simulation = SimulationEventLoop(clock, max_idle_step_us)
+        except ValueError:
+            super().close()
+            raise
 
     def close(self) -> None:
         super().close()
-        self._simulation_timers.clear()
+        self._idle_waiters.clear()
+        self._simulation.clear()
 
-    def _on_idle(self) -> None:
-        deadline_us = self._next_timer_us()
+    def _on_idle(self) -> bool:
+        """Handle an empty poll and report whether to poll for more I/O."""
+        deadline_us = self.next_deadline_us()
         now_us = self.now_us
-        if deadline_us is None:
-            self.idle(None)
-        elif deadline_us > now_us:
-            self.idle((deadline_us - now_us) / MICROSECONDS_PER_SECOND)
+        if deadline_us is not None and deadline_us <= now_us:
+            return False
+        if self._dispatch_idle_work():
+            return False
+        self.idle(None if deadline_us is None else deadline_us - now_us)
+        return True
 
-    def _process_events(self, event_list) -> None:
-        super()._process_events(event_list)
-        self._ready.extend(self._simulation_timers.pop_due(self.now_us))
+    def _dispatch_idle_work(self) -> bool:
+        """Wake one waiter and report whether work was scheduled at this tick."""
+        while self._idle_waiters:
+            waiter = self._idle_waiters.popleft()
+            if not waiter.done():
+                waiter.set_result(None)
+                return True
+        return False
 
-    def _next_timer_us(self) -> int | None:
+    def _enqueue_due_timers(self) -> None:
+        self._simulation.run_due(now_us=self.now_us)
+
+    def next_deadline_us(self) -> int | None:
         """Earliest pending timer tick."""
-        return self._simulation_timers.next_deadline_us()
+        return self._simulation.next_deadline_us()
 
-    def _next_callback_us(self) -> int | None:
-        """Current tick if a callback is ready, otherwise the next timer tick."""
-        if any(not handle.cancelled() for handle in self._ready):
-            return self.now_us
-        return self._next_timer_us()
+    def when_idle(self) -> asyncio.Future[None]:
+        """Complete once current callbacks, due timers and polled I/O drain.
 
-    def idle(self, timeout: float | None) -> None:
+        An empty I/O poll marks the cutoff. I/O that arrives after it is
+        polled on the next iteration. Waiters complete one at a time in order
+        of registration. Cancel the future to remove it from consideration.
+        """
+        if self.is_closed():
+            raise RuntimeError('Event loop is closed')
+        waiter = self.create_future()
+        self._idle_waiters.append(waiter)
+        return waiter
+
+    def has_idle_waiters(self) -> bool:
+        """Return whether anyone is still waiting for an idle turn."""
+        return any(not waiter.done() for waiter in self._idle_waiters)
+
+    def idle(self, timeout_us: int | None) -> None:
         """Let simulation time pass while nothing is ready at the current time.
 
-        `timeout` is the remaining time to the next timer in seconds, or None
-        without a timer. Advance the clock by `idle_step_us(timeout)`. I/O
+        `timeout_us` is the remaining time to the next timer in microseconds,
+        or None without a timer. Advance the clock by `idle_step_us(timeout_us)`. I/O
         that becomes ready meanwhile is handled once this returns.
         """
-        step_us = self.idle_step_us(timeout)
-        if step_us == 0:
-            # A timer is due now. The loop will dispatch it after the poll.
-            return
-        before = self.now_us
-        if self._clock.advance_to_us(before + step_us) <= before:
-            raise RuntimeError('simulation clock did not advance')
+        self._simulation.idle(timeout_us, now_us=self.now_us)
 
-    def idle_step_us(self, timeout: float | None) -> int:
+    def idle_step_us(self, timeout_us: int | None) -> int:
         """The bounded idle step, cut at the next timer or a supplied timeout."""
-        step_us = self._max_idle_step_us
-        deadline_us = self._next_timer_us()
-        if deadline_us is not None:
-            step_us = min(step_us, max(0, deadline_us - self.now_us))
-        # Quantize a float timeout only when it can shorten the integer step.
-        if timeout is not None and not timeout >= step_us / MICROSECONDS_PER_SECOND:
-            step_us = min(step_us, _delay_us(timeout))
-        return step_us
+        return self._simulation.idle_step_us(timeout_us, now_us=self.now_us)
 
     def io_fileno(self) -> int:
         """A descriptor that is readable while the loop has I/O ready.
@@ -144,27 +156,43 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
     @property
     def clock(self) -> SimulationClock:
         """The simulation clock this loop runs on."""
-        return self._clock
+        return self._simulation.clock
 
     @property
     def max_idle_step_us(self) -> int:
         """The maximum idle simulation step in microseconds."""
-        return self._max_idle_step_us
+        return self._simulation.max_idle_step_us
 
     @property
     def now_us(self) -> int:
         """The loop's simulation time in microseconds: `clock.now_us`."""
-        return self._clock.now_us
+        return self._simulation.now_us
 
     def time(self) -> float:
         """Return `now_us` in seconds."""
         return self.now_us / MICROSECONDS_PER_SECOND
 
     def _check_timer_callback(self, callback: Callable[..., Any], method: str) -> None:
-        self._check_closed()
-        if self.get_debug():
-            self._check_thread()
-            self._check_callback(callback, method)
+        if self.is_closed():
+            raise RuntimeError('Event loop is closed')
+        if not self.get_debug():
+            return
+        if self.is_running():
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is not self:
+                raise RuntimeError(
+                    'Non-thread-safe operation invoked on an event loop other '
+                    'than the current one'
+                )
+        if asyncio.iscoroutine(callback) or iscoroutinefunction(callback):
+            raise TypeError(f'coroutines cannot be used with {method}()')
+        if not callable(callback):
+            raise TypeError(
+                f'a callable object was expected by {method}(), got {callback!r}'
+            )
 
     def _schedule_asyncio_timer(
         self,
@@ -174,12 +202,28 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
         args: tuple[Any, ...],
         context: Context | None,
     ) -> asyncio.TimerHandle:
+        if context is None:
+            context = copy_context()
         handle = _AsyncioTimerHandle(when, callback, args, self, context)
-        if handle._source_traceback:
-            del handle._source_traceback[-2:]
-        if deadline_us is not None:
-            self._simulation_timers.schedule(deadline_us, handle)
+        handle._dispatch = (
+            self._register_timer(deadline_us, callback, args, context)
+            if deadline_us is not None
+            else None
+        )
         return handle
+
+    def _register_timer(
+        self,
+        deadline_us: int,
+        callback: Callable[..., Any],
+        args: tuple[Any, ...],
+        context: Context,
+    ) -> _TimerDispatch:
+        dispatch = _TimerDispatch()
+        dispatch.handle = self._simulation.call_at_us(
+            deadline_us, dispatch.enqueue, self, callback, args, context
+        )
+        return dispatch
 
     def call_at(
         self,
@@ -229,12 +273,10 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
     ) -> asyncio.Handle:
         """Schedule a callback at an absolute integer simulation microsecond."""
         self._check_timer_callback(callback, 'call_at_us')
-        if type(deadline_us) is not int:
-            raise TypeError('deadline_us must be an integer')
+        if context is None:
+            context = copy_context()
         handle = _SimulationHandle(callback, args, self, context)
-        if handle._source_traceback:
-            del handle._source_traceback[-1]
-        self._simulation_timers.schedule(deadline_us, handle)
+        handle._dispatch = self._register_timer(deadline_us, callback, args, context)
         return handle
 
     async def sleep_until_us(self, deadline_us: int) -> None:

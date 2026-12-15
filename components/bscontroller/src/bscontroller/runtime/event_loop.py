@@ -10,17 +10,17 @@ import select
 
 from bsclock import (
     DEFAULT_MAX_IDLE_STEP_US,
+    AsyncioSimulationEventLoop,
     SimulationClock,
-    SimulationEventLoop,
 )
 
 __all__ = ['ControllerEventLoop']
 
 
-class ControllerEventLoop(SimulationEventLoop):
-    """A ``SimulationEventLoop`` on a Controller's radio time.
+class ControllerEventLoop(AsyncioSimulationEventLoop):
+    """An ``AsyncioSimulationEventLoop`` on a Controller's radio time.
 
-    Like any ``SimulationEventLoop``, the loop blocks for a PHY grant when
+    Like any ``AsyncioSimulationEventLoop``, the loop blocks for a PHY grant when
     nothing is ready. The radio's own PHY I/O blocks the thread too, so no
     simulation time passes while the PHY works.
 
@@ -32,8 +32,8 @@ class ControllerEventLoop(SimulationEventLoop):
     Controller at once, and the radio checks right after it whether its role
     still wants the request.
 
-    ``next_work_us()`` tells when the Controller can next act: at the next
-    timer, or when its Link Layer runs again, as the radio's request plans.
+    ``when_idle()`` marks the point at which ready work at the current tick
+    has drained. ``next_work_us()`` gives the next action at that point.
     """
 
     def __init__(
@@ -78,31 +78,34 @@ class ControllerEventLoop(SimulationEventLoop):
                 self._waiting = None
 
     def next_work_us(self) -> int:
-        """The earliest time the Controller can next act: now with work
-        ready, else the next timer or when the Link Layer runs again, and no
-        earlier than now."""
-        deadline_us = self._next_callback_us()
+        """At idle, the next idle waiter, timer, or Link Layer action."""
+        if self.has_idle_waiters():
+            return self.now_us
+        deadline_us = self.next_deadline_us()
         if deadline_us is None:
             return max(self.now_us, self._plan_us)
         return max(self.now_us, min(self._plan_us, deadline_us))
 
-    def idle(self, timeout: float | None) -> None:
-        """Return to a ``run_due_now()`` caller once no timer is due now.
+    def _dispatch_idle_work(self) -> bool:
+        """Let a pending PHY request proceed after idle waiters have run."""
+        if super()._dispatch_idle_work():
+            return True
+        if self._shutdown_time_us is not None or self._waiting is None:
+            return False
+        self._waiting.set_result(self.next_deadline_us())
+        self._waiting = None
+        return True
 
-        Otherwise pass time as usual, up to the next timer. After ``finish()``,
-        advance ``now_us`` without a PHY grant, or wait on wall time for I/O
+    def idle(self, timeout_us: int | None) -> None:
+        """Advance simulation time by up to the next timer.
+
+        After ``finish()``, advance ``now_us`` without a PHY grant or wait for I/O
         when no timer is pending.
         """
         if self._shutdown_time_us is not None:
-            if self._next_timer_us() is None and timeout is None:
+            if self.next_deadline_us() is None and timeout_us is None:
                 select.select([self.io_fileno()], [], [])
             else:
-                self._shutdown_time_us += self.idle_step_us(timeout)
+                self._shutdown_time_us += self.idle_step_us(timeout_us)
             return
-        if self._waiting is not None:
-            deadline_us = self._next_timer_us()
-            if deadline_us is None or deadline_us > self.now_us:
-                self._waiting.set_result(deadline_us)
-                self._waiting = None
-                return
-        super().idle(timeout)
+        super().idle(timeout_us)
