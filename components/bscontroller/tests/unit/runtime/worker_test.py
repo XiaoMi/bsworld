@@ -16,7 +16,7 @@ from unittest.mock import Mock
 
 import pytest
 from bs2g4phy import PhyEndpoint
-from bsclock import SimulationEventLoop
+from bsclock import AsyncioSimulationEventLoop
 
 from bscontroller import HostPort
 from bscontroller.config import ControllerConfig
@@ -277,7 +277,9 @@ def test_worker_reads_its_inbox_at_each_multiple_of_the_period(start_us):
         await done
         task.cancel()
 
-    with asyncio.Runner(loop_factory=lambda: SimulationEventLoop(Clock(), 10_000)) as r:
+    with asyncio.Runner(
+        loop_factory=lambda: AsyncioSimulationEventLoop(Clock(), 10_000)
+    ) as r:
         r.run(poll())
     assert reads == [first_sync + 3, first_sync + period, first_sync + 2 * period]
 

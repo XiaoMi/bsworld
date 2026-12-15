@@ -113,7 +113,11 @@ jobs:
           "$check" -m pip check
           "$check" - <<'PY'
           from bs2g4phy import PhySimulation
-          from bsclock import BabbleSimClock, SimulationEventLoop
+          from bsclock import (
+              AsyncioSimulationEventLoop,
+              BabbleSimClock,
+              SimulationEventLoop,
+          )
           from bscontroller import RadioController, RadioSession
           import bsuml
           PY

@@ -73,6 +73,7 @@ async def model_guest(tmp_path, unit_env, monkeypatch):
 
     class Calendar:
         request_ns = next_ns = None
+        device_service_pending = False
 
         def __init__(self, path, *, on_failure, wall_clock_start):
             self.path = path
@@ -87,6 +88,7 @@ async def model_guest(tmp_path, unit_env, monkeypatch):
             events.append("connect")
 
         def devices_changed(self):
+            self.device_service_pending = True
             events.append("input ready")
 
         def close(self):

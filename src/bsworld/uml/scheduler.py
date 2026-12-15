@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from bsuml.timetravel import UML_TIMEOUT
@@ -29,6 +30,10 @@ class TimeTravelScheduler:
     the guest runs, so PHY devices do not run and act again only at the next
     microsecond.
 
+    A waiting guest's output goes to the Controller first. The loop then
+    drains ready work at that tick before sending input to the guest and
+    granting its turn. The PHY request and clock advance wait until then.
+
     FREE_UNTIL, how far the guest may run on its own, is therefore at least
     the end of that microsecond. It reaches on to the loop's
     ``next_work_us()``, since the Controller does not act before then. The
@@ -43,9 +48,9 @@ class TimeTravelScheduler:
     def __init__(self, loop: ControllerEventLoop, calendar: TimeTravelCalendar) -> None:
         self.loop = loop
         self.calendar = calendar
-        self._timer: asyncio.Handle | None = None
+        self._turn_handle: asyncio.Handle | asyncio.Future[None] | None = None
         self._due_us: int | None = None
-        self._running = False
+        self._turn_active = False
         self._stopped = False
 
     def now_ns(self) -> int:
@@ -53,69 +58,72 @@ class TimeTravelScheduler:
         return self.loop.now_us * _NS_PER_US
 
     def start(self) -> None:
-        """Schedule the connected guest, and run it at once if it is due."""
+        """Schedule the connected guest's first turn."""
         self._arm()
-        if self._due_us == self.loop.now_us:
-            self._turn()
 
     def stop(self) -> None:
         self._stopped = True
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        if self._turn_handle is not None:
+            if not self.loop.is_closed():
+                self._turn_handle.cancel()
+            self._turn_handle = None
 
     def io_ready(self) -> None:
         """Give the guest a turn now to handle ready device I/O."""
-        self._arm(now=True)
+        self._arm()
 
-    def _arm(self, *, now: bool = False) -> None:
-        if self._running or self._stopped or self.loop.is_closed():
+    def _arm(self) -> None:
+        if self._turn_active or self._stopped or self.loop.is_closed():
             return
-        next_ns = self.calendar.next_ns
-        due_us = (
-            self.loop.now_us
-            if now
-            else None
-            if next_ns is None
-            else next_ns // _NS_PER_US
-        )
+        if self.calendar.device_service_pending:
+            due_us = self.loop.now_us
+        else:
+            next_ns = self.calendar.next_ns
+            due_us = None if next_ns is None else next_ns // _NS_PER_US
         if due_us == self._due_us:
             return
-        if self._timer is not None:
-            self._timer.cancel()
+        if self._turn_handle is not None:
+            self._turn_handle.cancel()
         self._due_us = due_us
-        self._timer = (
+        self._turn_handle = (
             None if due_us is None else self.loop.call_at_us(due_us, self._turn)
         )
 
     def _turn(self) -> None:
-        if self._timer is not None:
-            self._timer.cancel()
         self._due_us = None
-        self._running = True
-        self._run(None)
+        self._turn_active = True
+        self.calendar.service_guest_output()
+        self._wait_for_idle(self._run, None)
+
+    def _wait_for_idle(self, callback: Callable[..., None], *args: int | None) -> None:
+        def run_when_idle(ready: asyncio.Future[None]) -> None:
+            if ready is self._turn_handle and not ready.cancelled():
+                self._turn_handle = None
+                callback(*args)
+
+        ready = self._turn_handle = self.loop.when_idle()
+        ready.add_done_callback(run_when_idle)
 
     def _run(self, update_ns: int | None) -> None:
         """Run the guest in this microsecond, from the UPDATE at ``update_ns``
         it is held at, if any."""
-        self._timer = None
         deadline = time.monotonic() + UML_TIMEOUT
         now_us = self.loop.now_us
         end_ns = (now_us + 1) * _NS_PER_US
-        while True:
-            if update_ns is None:
-                self.calendar.service_idle(deadline)
-                request_ns = self.calendar.request_ns
-                if request_ns is None or request_ns // _NS_PER_US > now_us:
-                    break
+        if update_ns is None:
+            self.calendar.deliver_guest_input(deadline)
+            request_ns = self.calendar.request_ns
+            if request_ns is not None and request_ns // _NS_PER_US <= now_us:
                 free_until_ns = max(end_ns, self.loop.next_work_us() * _NS_PER_US)
                 update_ns = self.calendar.resume(free_until_ns, deadline)
-            elif (update_us := update_ns // _NS_PER_US) > now_us:
-                self._timer = self.loop.call_at_us(update_us, self._run, update_ns)
+        while update_ns is not None:
+            if (update_us := update_ns // _NS_PER_US) > now_us:
+                self._turn_handle = self.loop.call_at_us(
+                    update_us, self._wait_for_idle, self._run, update_ns
+                )
                 return
-            else:
-                update_ns = self.calendar.proceed(end_ns, deadline)
-        self._running = False
+            update_ns = self.calendar.proceed(end_ns, deadline)
+        self._turn_active = False
         self._arm()
 
 

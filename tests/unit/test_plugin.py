@@ -34,7 +34,7 @@ def test_xdist_workers_share_a_run_and_isolate_test_artifacts(pytester, monkeypa
             import asyncio
 
             import pytest
-            from bsclock import SimulationEventLoop
+            from bsclock import AsyncioSimulationEventLoop
 
             @pytest.mark.asyncio
             @pytest.mark.parametrize("label", ["a/b", "a:b"])
@@ -42,7 +42,7 @@ def test_xdist_workers_share_a_run_and_isolate_test_artifacts(pytester, monkeypa
                 assert topo.env is bsworld_env
                 # The test itself runs on wall time; topo.run() simulates.
                 loop = asyncio.get_running_loop()
-                assert not isinstance(loop, SimulationEventLoop)
+                assert not isinstance(loop, AsyncioSimulationEventLoop)
                 marker = topo.test_log_dir / "identity"
                 marker.write_text("\\n".join((worker_id, topo.sim_id, label)))
 

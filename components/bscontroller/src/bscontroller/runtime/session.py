@@ -13,7 +13,7 @@ from traceback import format_exception
 from typing import Any, TypeVar
 
 from bs2g4phy import PhyEndpoint, PhySimulation
-from bsclock import BabbleSimClock, SimulationEventLoop
+from bsclock import AsyncioSimulationEventLoop, BabbleSimClock
 
 from bscontroller.runtime.worker import DEFAULT_INBOX_POLL_US, RadioController
 
@@ -95,7 +95,7 @@ class RadioSession:
         *,
         max_idle_step_us: int = DEFAULT_INBOX_POLL_US,
     ) -> T:
-        """Run ``main()`` on a ``SimulationEventLoop`` on the session clock.
+        """Run ``main()`` in an ``AsyncioSimulationEventLoop`` on the session clock.
 
         ``max_idle_step_us`` caps how far the clock can advance between polls
         for messages and I/O when no timer is due sooner. It defaults to the
@@ -103,7 +103,7 @@ class RadioSession:
         """
         if not self._running:
             raise RuntimeError('the radio session is not running')
-        factory = partial(SimulationEventLoop, self.clock, max_idle_step_us)
+        factory = partial(AsyncioSimulationEventLoop, self.clock, max_idle_step_us)
         with asyncio.Runner(loop_factory=factory) as runner:
             return runner.run(main())
 

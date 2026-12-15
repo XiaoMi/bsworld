@@ -106,6 +106,14 @@ class GuestVirtio:
         return (*self._bluetooth.write_fds, *self._console.write_fds)
 
     @property
+    def notification_fds(self) -> tuple[int, ...]:
+        return tuple(
+            fd
+            for fd in (self._bluetooth.notification_fd, self._console.notification_fd)
+            if fd is not None
+        )
+
+    @property
     def has_notifications(self) -> bool:
         return self._bluetooth.has_notifications or self._console.has_notifications
 
@@ -122,10 +130,9 @@ class GuestVirtio:
 
     def write_console(self, payload: bytes) -> None:
         self._console_input.extend(payload)
-        self._fill_console()
 
     def service(self, readable: Collection[int], writable: Collection[int]) -> None:
-        """Drain ready I/O without advancing simulation time."""
+        """Service the transport and drain output from the guest."""
         if self._log.read_fd in readable:
             self._log.drain()
         bt_kicks = self._bluetooth.service(readable, writable)
@@ -134,10 +141,11 @@ class GuestVirtio:
         console_kicks = self._console.service(readable, writable)
         if _CONSOLE_TX in console_kicks:
             self._drain_console()
-        if self._hci_input:
-            self._fill_bluetooth()
-        if self._console_input:
-            self._fill_console()
+
+    def deliver_input(self) -> None:
+        """Fill the waiting guest's posted receive buffers."""
+        self._fill_bluetooth()
+        self._fill_console()
 
     def on_packet(self, packet: bytes) -> None:
         """Queue a complete H4 packet from the Controller and wake the guest."""

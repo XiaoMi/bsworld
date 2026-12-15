@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 from bs2g4phy import PhySimulation
-from bsclock import SimulationEventLoop
+from bsclock import AsyncioSimulationEventLoop
 
 from bscontroller.runtime.session import RadioSession
 
@@ -90,7 +90,7 @@ def test_session_runs_the_host_on_its_clock(simulation):
 
     async def main():
         loop = asyncio.get_running_loop()
-        assert isinstance(loop, SimulationEventLoop)
+        assert isinstance(loop, AsyncioSimulationEventLoop)
         assert loop.clock is session.clock and loop.max_idle_step_us == 250
         await asyncio.sleep(0.001)
         return session.clock.now_us

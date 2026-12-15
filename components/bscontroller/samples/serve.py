@@ -31,7 +31,7 @@ from functools import partial
 from pathlib import Path
 
 from bs2g4phy import ChannelAttenuation, PhySimulation
-from bsclock import MICROSECONDS_PER_SECOND, SimulationClock, SimulationEventLoop
+from bsclock import MICROSECONDS_PER_SECOND, AsyncioSimulationEventLoop, SimulationClock
 
 from bscontroller import EllisysCapture, HostPort, RadioController, RadioSession
 from bscontroller.capture_time import UNIX_EPOCH, capture_start_us
@@ -162,8 +162,8 @@ class H4Server:
             self.finished.exception()
 
 
-class RealtimeEventLoop(SimulationEventLoop):
-    """A ``SimulationEventLoop`` that keeps simulation time at wall-clock time.
+class RealtimeEventLoop(AsyncioSimulationEventLoop):
+    """An asyncio event loop that keeps simulation time at wall-clock time.
 
     Its ``idle()`` first waits until wall-clock time reaches the idle step's
     target; I/O that becomes ready meanwhile is handled at the current
@@ -176,11 +176,11 @@ class RealtimeEventLoop(SimulationEventLoop):
         # Wall-clock time paired with a simulation time; set at the first step.
         self._origin: tuple[float, int] | None = None
 
-    def idle(self, timeout: float | None) -> None:
-        step_us = self.idle_step_us(timeout)
+    def idle(self, timeout_us: int | None) -> None:
+        step_us = self.idle_step_us(timeout_us)
         if step_us and self._wait_for_wall_clock(self.clock.now_us + step_us):
             return
-        super().idle(timeout)
+        super().idle(timeout_us)
 
     def _wait_for_wall_clock(self, target_us: int) -> bool:
         """Wait until wall-clock time reaches ``target_us``; True if I/O is first."""
@@ -252,7 +252,7 @@ def serve(args, capture, *, wall_clock_start: datetime) -> None:
         log_dir=args.log_dir,
         channel=ChannelAttenuation(default_attenuation_db=45),
     )
-    loop = RealtimeEventLoop if args.realtime else SimulationEventLoop
+    loop = RealtimeEventLoop if args.realtime else AsyncioSimulationEventLoop
     with ExitStack() as sockets:
         # Hosts may connect while the PHY starts; the backlog keeps them.
         listeners = [sockets.enter_context(listening(path)) for path in args.hci_socket]

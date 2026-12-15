@@ -180,6 +180,11 @@ class VhostUserBackend:
         return bool(self._interrupts)
 
     @property
+    def notification_fd(self) -> int | None:
+        """The separate socket used for interrupt requests and acknowledgments."""
+        return self._calls.fileno() if self._calls is not None else None
+
+    @property
     def notifications_pending(self) -> bool:
         """A queued call still needs to be sent or acknowledged by UML."""
         return self._calling or bool(self._pending_calls)

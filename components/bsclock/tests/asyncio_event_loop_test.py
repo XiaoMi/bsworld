@@ -16,8 +16,8 @@ from weakref import ref
 
 import pytest
 
-from bsclock import MICROSECONDS_PER_SECOND, SimulationEventLoop
-from bsclock._asyncio_adapters import _SimulationSelector
+from bsclock import MICROSECONDS_PER_SECOND, AsyncioSimulationEventLoop
+from bsclock.asyncio_adapter._dispatch import _SimulationSelector
 
 
 class Clock:
@@ -51,7 +51,7 @@ def test_event_loop_sleep_timeout_and_socket_use_standard_asyncio():
     """
     clock = Clock()
     with asyncio.Runner(
-        loop_factory=functools.partial(SimulationEventLoop, clock)
+        loop_factory=functools.partial(AsyncioSimulationEventLoop, clock)
     ) as runner:
         loop = runner.get_loop()
         assert loop.clock is clock
@@ -96,12 +96,12 @@ def test_subclass_idle_can_run_work_before_the_next_timer():
     clock = Clock()
     observed = []
 
-    class Loop(SimulationEventLoop):
-        def idle(self, timeout):
+    class Loop(AsyncioSimulationEventLoop):
+        def idle(self, timeout_us):
             if not observed:
-                self.call_soon(observed.append, (clock.now_us, round(timeout * 1e6)))
+                self.call_soon(observed.append, (clock.now_us, timeout_us))
                 return
-            super().idle(timeout)
+            super().idle(timeout_us)
 
     async def exercise():
         await asyncio.sleep(0.0005)
@@ -125,7 +125,7 @@ def test_io_fileno_is_readable_while_the_loop_has_io_ready():
     reader, writer = socket.socketpair()
     try:
         with asyncio.Runner(
-            loop_factory=functools.partial(SimulationEventLoop, Clock())
+            loop_factory=functools.partial(AsyncioSimulationEventLoop, Clock())
         ) as runner:
             loop = runner.get_loop()
 
@@ -151,14 +151,14 @@ def test_io_fileno_is_readable_while_the_loop_has_io_ready():
 def test_due_timer_uses_overridden_time_and_does_not_enter_subclass_idle():
     clock = Clock()
 
-    class Loop(SimulationEventLoop):
+    class Loop(AsyncioSimulationEventLoop):
         ahead_us = 0
 
         @property
         def now_us(self):
             return self.clock.now_us + self.ahead_us
 
-        def idle(self, timeout):
+        def idle(self, timeout_us):
             pytest.fail('a due integer timer must run before entering idle')
 
     with asyncio.Runner(loop_factory=lambda: Loop(clock)) as runner:
@@ -174,31 +174,31 @@ def test_due_timer_uses_overridden_time_and_does_not_enter_subclass_idle():
 
 
 @pytest.mark.parametrize(
-    'timeout,step_us',
+    'timeout_us,step_us',
     [
         (None, 1000),
-        (0.002, 1000),
-        (0.000002, 2),
+        (2_000, 1_000),
+        (2, 2),
         (0, 0),
     ],
 )
-def test_idle_advances_bounded_simulation_time(timeout, step_us):
+def test_idle_advances_bounded_simulation_time(timeout_us, step_us):
     """An idle loop advances simulation time by the bounded step.
 
-    Purpose: Verify ``idle_step_us`` is the max step cut at a shorter timeout
-    rounded to whole microseconds, and that the default ``idle`` advances the
-    clock by it, so idle waits move simulation time deterministically.
+    Purpose: Verify ``idle_step_us`` is the max step cut at a shorter
+    integer-microsecond timeout, and that the default ``idle`` advances the
+    clock by it.
 
     Expected:
-        - ``idle_step_us`` is the full step for None/large, the rounded
-          microseconds otherwise, and 0 for a timer due now.
+        - ``idle_step_us`` is the full step for None or large timeouts, the
+          integer timeout otherwise, and 0 for a timer due now.
         - The clock advanced once by that step, or not at all for 0.
     """
     clock = Clock()
-    loop = SimulationEventLoop(clock, 1000)
+    loop = AsyncioSimulationEventLoop(clock, 1000)
     try:
-        assert loop.idle_step_us(timeout) == step_us
-        loop.idle(timeout)
+        assert loop.idle_step_us(timeout_us) == step_us
+        loop.idle(timeout_us)
     finally:
         loop.close()
     assert clock.targets == ([step_us] if step_us else [])
@@ -210,7 +210,7 @@ def test_uses_simulation_time_is_a_read_only_marker():
     Purpose: Verify ``uses_simulation_time`` is True and read-only on a
     simulation loop, and that a ``getattr`` probe is False on a plain loop.
     """
-    loop = SimulationEventLoop(Clock())
+    loop = AsyncioSimulationEventLoop(Clock())
     plain = asyncio.new_event_loop()
     try:
         assert loop.uses_simulation_time is True
@@ -242,7 +242,8 @@ def test_selector_hands_idle_time_to_the_loop_only_when_nothing_is_ready():
     """
     reader, writer = socket.socketpair()
     idle = Mock()
-    selector = _SimulationSelector(idle)
+    enqueue_due = Mock()
+    selector = _SimulationSelector(idle, enqueue_due)
     try:
         ready = [
             (selector.register(reader, selectors.EVENT_READ), selectors.EVENT_READ)
@@ -253,20 +254,122 @@ def test_selector_hands_idle_time_to_the_loop_only_when_nothing_is_ready():
         assert selector.select(0) == []
         assert selector.select(-1) == []
         idle.assert_not_called()
-        idle.side_effect = lambda: writer.send(b'x')
+
+        def advance():
+            writer.sendall(b'x')
+            return True
+
+        idle.side_effect = advance
         assert selector.select(0.25) == ready
         idle.assert_called_once_with()
+        assert enqueue_due.call_count == 4
     finally:
         selector.close()
         reader.close()
         writer.close()
 
 
+def test_idle_waiter_uses_the_initial_io_poll_as_its_cutoff(monkeypatch):
+    clock = Clock()
+    observed = []
+    inject_after_poll = False
+    sent_late_io = False
+    poll = selectors.DefaultSelector.select
+
+    def poll_with_late_io(selector, timeout):
+        nonlocal inject_after_poll, sent_late_io
+        ready = poll(selector, timeout)
+        if inject_after_poll and not ready:
+            inject_after_poll = False
+            sent_late_io = True
+            writer.sendall(b'l')
+            observed.append('late I/O arrives')
+        elif sent_late_io and any(key.fileobj is reader for key, _ in ready):
+            observed.append('late I/O polled')
+        return ready
+
+    monkeypatch.setattr(selectors.DefaultSelector, 'select', poll_with_late_io)
+    reader, writer = socket.socketpair()
+    with (
+        reader,
+        writer,
+        asyncio.Runner(
+            loop_factory=functools.partial(AsyncioSimulationEventLoop, clock)
+        ) as runner,
+    ):
+        loop = runner.get_loop()
+        finished = loop.create_future()
+
+        def on_readable():
+            nonlocal inject_after_poll
+            if reader.recv(1) == b'e':
+                observed.append('ready I/O')
+                inject_after_poll = True
+            else:
+                observed.append('late I/O')
+                loop.remove_reader(reader)
+                finished.set_result(None)
+
+        loop.add_reader(reader, on_readable)
+        writer.sendall(b'e')
+        loop.when_idle().add_done_callback(lambda _: observed.append('idle'))
+        loop.run_until_complete(finished)
+
+    assert observed == [
+        'ready I/O',
+        'late I/O arrives',
+        'idle',
+        'late I/O polled',
+        'late I/O',
+    ]
+    assert clock.targets == []
+
+
+@pytest.mark.parametrize('deadline_us', [0, 1], ids=['now', 'after-grant'])
+def test_due_timer_precedes_io_from_the_same_poll(deadline_us):
+    reader, writer = socket.socketpair()
+
+    class SocketClock(Clock):
+        def advance_to_us(self, target_us):
+            granted = super().advance_to_us(target_us)
+            writer.sendall(b'x')
+            return granted
+
+    clock = SocketClock()
+    observed = []
+    with (
+        reader,
+        writer,
+        asyncio.Runner(
+            loop_factory=functools.partial(AsyncioSimulationEventLoop, clock)
+        ) as runner,
+    ):
+        loop = runner.get_loop()
+        received = loop.create_future()
+
+        def on_readable():
+            reader.recv(1)
+            loop.remove_reader(reader)
+            observed.append(('io', clock.now_us))
+            received.set_result(None)
+
+        loop.add_reader(reader, on_readable)
+        if deadline_us == 0:
+            writer.sendall(b'x')
+        loop.call_soon(lambda: observed.append(('ready', clock.now_us)))
+        loop.call_at_us(deadline_us, lambda: observed.append(('timer', clock.now_us)))
+
+        loop.run_until_complete(received)
+
+    assert observed == [('ready', 0), ('timer', deadline_us), ('io', deadline_us)]
+    assert clock.targets == ([deadline_us] if deadline_us else [])
+
+
 @pytest.fixture
 def simulation_loop(monkeypatch):
     clock = Clock()
     clock.now_us = 1234567
-    loop = SimulationEventLoop(clock)
+    loop = AsyncioSimulationEventLoop(clock)
     read_time = loop.time
     reads = 0
 
@@ -326,6 +429,32 @@ def test_integer_timers_run_in_order_with_asyncio_timers(simulation_loop):
     assert elapsed_us == pytest.approx(3.4, abs=1)
 
 
+def test_timer_registration_checks_callback_thread_and_closed_loop():
+    async def coroutine_callback():
+        pass
+
+    with asyncio.Runner(
+        loop_factory=lambda: AsyncioSimulationEventLoop(Clock()), debug=True
+    ) as runner:
+        loop = runner.get_loop()
+        with pytest.raises(
+            TypeError, match='coroutines cannot be used with call_at_us'
+        ):
+            loop.call_at_us(1, coroutine_callback)
+        with pytest.raises(TypeError, match='a callable object was expected'):
+            loop.call_at_us(1, None)
+
+        async def exercise():
+            with pytest.raises(RuntimeError, match='Non-thread-safe operation'):
+                await asyncio.to_thread(loop.call_later, 0, pytest.fail)
+            assert loop.next_deadline_us() is None
+
+        runner.run(exercise())
+
+    with pytest.raises(RuntimeError, match='Event loop is closed'):
+        loop.call_at(0, pytest.fail)
+
+
 def test_asyncio_handles_use_one_queue_and_cancel_by_identity(simulation_loop):
     loop, clock = simulation_loop
     loop.set_debug(True)
@@ -340,22 +469,41 @@ def test_asyncio_handles_use_one_queue_and_cancel_by_identity(simulation_loop):
 
     async def exercise():
         deadline = (start_us + 3) / MICROSECONDS_PER_SECOND
-        first = loop.call_at(deadline, callback, context=context)
-        second = loop.call_at(deadline, callback, context=context)
-        assert first == second and first is not second
-        assert isinstance(second, asyncio.TimerHandle)
-        assert second.when() == deadline
-        first.cancel()
-        first.cancel()
-        assert not second.cancelled()
-        assert not loop._scheduled
-
         async with asyncio.timeout(20e-6):
-            assert not loop._scheduled
+            assert loop.next_deadline_us() == start_us + 20
+            first = loop.call_at(deadline, callback, context=context)
+            second = loop.call_at(deadline, callback, context=context)
+            assert first == second and first is not second
+            assert isinstance(second, asyncio.TimerHandle)
+            assert second.when() == deadline
+            first.cancel()
+            first.cancel()
+            assert not second.cancelled()
+            assert loop.next_deadline_us() == start_us + 3
             assert await done == (start_us + 3, 'callback')
+            assert loop.next_deadline_us() == start_us + 20
+        assert loop.next_deadline_us() is None
         assert marker.get() == 'caller'
 
     loop.run_until_complete(exercise())
+
+
+def test_due_asyncio_timer_can_be_cancelled_by_an_earlier_timer(simulation_loop):
+    loop, clock = simulation_loop
+    deadline_us = clock.now_us + 1
+    done = loop.create_future()
+    loop.call_at_us(deadline_us, lambda: cancelled.cancel())
+    cancelled = loop.call_at(
+        deadline_us / MICROSECONDS_PER_SECOND,
+        pytest.fail,
+        'cancelled timer ran',
+    )
+    loop.call_at_us(deadline_us, done.set_result, None)
+
+    loop.run_until_complete(done)
+
+    assert cancelled.cancelled()
+    assert clock.targets == [deadline_us]
 
 
 def test_sleep_until_us_rejects_fractional_deadlines_and_cancels(simulation_loop):
@@ -536,9 +684,9 @@ def test_invalid_step_and_clock_must_advance():
           time raises ``RuntimeError`` mentioning 'did not advance'.
     """
     with pytest.raises(ValueError, match='positive'):
-        SimulationEventLoop(Clock(), 0)
+        AsyncioSimulationEventLoop(Clock(), 0)
     clock = Mock(now_us=0, advance_to_us=Mock(return_value=0))
-    loop = SimulationEventLoop(clock)
+    loop = AsyncioSimulationEventLoop(clock)
     try:
         with pytest.raises(RuntimeError, match='did not advance'):
             loop.idle(1)
@@ -573,7 +721,7 @@ def test_clock_failure_propagates_and_cancellation_still_finalizes_tasks():
             finalized.append(True)
 
     with asyncio.Runner(
-        loop_factory=functools.partial(SimulationEventLoop, clock)
+        loop_factory=functools.partial(AsyncioSimulationEventLoop, clock)
     ) as runner:
         with pytest.raises(RuntimeError, match='clock advance failed'):
             runner.run(exercise())
@@ -600,7 +748,7 @@ def test_cross_thread_callback_waits_for_clock_advance():
     entered, released = Event(), Event()
     clock = Clock()
     with asyncio.Runner(
-        loop_factory=functools.partial(SimulationEventLoop, clock)
+        loop_factory=functools.partial(AsyncioSimulationEventLoop, clock)
     ) as runner:
         loop = runner.get_loop()
 

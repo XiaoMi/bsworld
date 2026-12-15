@@ -20,7 +20,7 @@ from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any, TypeVar
 
-from bsclock import SimulationEventLoop
+from bsclock import AsyncioSimulationEventLoop
 
 from bsworld.env import Env
 
@@ -59,7 +59,9 @@ class FakeClock:
 def run_on_test_clock(
     main: Callable[[], Coroutine[Any, Any, T]], clock: FakeClock | None = None
 ) -> T:
-    """Run ``main()`` on a ``SimulationEventLoop`` driven by ``clock``."""
+    """Run ``main()`` in an ``AsyncioSimulationEventLoop`` driven by ``clock``."""
     clock = clock or FakeClock()
-    with asyncio.Runner(loop_factory=lambda: SimulationEventLoop(clock)) as runner:
+    with asyncio.Runner(
+        loop_factory=lambda: AsyncioSimulationEventLoop(clock)
+    ) as runner:
         return runner.run(main())

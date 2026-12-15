@@ -22,7 +22,7 @@ from unittest.mock import Mock
 
 import pytest
 from bs2g4phy import simulation_directory
-from bsclock import SimulationEventLoop
+from bsclock import AsyncioSimulationEventLoop
 from bscontroller import ControllerConfig
 from tests.unit.helpers import FakeClock, make_env
 
@@ -98,11 +98,11 @@ async def test_run_executes_main_in_a_simulation_thread_on_the_topology_clock(
     clock = FakeClock()
     monkeypatch.setattr(topo.bsim, "start", lambda: clock)
     pytest_loop = asyncio.get_running_loop()
-    assert not isinstance(pytest_loop, SimulationEventLoop)
+    assert not isinstance(pytest_loop, AsyncioSimulationEventLoop)
 
     async def main():
         loop = asyncio.get_running_loop()
-        assert isinstance(loop, SimulationEventLoop) and loop.clock is clock
+        assert isinstance(loop, AsyncioSimulationEventLoop) and loop.clock is clock
         assert loop.max_idle_step_us == SIMULATION_MAX_IDLE_STEP_US
         assert threading.current_thread() is not threading.main_thread()
         await asyncio.sleep(0.002)

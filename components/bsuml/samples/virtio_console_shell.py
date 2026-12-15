@@ -43,15 +43,16 @@ class VirtioConsole:
         self.backend = VhostUserBackend(path)
         self._input: deque[bytes] = deque()
         self._line = bytearray()
+        self._at_prompt = False
 
     @property
     def prompt(self) -> bool:
         """The shell printed its prompt and waits for a command."""
-        return self._line.endswith(PROMPT) and not self._input
+        return self._at_prompt and not self._input
 
     def type(self, command: str) -> None:
         self._input.append(f"{command}\n".encode())
-        self._fill()
+        self._at_prompt = False
 
     # GuestDevices: the guest may block on the vhost-user socket while it
     # runs, so the calendar services the same descriptors in every state.
@@ -66,6 +67,11 @@ class VirtioConsole:
     @property
     def write_fds(self) -> Collection[int]:
         return self.backend.write_fds
+
+    @property
+    def notification_fds(self) -> Collection[int]:
+        fd = self.backend.notification_fd
+        return () if fd is None else (fd,)
 
     @property
     def has_notifications(self) -> bool:
@@ -86,9 +92,8 @@ class VirtioConsole:
                 # The guest's console driver waits for this with interrupts
                 # off, so complete the buffer without an interrupt.
                 self.backend.complete(TRANSMIT_QUEUE, buffer, 0, notify=False)
-        self._fill()
 
-    def _fill(self) -> None:
+    def deliver_input(self) -> None:
         while self._input and (buffer := self.backend.pop(RECEIVE_QUEUE)) is not None:
             data = self._input.popleft()
             length = buffer.write(data)
@@ -97,10 +102,14 @@ class VirtioConsole:
             self.backend.complete(RECEIVE_QUEUE, buffer, length)
 
     def _print(self, data: bytes) -> None:
-        self._line.extend(data.replace(b"\r", b""))
+        data = data.replace(b"\r", b"")
+        if not data:
+            return
+        self._line.extend(data)
         *lines, self._line[:] = self._line.split(b"\n")
         for line in lines:
             print(f"guest| {line.decode(errors='replace')}")
+        self._at_prompt = self._line.endswith(PROMPT)
 
 
 async def run(kernel: Path, rootfs: Path, work: Path) -> None:
@@ -157,14 +166,15 @@ async def run(kernel: Path, rootfs: Path, work: Path) -> None:
                 raise failures[0]
             if console.prompt:
                 console.type(commands.popleft())
-            due_ns = calendar.next_ns
+                calendar.devices_changed()
+            due_ns = now_ns if calendar.device_service_pending else calendar.next_ns
             if due_ns is None:
                 raise RuntimeError("the guest waits for nothing")
             # Nothing else runs, so time jumps straight to the guest's turn.
             now_ns = max(now_ns, due_ns)
             deadline = time.monotonic() + UML_TIMEOUT
-            # Deliver the console interrupt, then run the guest if it asks to.
-            calendar.service_idle(deadline)
+            calendar.service_guest_output()
+            calendar.deliver_guest_input(deadline)
             if calendar.request_ns is not None and calendar.request_ns <= now_ns:
                 update_ns = calendar.resume(now_ns + FREE_RUN_NS, deadline)
                 # The guest reports its time before it notifies the console:

@@ -11,7 +11,7 @@ from functools import partial
 import pytest
 from bs2g4phy import PhySimulation
 
-from bsclock import DEFAULT_MAX_IDLE_STEP_US, BabbleSimClock, SimulationEventLoop
+from bsclock import DEFAULT_MAX_IDLE_STEP_US, AsyncioSimulationEventLoop, BabbleSimClock
 
 IO_TIMEOUT_SECONDS = 10.0
 
@@ -24,7 +24,9 @@ def run_on_clock(clock, main):
     """Take the first grant, run ``main()`` on the clock, then leave the PHY."""
     try:
         clock.synchronize()
-        loop_factory = partial(SimulationEventLoop, clock, DEFAULT_MAX_IDLE_STEP_US)
+        loop_factory = partial(
+            AsyncioSimulationEventLoop, clock, DEFAULT_MAX_IDLE_STEP_US
+        )
         with asyncio.Runner(loop_factory=loop_factory) as runner:
             return runner.run(main())
     finally:

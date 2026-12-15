@@ -23,17 +23,19 @@ class _Timer(Generic[T]):
 
 
 class SimulationTimers(Generic[T]):
-    """Keep pending work in deadline order, using identity for cancellation."""
+    """Keep pending work in deadline order, using sequence numbers for cancellation."""
 
     def __init__(self) -> None:
         self._pending: pqdict[int, _Timer[T]] = pqdict()
         self._order = count()
 
-    def schedule(self, deadline_us: int, item: T) -> None:
-        self._pending[id(item)] = _Timer(deadline_us, next(self._order), item)
+    def schedule(self, deadline_us: int, item: T) -> int:
+        order = next(self._order)
+        self._pending[order] = _Timer(deadline_us, order, item)
+        return order
 
-    def cancel(self, item: T) -> None:
-        self._pending.pop(id(item), None)
+    def cancel(self, order: int) -> None:
+        self._pending.pop(order, None)
 
     def next_deadline_us(self) -> int | None:
         timer = self._pending.topvalue(None)

@@ -28,7 +28,7 @@ dependencies = [
     "pytest>=8.4",
     "pytest-asyncio>=1.4",
     "bs2g4phy",
-    "bsclock>=0.2.1",
+    "bsclock>=0.3",
     "bscontroller>=0.1.10",
     "bsuml>=0.1.1",
 ]
