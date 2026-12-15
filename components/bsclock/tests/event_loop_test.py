@@ -8,14 +8,16 @@ import functools
 import select
 import selectors
 import socket
+from contextvars import Context, ContextVar
 from math import inf, nextafter
 from threading import Event, Thread
 from unittest.mock import Mock
+from weakref import ref
 
 import pytest
 
 from bsclock import MICROSECONDS_PER_SECOND, SimulationEventLoop
-from bsclock.event_loop import _SimulationSelector
+from bsclock._asyncio_adapters import _SimulationSelector
 
 
 class Clock:
@@ -146,16 +148,7 @@ def test_io_fileno_is_readable_while_the_loop_has_io_ready():
         writer.close()
 
 
-def test_time_and_timers_follow_now_us_which_a_subclass_may_override():
-    """A subclass's ``now_us`` is the loop's time, ahead of its clock.
-
-    Purpose: Verify that ``time()`` reads ``now_us`` and that timers become due
-    on it, so a subclass can run work at a time its clock has not reached.
-
-    Expected:
-        - ``now_us`` is the clock's time by default.
-        - With 1.5 ms added, a 1 ms timer runs at once and the clock stays at 0.
-    """
+def test_due_timer_uses_overridden_time_and_does_not_enter_subclass_idle():
     clock = Clock()
 
     class Loop(SimulationEventLoop):
@@ -165,19 +158,18 @@ def test_time_and_timers_follow_now_us_which_a_subclass_may_override():
         def now_us(self):
             return self.clock.now_us + self.ahead_us
 
-    fired = []
+        def idle(self, timeout):
+            pytest.fail('a due integer timer must run before entering idle')
+
     with asyncio.Runner(loop_factory=lambda: Loop(clock)) as runner:
         loop = runner.get_loop()
         assert loop.now_us == 0 and loop.time() == 0
+        done = loop.create_future()
+        loop.call_at_us(1_000, lambda: done.set_result(loop.now_us))
         loop.ahead_us = 1_500
+
         assert loop.time() == 0.0015
-
-        async def exercise():
-            loop.call_at(0.001, lambda: fired.append(loop.now_us))
-            await asyncio.sleep(0)
-
-        runner.run(exercise())
-    assert fired == [1_500]
+        assert loop.run_until_complete(done) == 1_500
     assert clock.targets == []
 
 
@@ -186,9 +178,8 @@ def test_time_and_timers_follow_now_us_which_a_subclass_may_override():
     [
         (None, 1000),
         (0.002, 1000),
-        (nextafter(1e-6, inf), 1),
         (0.000002, 2),
-        (0.4e-6, 0),
+        (0, 0),
     ],
 )
 def test_idle_advances_bounded_simulation_time(timeout, step_us):
@@ -247,7 +238,7 @@ def test_selector_hands_idle_time_to_the_loop_only_when_nothing_is_ready():
     Expected:
         - The first call returns the socket; the second returns nothing;
           neither calls the hook.
-        - The third calls the hook with 0.25 and returns the socket.
+        - The third calls the hook and returns the socket.
     """
     reader, writer = socket.socketpair()
     idle = Mock()
@@ -262,9 +253,9 @@ def test_selector_hands_idle_time_to_the_loop_only_when_nothing_is_ready():
         assert selector.select(0) == []
         assert selector.select(-1) == []
         idle.assert_not_called()
-        idle.side_effect = lambda timeout: writer.send(b'x')
+        idle.side_effect = lambda: writer.send(b'x')
         assert selector.select(0.25) == ready
-        idle.assert_called_once_with(0.25)
+        idle.assert_called_once_with()
     finally:
         selector.close()
         reader.close()
@@ -292,105 +283,203 @@ def simulation_loop(monkeypatch):
         loop.close()
 
 
-@pytest.mark.parametrize('delay_us', [1, 2])
-def test_sleep_uses_integer_microseconds_without_accumulating_error(
-    simulation_loop, delay_us
-):
-    """Repeated short sleeps advance by exact integer microseconds.
-
-    Purpose: Verify successive ``asyncio.sleep`` calls of a few microseconds
-    advance the bound clock by exact integer multiples with no accumulated
-    rounding drift.
-
-    Steps:
-        1. On a bound simulation loop, sleep ``delay_us`` microseconds five
-           times, recording the elapsed simulation time each round.
-
-    Expected:
-        - The observed offsets are ``delay_us * n`` for n in 1..5.
-    """
+def test_integer_timers_keep_adjacent_microseconds_distinct(simulation_loop):
     loop, clock = simulation_loop
-    start_us = clock.now_us
-
-    async def scenario():
-        observed = []
-        for _ in range(5):
-            await asyncio.sleep(delay_us / 1_000_000)
-            observed.append(clock.now_us - start_us)
-        return observed
-
-    assert loop.run_until_complete(scenario()) == [delay_us * n for n in range(1, 6)]
-
-
-def test_timer_fires_at_deadline_with_large_simulation_time(simulation_loop):
-    """A microsecond timer still fires at a very large simulation time.
-
-    Purpose: Verify a 1-us timer scheduled when simulation time is large (where
-    asyncio's nanosecond due window would round to zero) still fires exactly one
-    microsecond later.
-
-    Steps:
-        1. Set the clock to a large microsecond value.
-        2. Schedule a 1-us timer that resolves a future and run until done.
-
-    Expected:
-        - The clock advanced by exactly one microsecond when the timer fired.
-    """
-    loop, clock = simulation_loop
-    # At this magnitude asyncio's default nanosecond due window rounds to zero.
-    clock.now_us = 33_554_432_000_000
-    start_us = clock.now_us
+    start_us = 2**33 * MICROSECONDS_PER_SECOND + 6
+    clock.now_us = start_us
+    observed = []
     done = loop.create_future()
-    timer = loop.call_later(0.000001, done.set_result, None)
-    try:
-        loop.run_until_complete(done)
-        assert clock.now_us == start_us + 1
-    finally:
-        timer.cancel()
+    loop.call_at_us(start_us + 2, done.set_result, None)
+    loop.call_at_us(start_us + 1, lambda: observed.append(clock.now_us))
+    loop.call_at_us(start_us + 2, lambda: observed.append(clock.now_us))
 
-
-def test_call_at_aligns_a_deadline_after_float_addition(simulation_loop):
-    """A deadline rounded above its tick still runs at that tick."""
-    loop, clock = simulation_loop
-    clock.now_us = 2**31 * MICROSECONDS_PER_SECOND + 6
-    delay_us = 7
-    deadline_us = clock.now_us + delay_us
-    done = loop.create_future()
-    timer = loop.call_at(
-        loop.time() + delay_us / MICROSECONDS_PER_SECOND,
-        lambda: done.set_result(clock.now_us),
+    assert (start_us + 1) / MICROSECONDS_PER_SECOND == (
+        (start_us + 2) / MICROSECONDS_PER_SECOND
     )
-    try:
-        assert loop.run_until_complete(done) == deadline_us
-        assert clock.targets == [deadline_us]
-    finally:
-        timer.cancel()
+    loop.run_until_complete(done)
+
+    assert observed == [start_us + 1, start_us + 2]
+    assert clock.targets == observed
 
 
-@pytest.mark.parametrize('delay', [0.5e-6, 1.5e-6])
-def test_simulation_timers_reject_fractional_microseconds(simulation_loop, delay):
-    """Reject fractional deadlines through the standard asyncio timer APIs."""
+def test_integer_timers_run_in_order_with_asyncio_timers(simulation_loop):
     loop, clock = simulation_loop
+    start_us = clock.now_us
+    observed = []
 
-    with pytest.raises(ValueError, match='whole-microsecond deadlines'):
-        loop.call_at(loop.time() + delay, pytest.fail)
-    with pytest.raises(ValueError, match='whole-microsecond deadlines'):
-        loop.call_later(delay, pytest.fail)
-    with pytest.raises(ValueError, match='whole-microsecond deadlines'):
-        loop.run_until_complete(asyncio.sleep(delay))
+    def record(name):
+        observed.append((name, clock.now_us - start_us))
 
-    assert clock.targets == []
+    async def exercise():
+        loop.call_at_us(start_us - 1, record, 'past')
+        loop.call_at_us(start_us + 1, record, 'first')
+        loop.call_at_us(start_us + 1, record, 'second')
+        loop.call_at_us(start_us + 2, pytest.fail, 'cancelled integer timer').cancel()
+        loop.call_later(3.4e-6, record, 'asyncio')
+        await loop.sleep_until_us(start_us + 4)
+
+    loop.run_until_complete(exercise())
+
+    assert observed[:3] == [('past', 0), ('first', 1), ('second', 1)]
+    ((kind, elapsed_us),) = observed[3:]
+    assert kind == 'asyncio'
+    assert elapsed_us == pytest.approx(3.4, abs=1)
 
 
-def test_timer_due_now_with_float_roundoff_keeps_current_time(simulation_loop):
-    """Run a due timer at its current tick even if its deadline rounded up."""
+def test_asyncio_handles_use_one_queue_and_cancel_by_identity(simulation_loop):
     loop, clock = simulation_loop
-    clock.now_us = 9000
+    loop.set_debug(True)
+    start_us = clock.now_us
     done = loop.create_future()
-    loop.call_at(nextafter(loop.time(), inf), lambda: done.set_result(clock.now_us))
+    marker = ContextVar('timer_context', default='caller')
+    context = Context()
+    context.run(marker.set, 'callback')
 
-    assert loop.run_until_complete(done) == 9000
+    def callback():
+        done.set_result((clock.now_us, marker.get()))
+
+    async def exercise():
+        deadline = (start_us + 3) / MICROSECONDS_PER_SECOND
+        first = loop.call_at(deadline, callback, context=context)
+        second = loop.call_at(deadline, callback, context=context)
+        assert first == second and first is not second
+        assert isinstance(second, asyncio.TimerHandle)
+        assert second.when() == deadline
+        first.cancel()
+        first.cancel()
+        assert not second.cancelled()
+        assert not loop._scheduled
+
+        async with asyncio.timeout(20e-6):
+            assert not loop._scheduled
+            assert await done == (start_us + 3, 'callback')
+        assert marker.get() == 'caller'
+
+    loop.run_until_complete(exercise())
+
+
+def test_sleep_until_us_rejects_fractional_deadlines_and_cancels(simulation_loop):
+    loop, clock = simulation_loop
+    start_us = clock.now_us
+
+    async def exercise():
+        with pytest.raises(TypeError, match='deadline_us must be an integer'):
+            loop.call_at_us(start_us + 0.5, pytest.fail)
+        task = loop.create_task(loop.sleep_until_us(start_us + 1))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await loop.sleep_until_us(start_us + 2)
+
+    loop.run_until_complete(exercise())
+    assert clock.targets == [start_us + 2]
+
+
+def test_cancelling_an_integer_timer_releases_its_context_immediately(simulation_loop):
+    loop, clock = simulation_loop
+    start_us = clock.now_us
+    near = loop.create_future()
+    loop.call_at_us(start_us + 1, near.set_result, None)
+    retained = ContextVar('retained')
+
+    class Payload:
+        pass
+
+    payload = Payload()
+    probe = ref(payload)
+    token = retained.set(payload)
+    try:
+        timer = loop.call_at_us(start_us + 10, pytest.fail, 'cancelled timer ran')
+        timer.cancel()
+        timer.cancel()
+        assert timer.cancelled()
+    finally:
+        retained.reset(token)
+    del timer, payload
+
+    assert probe() is None
     assert clock.targets == []
+    loop.run_until_complete(near)
+    assert clock.targets == [start_us + 1]
+
+
+@pytest.mark.parametrize(
+    ('seconds', 'offset_us', 'delay_us'), [(0, 0, 0.0005), (2**31, 6, 7)]
+)
+def test_asyncio_float_timers_make_progress(
+    simulation_loop, seconds, offset_us, delay_us
+):
+    loop, clock = simulation_loop
+    start_us = seconds * MICROSECONDS_PER_SECOND + offset_us
+    clock.now_us = start_us
+
+    loop.run_until_complete(asyncio.sleep(delay_us / MICROSECONDS_PER_SECOND))
+
+    assert 0 < clock.now_us - start_us <= delay_us + 1
+
+
+def test_asyncio_absolute_deadline_at_large_simulation_time(simulation_loop):
+    loop, clock = simulation_loop
+    now_us = 2**31 * MICROSECONDS_PER_SECOND
+    clock.now_us = now_us
+    due = loop.create_future()
+    later = loop.create_future()
+    now = loop.time()
+    loop.call_at(now, lambda: due.set_result(clock.now_us))
+    loop.call_at(nextafter(now, inf), lambda: later.set_result(clock.now_us))
+
+    assert loop.run_until_complete(due) == now_us
+    assert clock.targets == []
+    assert not later.done()
+    assert loop.run_until_complete(later) > now_us
+
+
+def test_asyncio_absolute_deadline_uses_the_same_tick_from_different_times(
+    simulation_loop,
+):
+    loop, clock = simulation_loop
+    clock.now_us = 0
+    observed = []
+    when = 2.5e-6
+
+    async def exercise():
+        loop.call_at(when, lambda: observed.append(clock.now_us))
+        await loop.sleep_until_us(1)
+        loop.call_at(when, lambda: observed.append(clock.now_us))
+        await loop.sleep_until_us(2)
+        loop.call_at(when, lambda: observed.append(clock.now_us))
+        await loop.sleep_until_us(4)
+
+    loop.run_until_complete(exercise())
+    assert observed == [3, 3, 3]
+
+
+def test_overdue_float_and_integer_deadlines_keep_deadline_order(simulation_loop):
+    loop, clock = simulation_loop
+    clock.now_us = 20
+    observed = []
+    loop.call_at(15e-6, observed.append, 15)
+    loop.call_at(10e-6, observed.append, 10)
+    loop.call_at_us(12, observed.append, 12)
+
+    loop.run_until_complete(asyncio.sleep(0))
+
+    assert observed == [10, 12, 15]
+    assert clock.targets == []
+
+
+def test_asyncio_relative_delay_is_rounded_before_adding_to_clock(simulation_loop):
+    loop, clock = simulation_loop
+    clock.now_us = 5
+    done = loop.create_future()
+    delay = 2e-6
+    when = loop.time() + delay
+
+    timer = loop.call_later(delay, lambda: done.set_result(clock.now_us))
+
+    assert timer.when() == when
+    assert loop.run_until_complete(done) == 7
 
 
 def test_ready_work_does_not_run_the_next_microsecond_timer_early(simulation_loop):
@@ -413,44 +502,11 @@ def test_ready_work_does_not_run_the_next_microsecond_timer_early(simulation_loo
     observed = []
     start_us = clock.now_us
     done = loop.create_future()
-    loop.call_at(loop.time() + 0.000001, lambda: done.set_result(clock.now_us))
+    loop.call_at_us(start_us + 1, lambda: done.set_result(clock.now_us))
     loop.call_soon(lambda: observed.append(clock.now_us))
 
     assert loop.run_until_complete(done) == start_us + 1
     assert observed == [start_us]
-
-
-def test_timeout_and_cancellation_use_integer_microseconds(simulation_loop):
-    """Timeouts and sleeps round to integer microseconds; cancelled timers skip.
-
-    Purpose: Verify ``wait_for`` times out after exactly one microsecond, a
-    cancelled 1-us timer never fires, and a following 2-us sleep advances to the
-    expected integer-microsecond offset.
-
-    Steps:
-        1. Arm and immediately cancel a 1-us timer.
-        2. ``wait_for`` a never-set event with a 1-us timeout.
-        3. Sleep 2 us.
-
-    Expected:
-        - ``wait_for`` raises TimeoutError at ``start_us + 1``; the cancelled
-          timer does not fire; after the sleep the clock is ``start_us + 3``.
-    """
-    loop, clock = simulation_loop
-    start_us = clock.now_us
-    cancelled_callback = Mock()
-    cancelled = loop.call_later(0.000001, cancelled_callback)
-    cancelled.cancel()
-
-    async def scenario():
-        with pytest.raises(TimeoutError):
-            await asyncio.wait_for(asyncio.Event().wait(), 0.000001)
-        assert clock.now_us == start_us + 1
-        await asyncio.sleep(0.000002)
-        assert clock.now_us == start_us + 3
-
-    loop.run_until_complete(scenario())
-    cancelled_callback.assert_not_called()
 
 
 def test_invalid_step_and_clock_must_advance():

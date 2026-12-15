@@ -236,26 +236,31 @@ def test_worker_reads_other_threads_every_100_ms_by_default():
     assert RadioController('a').inbox_poll_us == DEFAULT_INBOX_POLL_US == 100_000
 
 
-def test_worker_reads_its_inbox_at_each_multiple_of_the_period():
+@pytest.mark.parametrize('start_us', [0, (2**33 * 1_000_000) + 6])
+def test_worker_reads_its_inbox_at_each_multiple_of_the_period(start_us):
     """The Controller reads its inbox at its sync points, each multiple of
     ``inbox_poll_us``.
 
     Steps:
-        1. Poll a 1000-us inbox on a simulation loop whose first grant ends
-           3 us past the first sync point.
+        1. Poll an inbox on a simulation loop whose first grant ends 3 us
+           past the first sync point, including where float seconds cannot
+           distinguish consecutive integer microseconds.
 
     Expected:
-        - That read is 3 us late; the next ones fall on 2000 and 3000 us.
+        - That read is 3 us late; the next ones fall on their sync points.
     """
 
+    period = 7
+    first_sync = (start_us // period + 1) * period
+
     class Clock:
-        now_us = 0
+        now_us = start_us
 
         def advance_to_us(self, target_us):
-            self.now_us = target_us + 3 if self.now_us == 0 else target_us
+            self.now_us = target_us + 3 if self.now_us == start_us else target_us
             return self.now_us
 
-    worker = RadioController('a', inbox_poll_us=1000)
+    worker = RadioController('a', inbox_poll_us=period)
     reads = []
 
     async def poll():
@@ -274,7 +279,7 @@ def test_worker_reads_its_inbox_at_each_multiple_of_the_period():
 
     with asyncio.Runner(loop_factory=lambda: SimulationEventLoop(Clock(), 10_000)) as r:
         r.run(poll())
-    assert reads == [1003, 2000, 3000]
+    assert reads == [first_sync + 3, first_sync + period, first_sync + 2 * period]
 
 
 @pytest.mark.asyncio

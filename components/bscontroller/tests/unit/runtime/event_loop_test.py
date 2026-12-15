@@ -77,29 +77,18 @@ def test_phy_request_drains_nested_callbacks_tasks_and_ready_io():
         writer.close()
 
 
-def test_controller_wait_deadline_uses_simulation_timer():
-    """The work due now returns the next timer's deadline.
-
-    Purpose: Verify ``run_due_now`` returns the
-    simulation-time deadline of the earliest pending timer without advancing the
-    clock, so the caller can bound its radio wait by that timer.
-
-    Steps:
-        1. Schedule a 0.5 ms timer.
-        2. Call ``run_due_now`` and read the returned limit.
-
-    Expected:
-        - The returned limit approximates 500 us and the clock did not advance.
-    """
+@pytest.mark.parametrize('delay_us', [500, 172_800_000_000])
+def test_controller_wait_deadline_uses_simulation_timer(delay_us):
+    """The PHY sees the next timer's deadline even beyond the selector's wait cap."""
     clock = Clock()
     with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(clock)) as runner:
         loop = runner.get_loop()
 
         async def exercise():
-            timer = loop.call_later(0.0005, lambda: None)
+            timer = loop.call_later(delay_us / 1_000_000, lambda: None)
             try:
                 limit = await loop.run_due_now()
-                assert limit == pytest.approx(500, abs=1)
+                assert limit == pytest.approx(delay_us, abs=1)
                 assert clock.targets == []
             finally:
                 timer.cancel()
@@ -238,5 +227,32 @@ def test_next_work_is_the_radio_plan_or_the_next_timer():
             assert loop.next_work_us() == 1_000
             ready.cancel()
             assert loop.next_work_us() == 5_000
+
+        runner.run(scenario())
+
+
+def test_controller_honors_integer_timer_deadlines_and_shutdown():
+    clock = Clock()
+    clock.now_us = (2**33 * 1_000_000) + 6
+    start_us = clock.now_us
+    with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(clock)) as runner:
+        loop = runner.get_loop()
+        fired = []
+
+        async def scenario():
+            loop.call_at_us(start_us, lambda: fired.append(loop.now_us))
+            loop.call_at_us(start_us + 1, lambda: fired.append(loop.now_us))
+            float_timer = loop.call_later(10e-6, pytest.fail, 'float timer fired')
+            assert await loop.run_due_now(start_us + 100) == start_us + 1
+            assert fired == [start_us]
+            assert loop.next_work_us() == start_us + 1
+            assert clock.targets == []
+            float_timer.cancel()
+
+            loop.finish()
+            await loop.sleep_until_us(start_us + 2)
+            assert fired == [start_us, start_us + 1]
+            assert loop.now_us == start_us + 2
+            assert clock.targets == []
 
         runner.run(scenario())

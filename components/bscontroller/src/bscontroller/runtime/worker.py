@@ -25,7 +25,7 @@ from bscontroller.hci.backend import RadioBackend
 from bscontroller.hci.controller import Controller
 from bscontroller.hci.snoop import BtsnoopWriter
 from bscontroller.radio.babblesim import BabbleSimRadio
-from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND, AirPacket
+from bscontroller.radio.base import AirPacket
 from bscontroller.radio.capture import PcapngWriter
 from bscontroller.runtime.capture import EllisysCapture
 from bscontroller.runtime.event_loop import ControllerEventLoop
@@ -175,7 +175,7 @@ class RadioController:
         period = self.inbox_poll_us
         while True:
             sync_us = (loop.now_us // period + 1) * period
-            await asyncio.sleep((sync_us - loop.now_us) / PHY_TIME_UNITS_PER_SECOND)
+            await loop.sleep_until_us(sync_us)
             self._read_inbox()
 
     def start(self, endpoint: PhyEndpoint) -> None:
