@@ -419,9 +419,12 @@ def test_asyncio_float_timers_make_progress(
     assert 0 < clock.now_us - start_us <= delay_us + 1
 
 
-def test_asyncio_absolute_deadline_at_large_simulation_time(simulation_loop):
+@pytest.mark.parametrize('seconds,offset_us', [(2**31, 0), (2**32, 11), (2**33, 1)])
+def test_asyncio_absolute_deadline_at_large_simulation_time(
+    simulation_loop, seconds, offset_us
+):
     loop, clock = simulation_loop
-    now_us = 2**31 * MICROSECONDS_PER_SECOND
+    now_us = seconds * MICROSECONDS_PER_SECOND + offset_us
     clock.now_us = now_us
     due = loop.create_future()
     later = loop.create_future()
@@ -433,6 +436,20 @@ def test_asyncio_absolute_deadline_at_large_simulation_time(simulation_loop):
     assert clock.targets == []
     assert not later.done()
     assert loop.run_until_complete(later) > now_us
+
+
+def test_future_float_deadline_keeps_its_tick_at_large_simulation_time(simulation_loop):
+    loop, clock = simulation_loop
+    base_us = 2**32 * MICROSECONDS_PER_SECOND
+    clock.now_us = base_us + 6
+    target_us = base_us + 11
+    done = loop.create_future()
+    loop.call_at(
+        target_us / MICROSECONDS_PER_SECOND, lambda: done.set_result(loop.now_us)
+    )
+
+    assert loop.run_until_complete(done) == target_us
+    assert clock.targets == [target_us]
 
 
 def test_asyncio_absolute_deadline_uses_the_same_tick_from_different_times(
