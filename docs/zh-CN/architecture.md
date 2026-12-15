@@ -2,7 +2,7 @@
 
 [English](../architecture.md) | 简体中文
 
-BSWorld 测试中，pytest 运行在墙钟时间上。`topo.run(main)` 在仿真线程中运行 `main()`，该线程有自己的事件循环和 `bsclock.BabbleSimClock`。每个 Controller 有自己的线程，并以自己的无线端点作为时钟。各 Controller、仿真线程的时钟和干扰源都是同一个 BabbleSim PHY 的参与者，PHY 每次只让一个参与者执行。
+BSWorld 测试中，pytest 运行在墙钟时间上。`topo.run(main)` 在仿真线程中运行 `main()`。该线程使用由其 `bsclock.BabbleSimClock` 驱动的 `AsyncioSimulationEventLoop`。每个 Controller 有自己的线程，并以自己的无线端点作为时钟。各 Controller、仿真线程的时钟和干扰源都是同一个 BabbleSim PHY 的参与者，PHY 每次只让一个参与者执行。
 
 | 归属 | 运行或拥有的内容 |
 | --- | --- |
@@ -25,7 +25,7 @@ Bumble Host 运行在其 Controller 的事件循环上。`main()` 只能通过�
 
 Guest 从只读根文件系统启动。`/init` 挂载可写的运行时目录，并在 Virtio 控制台上启动 shell。Virtio Bluetooth 在 Guest 的 `hci0` 与其 Controller 之间传递 HCI 报文，这一过程在 Controller 的线程中进行。
 
-每个 Guest 的 Controller 循环通过 UML 的 `time-travel=ext` socket 推进该 Guest 的时钟。每个 Guest 各自调度：仿真时间到达它的请求时，它开始运行，它的 Controller 一直占用 PHY 轮次，所以其他 PHY 设备都不运行，直到它交出控制权。在较长的无线收发过程中，PHY 会在 Guest 的请求时刻暂停该 Controller，因此 Guest 仍能按时运行。在同一微秒到期的多个 Guest 依次运行。空闲的 Guest 会停止调度 tick，收到 HCI 报文或控制台输入时被唤醒。
+每个 Guest 的 Controller 循环通过 UML 的 `time-travel=ext` socket 推进该 Guest 的时钟。Guest 等待时，BSWorld 先处理它已提交的 Virtio 输出，再等事件循环处理完当前微秒的就绪工作。随后将产生的输入交给 Guest，确认到期的设备中断，再发放 `FREE_UNTIL` 和 `RUN`。Guest 运行期间，Controller 持有 PHY 轮次，其他 PHY 设备等待 Guest 交还控制权。在较长的无线收发过程中，PHY 会在 Guest 的请求时刻暂停该 Controller，因此 Guest 仍能按时运行。`FREE_UNTIL` 至少覆盖当前微秒，也可以延伸到 Controller 的下一条定时器或链路层动作。空闲的 Guest 会停止调度 tick，收到 HCI 报文或控制台输入时被唤醒。
 
 BSWorld 根据每个 Guest 的 label 生成随机种子，并以 `UML_RANDOM_SEED` 传给内核。
 
