@@ -1,7 +1,7 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run asyncio timers on a discrete-event scheduler of your own."""
+"""Run integer and asyncio timers on a discrete-event scheduler of your own."""
 
 import asyncio
 import functools
@@ -35,9 +35,14 @@ class EventScheduler:
 
 
 async def main(scheduler: EventScheduler) -> None:
-    scheduler.schedule(3000, lambda: print(f'Scheduler event at {scheduler.now_us} us'))
+    loop = asyncio.get_running_loop()
+    assert isinstance(loop, SimulationEventLoop)
+    start_us = loop.now_us
+    scheduler.schedule(
+        start_us + 3_000, lambda: print(f'Scheduler event at {scheduler.now_us} us')
+    )
     fired = asyncio.Event()
-    asyncio.get_running_loop().call_later(0.002, fired.set)
+    loop.call_at_us(start_us + 2_000, fired.set)
     await fired.wait()
     print(f'Callback at {scheduler.now_us} us')
     await asyncio.sleep(0.003)
