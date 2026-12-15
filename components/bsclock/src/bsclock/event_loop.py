@@ -34,10 +34,10 @@ def _delay_us(seconds: float) -> int:
 
 
 def _deadline_us(when: float) -> int:
-    scaled = when * MICROSECONDS_PER_SECOND
-    if isinf(scaled):
-        return int(when) * MICROSECONDS_PER_SECOND
-    tick = round(scaled)
+    whole_seconds = int(when)
+    # Scaling the full timestamp can round away the fractional microsecond.
+    fraction_us = round((when - whole_seconds) * MICROSECONDS_PER_SECOND)
+    tick = whole_seconds * MICROSECONDS_PER_SECOND + fraction_us
     if tick / MICROSECONDS_PER_SECOND >= when:
         return tick
     # Round deadlines between ticks up, even if the product rounded down.
@@ -196,6 +196,10 @@ class SimulationEventLoop(asyncio.SelectorEventLoop):
             deadline_us = None if when > 0 else self.now_us
         else:
             deadline_us = _deadline_us(when)
+            now_us = self.now_us
+            if deadline_us > now_us and when <= now_us / MICROSECONDS_PER_SECOND:
+                # Several integer ticks can share the current float timestamp.
+                deadline_us = now_us
         return self._schedule_asyncio_timer(when, deadline_us, callback, args, context)
 
     def call_later(
