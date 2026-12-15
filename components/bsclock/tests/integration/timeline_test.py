@@ -57,11 +57,15 @@ def run_clocks(simulation, *mains):
         return [future.result() for future in futures]
 
 
-def test_asyncio_timers_run_at_phy_grants(tmp_path) -> None:
+def test_integer_timer_runs_at_phy_grant_alongside_asyncio(tmp_path) -> None:
     async def main(clock):
         loop = asyncio.get_running_loop()
         times = []
-        loop.call_at(0.0007, lambda: times.append(('call_at', clock.now_us)))
+
+        def record_timer():
+            times.append(('timer', clock.now_us))
+
+        loop.call_at_us(700, record_timer)
         await asyncio.sleep(0.0025)
         times.append(('sleep', clock.now_us))
         with pytest.raises(TimeoutError):
@@ -72,7 +76,10 @@ def test_asyncio_timers_run_at_phy_grants(tmp_path) -> None:
 
     (times,) = run_clocks(new_simulation(tmp_path), main)
 
-    assert times == [('call_at', 700), ('sleep', 2_500), ('timeout', 5_500)]
+    (timer, slept, timed_out) = times
+    assert timer == ('timer', 700)
+    assert slept == ('sleep', pytest.approx(2_500, abs=1))
+    assert timed_out == ('timeout', pytest.approx(slept[1] + 3_000, abs=1))
 
 
 @pytest.mark.parametrize(

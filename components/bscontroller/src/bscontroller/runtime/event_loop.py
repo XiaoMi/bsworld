@@ -10,7 +10,6 @@ import select
 
 from bsclock import (
     DEFAULT_MAX_IDLE_STEP_US,
-    MICROSECONDS_PER_SECOND,
     SimulationClock,
     SimulationEventLoop,
 )
@@ -82,15 +81,10 @@ class ControllerEventLoop(SimulationEventLoop):
         """The earliest time the Controller can next act: now with work
         ready, else the next timer or when the Link Layer runs again, and no
         earlier than now."""
-        # asyncio has no public API for its queues; cancelled handles stay in them.
-        if any(not handle.cancelled() for handle in self._ready):
-            return self.now_us
-        timers = (
-            round(handle.when() * MICROSECONDS_PER_SECOND)
-            for handle in self._scheduled
-            if not handle.cancelled()
-        )
-        return max(self.now_us, min([self._plan_us, *timers]))
+        deadline_us = self._next_callback_us()
+        if deadline_us is None:
+            return max(self.now_us, self._plan_us)
+        return max(self.now_us, min(self._plan_us, deadline_us))
 
     def idle(self, timeout: float | None) -> None:
         """Return to a ``run_due_now()`` caller once no timer is due now.
@@ -100,18 +94,13 @@ class ControllerEventLoop(SimulationEventLoop):
         when no timer is pending.
         """
         if self._shutdown_time_us is not None:
-            if timeout is None:
+            if self._next_timer_us() is None and timeout is None:
                 select.select([self.io_fileno()], [], [])
             else:
                 self._shutdown_time_us += self.idle_step_us(timeout)
             return
         if self._waiting is not None:
-            deadline_us = (
-                None
-                if timeout is None
-                else self.now_us + round(timeout * MICROSECONDS_PER_SECOND)
-            )
-            # A timer due now, after microsecond rounding, runs first.
+            deadline_us = self._next_timer_us()
             if deadline_us is None or deadline_us > self.now_us:
                 self._waiting.set_result(deadline_us)
                 self._waiting = None
