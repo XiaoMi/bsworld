@@ -32,8 +32,8 @@ _WAIT_FOREVER = 2**64 - 1
 
 
 class _Timer:
-    def __init__(self, when: float, callback: Callable[[], None]) -> None:
-        self.when = when
+    def __init__(self, when_us: int, callback: Callable[[], None]) -> None:
+        self.when_us = when_us
         self.callback = callback
         self.cancelled = False
         self.fired = False
@@ -42,7 +42,7 @@ class _Timer:
         self.cancelled = True
 
     def fire(self) -> None:
-        """Run the callback as the loop would at self.when, even if cancelled."""
+        """Run the callback as the loop would at self.when_us, even if cancelled."""
         self.fired = True
         self.callback()
 
@@ -59,8 +59,8 @@ class _Loop:
         self.timers: list[_Timer] = []
         self.readers: dict[object, Callable[[], None]] = {}
 
-    def call_at(self, when: float, callback: Callable[..., None], *args) -> _Timer:
-        timer = _Timer(when, partial(callback, *args))
+    def call_at_us(self, when_us: int, callback: Callable[..., None], *args) -> _Timer:
+        timer = _Timer(when_us, partial(callback, *args))
         self.timers.append(timer)
         return timer
 
@@ -157,11 +157,6 @@ def _connect(calendar, loop, devices=None) -> TimeTravelScheduler:
     return scheduler
 
 
-def _us(value: int) -> float:
-    """The loop time of a simulated microsecond."""
-    return value / 1_000_000
-
-
 def test_request_is_due_at_its_microsecond_and_resumed_at_its_nanosecond(
     calendar, loop, guest
 ) -> None:
@@ -171,7 +166,7 @@ def test_request_is_due_at_its_microsecond_and_resumed_at_its_nanosecond(
     _connect(calendar, loop)
     guest.acks(2)
     (timer,) = loop.pending()
-    assert timer.when == _us(2_000)
+    assert timer.when_us == 2_000
 
     # The guest acknowledges the grant and requests the next microsecond.
     guest.send(_Op.ACK)
@@ -187,7 +182,7 @@ def test_request_is_due_at_its_microsecond_and_resumed_at_its_nanosecond(
     assert guest.receive() == (_Op.ACK, get, 2_000_999)
     assert guest.acks(2) == [request, wait]
     (next_timer,) = loop.pending()
-    assert next_timer.when == _us(2_001)
+    assert next_timer.when_us == 2_001
 
     wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
     loop.now_us = 2_001
@@ -216,7 +211,7 @@ def test_request_within_the_current_microsecond_runs_without_a_timer(
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
     assert guest.receive() == (_Op.RUN, 2, 2_000_400)
     guest.acks(2)
-    assert [timer.when for timer in loop.pending()] == [_us(5_000)]
+    assert [timer.when_us for timer in loop.pending()] == [5_000]
 
 
 def test_virtio_notification_after_a_run_uses_the_next_microsecond(
@@ -262,7 +257,7 @@ def test_virtio_notification_after_a_run_uses_the_next_microsecond(
     io_ready.fire()
     assert requests == []
     (notification,) = loop.pending()
-    assert notification.when == _us(2_001)
+    assert notification.when_us == 2_001
 
     loop.now_us = 2_001
     notification.fire()
@@ -286,7 +281,7 @@ def test_guest_runs_free_until_the_controller_next_acts(calendar, loop, guest) -
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_500_000)
     assert guest.receive() == (_Op.RUN, 2, 2_000_999)
     guest.acks(2)
-    assert [timer.when for timer in loop.pending()] == [_us(2_500)]
+    assert [timer.when_us for timer in loop.pending()] == [2_500]
 
 
 def test_update_ahead_holds_the_guest_until_simulation_time_reaches_it(
@@ -305,7 +300,7 @@ def test_update_ahead_holds_the_guest_until_simulation_time_reaches_it(
     assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_500_000)
     assert guest.receive() == (_Op.RUN, 2, 2_000_400)
     (hold,) = loop.pending()
-    assert hold.when == _us(2_300)
+    assert hold.when_us == 2_300
     # The held guest gets no other turn, and no ACK yet.
     scheduler.io_ready()
     assert loop.pending() == [hold]
@@ -343,22 +338,24 @@ def test_update_in_the_current_microsecond_shrinks_the_limit_at_once(
     assert loop.pending() == []
 
 
+@pytest.mark.parametrize("deadline_us", [2_000, 2**33 * 1_000_000 + 7])
 def test_two_guests_due_in_one_microsecond_run_one_at_a_time(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, deadline_us
 ) -> None:
     monkeypatch.setattr(scheduler_module, "UML_TIMEOUT", 1)
-    with asyncio.Runner(
-        loop_factory=lambda: ControllerEventLoop(FakeClock())
-    ) as runner:
-        runner.run(_run_two_guests(tmp_path))
+    clock = FakeClock()
+    clock.now_us = deadline_us - 2
+    with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(clock)) as runner:
+        runner.run(_run_two_guests(tmp_path, deadline_us))
 
 
-async def _run_two_guests(tmp_path: Path) -> None:
+async def _run_two_guests(tmp_path: Path, deadline_us: int) -> None:
     loop = asyncio.get_running_loop()
     guests = {}
 
     with ExitStack() as resources:
-        for order, target_ns in ((1, 2_000_400), (0, 2_000_900)):
+        for order, fraction_ns in ((1, 400), (0, 900)):
+            target_ns = deadline_us * 1_000 + fraction_ns
             calendar = TimeTravelCalendar(tmp_path / f"{order}.tt")
             calendar.listen()
             resources.callback(calendar.close)
@@ -386,11 +383,11 @@ async def _run_two_guests(tmp_path: Path) -> None:
 
             for sock in (first_sock, second_sock):
                 guest, target_ns = guests[sock]
-                assert guest.receive() == (_Op.FREE_UNTIL, 1, 2_001_000)
+                assert guest.receive() == (_Op.FREE_UNTIL, 1, (deadline_us + 1) * 1_000)
                 assert guest.receive() == (_Op.RUN, 2, target_ns)
                 get = guest.send(_Op.GET)
                 assert guest.receive() == (_Op.ACK, get, target_ns)
-                assert loop.now_us == 2_000
+                assert loop.now_us == deadline_us
                 if sock is first_sock:
                     # Keep the first guest running long enough to detect another grant.
                     assert not select.select([second_sock], [], [], 0.05)[0]

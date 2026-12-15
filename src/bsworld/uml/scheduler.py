@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from bscontroller.runtime.event_loop import ControllerEventLoop
     from bsuml.timetravel import TimeTravelCalendar
 
-_US_PER_SECOND = 1_000_000
 _NS_PER_US = 1_000
 
 
@@ -44,7 +43,7 @@ class TimeTravelScheduler:
     def __init__(self, loop: ControllerEventLoop, calendar: TimeTravelCalendar) -> None:
         self.loop = loop
         self.calendar = calendar
-        self._timer: asyncio.TimerHandle | None = None
+        self._timer: asyncio.Handle | None = None
         self._due_us: int | None = None
         self._running = False
         self._stopped = False
@@ -86,9 +85,7 @@ class TimeTravelScheduler:
             self._timer.cancel()
         self._due_us = due_us
         self._timer = (
-            None
-            if due_us is None
-            else self.loop.call_at(due_us / _US_PER_SECOND, self._turn)
+            None if due_us is None else self.loop.call_at_us(due_us, self._turn)
         )
 
     def _turn(self) -> None:
@@ -114,9 +111,7 @@ class TimeTravelScheduler:
                 free_until_ns = max(end_ns, self.loop.next_work_us() * _NS_PER_US)
                 update_ns = self.calendar.resume(free_until_ns, deadline)
             elif (update_us := update_ns // _NS_PER_US) > now_us:
-                self._timer = self.loop.call_at(
-                    update_us / _US_PER_SECOND, self._run, update_ns
-                )
+                self._timer = self.loop.call_at_us(update_us, self._run, update_ns)
                 return
             else:
                 update_ns = self.calendar.proceed(end_ns, deadline)
