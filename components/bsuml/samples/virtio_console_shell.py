@@ -74,6 +74,10 @@ class VirtioConsole:
         return () if fd is None else (fd,)
 
     @property
+    def has_input(self) -> bool:
+        return bool(self._input)
+
+    @property
     def has_notifications(self) -> bool:
         return self.backend.has_notifications
 
@@ -166,12 +170,6 @@ async def run(kernel: Path, rootfs: Path, work: Path) -> None:
                 raise failures[0]
             if console.prompt:
                 console.type(commands.popleft())
-                calendar.devices_changed()
-            due_ns = now_ns if calendar.device_service_pending else calendar.next_ns
-            if due_ns is None:
-                raise RuntimeError("the guest waits for nothing")
-            # Nothing else runs, so time jumps straight to the guest's turn.
-            now_ns = max(now_ns, due_ns)
             deadline = time.monotonic() + UML_TIMEOUT
             calendar.service_guest_output()
             calendar.deliver_guest_input(deadline)
@@ -182,6 +180,12 @@ async def run(kernel: Path, rootfs: Path, work: Path) -> None:
                 while update_ns is not None:
                     now_ns = max(now_ns, update_ns)
                     update_ns = calendar.proceed(now_ns + FREE_RUN_NS, deadline)
+                continue
+            due_ns = calendar.next_ns
+            if due_ns is None:
+                raise RuntimeError("the guest waits for nothing")
+            # Nothing else runs, so time jumps straight to the guest's turn.
+            now_ns = due_ns
     finally:
         # Stop the kernel before closing the calendar: UML panics when the
         # calendar closes while it runs.
