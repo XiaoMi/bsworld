@@ -14,7 +14,7 @@ python -m pip install bsclock
 
 ## Run on your own scheduler
 
-A discrete-event scheduler supplies the loop's time by implementing `SimulationClock`: its `advance_to_us()` runs the scheduler's own events up to the target, then grants the target. The scheduler sample runs an asyncio callback and a sleep next to one event of a minimal scheduler, and prints the simulation time of each.
+A discrete-event scheduler supplies the loop's time by implementing `SimulationClock`. Its `advance_to_us()` runs the scheduler's own events up to the target, then grants the target. The sample schedules a callback with `call_at_us()`, runs an event in the external scheduler, and uses a standard `asyncio.sleep()` on the same timeline.
 
 Download [scheduler.py](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/samples/scheduler.py) or use `samples/scheduler.py` from the source distribution.
 
@@ -30,7 +30,7 @@ Sleep completed at 5000 us
 
 ## Run on a BabbleSim PHY
 
-The BabbleSim sample runs an asyncio timer on a PHY's timeline through a `BabbleSimClock`. Follow the [native PHY setup](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#build-the-native-phy) to build BabbleSim with the BLE modem and default `NtNcable` channel.
+The BabbleSim sample uses `sleep_until_us()` to wait until 5,000 microseconds after the first PHY grant. Follow the [native PHY setup](https://github.com/XiaoMi/bsworld/tree/main/components/bs2g4phy#build-the-native-phy) to build BabbleSim with the BLE modem and default `NtNcable` channel.
 
 Download [babblesim_clock.py](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/samples/babblesim_clock.py) or use `samples/babblesim_clock.py` from the source distribution.
 
@@ -98,25 +98,23 @@ The loop dispatches ready callbacks and I/O at the current simulation time befor
 | `clock: SimulationClock` | The clock the loop runs on. |
 | `max_idle_step_us: int` | Configured maximum idle step in microseconds. |
 | `now_us: int` | The loop's current time in microseconds: `clock.now_us`. A subclass with its own notion of the current time overrides it. |
-| `def time(self) -> float` | Return `now_us` in seconds. Use this as the base for absolute timer deadlines. |
+| `def time(self) -> float` | Return `now_us` in seconds for standard asyncio deadlines. |
 | `uses_simulation_time: bool` | Always `True`, read-only: on this loop, simulation time passes while a task waits. A library that does not import BSClock can recognize the loop with `getattr(loop, 'uses_simulation_time', False)`; a nonblocking BS2G4PHY connection refuses requests on it. |
 
 #### Timer deadlines
 
+Use standard asyncio timers and sleeps with float seconds. With `call_at()`, an absolute deadline between ticks rounds up to the same tick regardless of when it was scheduled. With `call_later()` or `asyncio.sleep()`, a positive delay rounds to the nearest microsecond, with a minimum of one microsecond, before it is added to the integer clock. Both APIs share the integer timer queue. Their timer handles report the original deadline in seconds through `when()`.
+
+Use `call_at_us(deadline_us, callback, *args, context=None)` or `await sleep_until_us(deadline_us)` when work must run at a specific simulation microsecond. Both take an absolute integer timestamp on the same clock as `now_us`. The loop caps its requested advance at the deadline and makes the work ready when the clock reaches it. If a clock grants a later tick, overdue work runs at the granted tick. `call_at_us()` returns a cancellable `asyncio.Handle`.
+
 ```python
-def call_at(
-    self, when: float, callback: Callable[..., Any], *args: Any,
-    context: Context | None = None,
-) -> asyncio.TimerHandle: ...
+loop.call_at_us(loop.now_us + 10, callback)
+await loop.sleep_until_us(loop.now_us + 20)
 ```
-
-`when` is an absolute timestamp in seconds on the loop's clock. Pass any callback arguments through `args` and an optional `contextvars.Context` through `context`. The returned handle can cancel the callback.
-
-Align deadlines to integer microseconds. The same precision applies to delays passed to `loop.call_later()` and `asyncio.sleep()`. The loop tolerates floating-point roundoff and raises `ValueError` for deadlines between ticks.
 
 #### Pass time another way
 
-When nothing is ready at the current time, the loop calls `idle(timeout)`. `timeout` is the time to the next timer in seconds, or `None` when no timer is pending. The default advances the clock by `idle_step_us(timeout)`, which is `max_idle_step_us` cut at the next timer, and 0 when that timer is due now. A subclass that passes simulation time another way overrides `idle()`. It may schedule work at the current time, or wait on wall time and return early when I/O becomes ready: `io_fileno()` is readable while the loop has I/O ready, so select it, with any descriptor of your own. Call `super().idle(timeout)` to advance the clock as usual.
+When nothing is ready at the current time, the loop calls `idle(timeout)`. `timeout` is the remaining time to the next timer in seconds, or `None` if the timer queue is empty. The default advances the clock by `idle_step_us(timeout)`, which honors the queued integer deadline and caps the step at `max_idle_step_us`. A subclass that passes simulation time another way overrides `idle()` and uses `idle_step_us(timeout)` to honor pending timers. It may schedule work at the current time or wait on wall time and return early when I/O becomes ready. `io_fileno()` is readable while the loop has I/O ready. Call `super().idle(timeout)` to advance the clock as usual.
 
 ```text
 def idle(self, timeout: float | None) -> None
