@@ -27,7 +27,7 @@ sequenceDiagram
     accTitle: One BSWorld simulation-time step
     accDescr: BSClock processes ready work at t0. When idle it asks its BabbleSimClock for a grant from BabbleSim, then polls for work at the granted time.
     participant TEST as main() / asyncio
-    participant EV as BSClock<br/>SimulationEventLoop
+    participant EV as BSClock<br/>asyncio event loop
     participant CLK as BSClock<br/>BabbleSimClock
     participant PHY as BabbleSim PHY
     participant DEV as PHY participants

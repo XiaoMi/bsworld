@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/architecture.md)
 
-A BSWorld test runs pytest on wall time. `topo.run(main)` runs `main()` in the simulation thread, on its own event loop and `bsclock.BabbleSimClock`. Each Controller has its own thread and uses its radio endpoint as its clock. The Controllers, the simulation thread's clock and the interference sources are participants of one BabbleSim PHY, which grants execution to one participant at a time.
+A BSWorld test runs pytest on wall time. `topo.run(main)` runs `main()` in the simulation thread. The thread uses an `AsyncioSimulationEventLoop` driven by its `bsclock.BabbleSimClock`. Each Controller has its own thread and uses its radio endpoint as its clock. The Controllers, the simulation thread's clock and the interference sources are participants of one BabbleSim PHY, which grants execution to one participant at a time.
 
 | Owner | Runs or owns |
 | --- | --- |
@@ -25,7 +25,7 @@ Before a TX, RX or WAIT, the Controller loop runs the work due before the reques
 
 A Guest boots from the read-only root filesystem. `/init` mounts writable runtime directories and starts a shell on the Virtio console. Virtio Bluetooth carries HCI packets between the Guest's `hci0` and its Controller, in the Controller's thread.
 
-Each Guest's Controller loop drives the Guest's clock through UML's `time-travel=ext` socket. Each Guest is scheduled on its own: when simulation time reaches its request, it runs while its Controller keeps its PHY turn, so other PHY devices do not run until it yields. During a long radio transaction, the PHY pauses the Controller at the Guest's request, so the Guest still runs on time. Guests due in the same microsecond run one after another. A Guest handles its own events without reporting them until its Controller can next act, at the Controller loop's next timer or when the Link Layer runs again. Before it notifies a device, it reports its time and is held there until simulation time reaches it. An idle Guest stops its scheduler tick, and incoming HCI packets or console input wake it.
+Each Guest's Controller loop drives the Guest's clock through UML's `time-travel=ext` socket. While the Guest waits, BSWorld drains its pending Virtio output, then lets the loop finish ready work at the current microsecond. It delivers the resulting input to the Guest and settles due interrupt acknowledgments before granting `FREE_UNTIL` and `RUN`. The Controller keeps its PHY turn while the Guest runs, so other PHY devices wait until the Guest yields. During a long radio transaction, the PHY pauses the Controller at the Guest's request, so the Guest still runs on time. `FREE_UNTIL` covers at least the current microsecond and can extend to the Controller's next timer or Link Layer action. Before the Guest notifies a device, it reports its time and is held there until simulation time reaches it. An idle Guest stops its scheduler tick, and incoming HCI packets or console input wake it.
 
 BSWorld derives each Guest's random seed from its label and passes it to the kernel as `UML_RANDOM_SEED`.
 
