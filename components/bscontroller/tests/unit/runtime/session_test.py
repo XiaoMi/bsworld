@@ -85,6 +85,36 @@ def test_session_synchronizes_after_starting_workers_and_closes_them_first(
     assert events[4:] == ['stop', 'clock closed', 'close', 'PHY stopped']
 
 
+@pytest.mark.parametrize(
+    ('controller_ids', 'clock_id', 'connect_events'),
+    [
+        ((1, 0), 2, [('second', 0), ('first', 1), 'clock connected']),
+        ((1, 2), 0, ['clock connected', ('first', 1), ('second', 2)]),
+        ((0, 2), 1, [('first', 0), 'clock connected', ('second', 2)]),
+    ],
+    ids=['reversed-controllers', 'clock-first', 'clock-between-controllers'],
+)
+def test_session_connects_reserved_participants_in_phy_order(
+    simulation, events, controller_ids, clock_id, connect_events
+):
+    endpoints = [simulation.add_device() for _ in range(3)]
+    controllers = [
+        worker(start=lambda endpoint: events.append(('first', endpoint.dev_id))),
+        worker(start=lambda endpoint: events.append(('second', endpoint.dev_id))),
+    ]
+    controller_endpoints = [endpoints[dev_id] for dev_id in controller_ids]
+    with RadioSession(
+        simulation,
+        controllers,
+        controller_endpoints=controller_endpoints,
+        clock_endpoint=endpoints[clock_id],
+    ) as session:
+        assert session.controllers == list(
+            zip(controller_endpoints, controllers, strict=True)
+        )
+        assert events == [*connect_events, 'synchronized', 'first grant']
+
+
 def test_session_runs_the_host_on_its_clock(simulation):
     session = RadioSession(simulation, [worker()])
 
