@@ -34,9 +34,10 @@ class RadioSession:
     ``controller_endpoints`` in Controller order and a ``clock_endpoint``.
 
     Entering ``with RadioSession(simulation, controllers) as session:`` starts
-    the PHY, starts every worker and synchronizes the participants, blocking on
-    wall time. Then run the Host on ``session.clock``, for example with
-    ``session.run(main)``. Exit stops the workers, then closes the PHY.
+    the PHY, connects the workers and Host clock in PHY device ID order, and
+    waits for the initial clock grant on wall time. Then run the Host on
+    ``session.clock``, for example with ``session.run(main)``. Exit stops the
+    workers, then closes the PHY.
     """
 
     def __init__(
@@ -76,11 +77,14 @@ class RadioSession:
         self._entered = True
         try:
             self._resources.enter_context(self.simulation)
-            # Register all radio participants before requesting the Host's first
-            # PHY grant; startup synchronization needs every configured device present.
+            # The PHY opens participant FIFOs in device ID order.
+            connect_by_id: dict[int, Callable[[], None]] = {
+                self.clock.dev_id: self.clock.connect
+            }
             for endpoint, worker in self.controllers:
-                worker.start(endpoint)
-            self.clock.connect()
+                connect_by_id[endpoint.dev_id] = partial(worker.start, endpoint)
+            for dev_id in sorted(connect_by_id):
+                connect_by_id[dev_id]()
             self.simulation.synchronize()
             self.clock.synchronize()
             self._running = True
