@@ -25,7 +25,7 @@ python -m pip install bsuml
 
 ## Run a guest
 
-A guest needs a calendar and, optionally, devices. The calendar listens on a Unix socket, and the kernel connects to it when it boots. The sample follows these steps with one Virtio console.
+A guest needs a calendar and, optionally, devices. The calendar listens on a Unix socket, and the kernel connects to it when it boots. The sample follows these steps with one Virtio console. See [the exchange through the first WAIT](https://github.com/XiaoMi/bsworld/blob/main/components/bsuml/docs/msc.md#start-the-calendar).
 
 1. Create a `bsuml.timetravel.TimeTravelCalendar` on a socket path and call `listen()`.
 2. Start a `bsuml.vhost.VhostUserBackend` for each Virtio device and call `listen()` on it.
@@ -35,7 +35,7 @@ A guest needs a calendar and, optionally, devices. The calendar listens on a Uni
 
 ## Write the devices
 
-`devices` implements the `GuestDevices` protocol. It wraps your backends and whatever they connect to, such as a socket or a log. While the guest runs, the event loop is blocked, so the calendar services the devices itself: a guest can block on a device until its host side answers.
+`devices` implements the `GuestDevices` protocol. It wraps your backends and whatever they connect to, such as a socket or a log. While the guest runs, the event loop is blocked, so the calendar services the devices itself: a guest can block on a device until its host side answers. See [Virtqueue buffers and completion](https://github.com/XiaoMi/bsworld/blob/main/components/bsuml/docs/msc.md#move-buffers-through-a-queue).
 
 | Member | Use |
 | --- | --- |
@@ -53,7 +53,7 @@ A `VhostUserBackend` provides the parts for one device, including `read_fds`, `w
 
 ## Schedule the guest
 
-The calendar never runs the guest on its own: your code decides when it runs, whether guests run one at a time, and how far each one may run without reporting its events.
+The calendar never runs the guest on its own: your code decides when it runs, whether guests run one at a time, and how far each one may run without reporting its events. See [Holding a guest at UPDATE](https://github.com/XiaoMi/bsworld/blob/main/components/bsuml/docs/msc.md#grant-a-turn-and-hold-at-update).
 
 | Member | Use |
 | --- | --- |
@@ -69,7 +69,7 @@ The calendar never runs the guest on its own: your code decides when it runs, wh
 
 `on_ready` reports device work. Call `service_guest_output()` while the guest waits, then let handlers process that output. Call `deliver_guest_input()` to publish any input they queued and rearm device watches. While the calendar waits for interrupt acknowledgments, it services the notification descriptors and answers time-travel messages on the clock socket. Use the resulting `request_ns` to decide whether to `resume()` the guest at the current time. Use `next_ns` to schedule guest requests and interrupts due later.
 
-Check `has_guest_input` when the guest first waits to find input queued while it was running or held at an UPDATE. The device may need to keep some data queued until the guest offers receive buffers. Device readiness or the guest's next request can trigger another delivery attempt.
+Check `has_guest_input` when the guest first waits to find input queued while it was running or held at an UPDATE. The device may need to keep some data queued until the guest offers receive buffers. Device readiness or the guest's next request can trigger another delivery attempt. See [Input delivery and interrupts during WAIT](https://github.com/XiaoMi/bsworld/blob/main/components/bsuml/docs/msc.md#service-a-waiting-guest).
 
 `free_until_ns` becomes the guest's FREE_UNTIL. The guest handles its own events before that time without reporting them, so pick the earliest time another participant may need to act. The calendar injects later interrupts no earlier than that time, so guest time never moves back. `deadline` is a `time.monotonic()` limit for the clock or interrupt exchanges. The event loop blocks during those exchanges, so simulation time stands still.
 

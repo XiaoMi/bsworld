@@ -71,11 +71,11 @@ An application-supplied clock implements the `SimulationClock` protocol with the
 
 ### BabbleSimClock
 
-A `BabbleSimClock` is a BabbleSim PHY participant that only waits. Reserve its endpoint with `simulation.add_device()` before the PHY starts and pass it to `BabbleSimClock(endpoint, step_timeout_seconds=bs2g4phy.BSIM_IO_TIMEOUT_SECONDS)`. Inside the simulation, call `clock.connect()`, start the other participants, wait for their registration with `simulation.synchronize()`, then take the first grant at time 0 with `clock.synchronize()`. `advance_to_us(target_us)` blocks the calling thread until the PHY grants the target, for at most `step_timeout_seconds` of wall time, and updates `now_us`. Stop the loop running on the clock before `clock.close()`: the PHY waits for every participant that is still connected. Give each other participant whose I/O blocks its own thread.
+A `BabbleSimClock` is a BabbleSim PHY participant that only waits. Reserve its endpoint with `simulation.add_device()` before the PHY starts and pass it to `BabbleSimClock(endpoint, step_timeout_seconds=bs2g4phy.BSIM_IO_TIMEOUT_SECONDS)`. Inside the simulation, use `clock.connect()` to join the clock. If joining participants serially, connect them in PHY device ID order. Wait for registration with `simulation.synchronize()`, then take the first grant at time 0 with `clock.synchronize()`. `advance_to_us(target_us)` blocks the calling thread until the PHY grants the target, for at most `step_timeout_seconds` of wall time, and updates `now_us`. Stop the loop running on the clock before `clock.close()`, since the PHY waits for every participant that is still connected. Give each other participant whose I/O blocks its own thread. See [how the clock obtains a PHY grant](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/docs/msc.md#run-on-a-babblesim-grant).
 
 ### SimulationEventLoop
 
-Construct `SimulationEventLoop(clock, max_idle_step_us=DEFAULT_MAX_IDLE_STEP_US)` to drive a `SimulationClock` synchronously. Schedule and dispatch callbacks from the same thread. Use `now_us` for the current tick and `clock` for the clock supplying time.
+Construct `SimulationEventLoop(clock, max_idle_step_us=DEFAULT_MAX_IDLE_STEP_US)` to drive a `SimulationClock` synchronously. Schedule and dispatch callbacks from the same thread. Use `now_us` for the current tick and `clock` for the clock supplying time. See [how the integer timer sample advances and runs callbacks](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/docs/msc.md#run-integer-timers-step-by-step).
 
 | Member | Use |
 | --- | --- |
@@ -128,7 +128,7 @@ The loop dispatches ready callbacks and I/O at the current simulation time befor
 
 #### Timer deadlines
 
-Use standard asyncio timers and sleeps with float seconds. With `call_at()`, a deadline between ticks rounds up, and a deadline at `loop.time()` is already due. At large simulation times, adjacent microseconds can share the same float representation. With `call_later()` or `asyncio.sleep()`, a positive delay rounds to the nearest microsecond, with a minimum of one microsecond, before it is added to the integer clock. Both APIs share the integer timer queue. Their timer handles report the original deadline in seconds through `when()`.
+Use standard asyncio timers and sleeps with float seconds. With `call_at()`, a deadline between ticks rounds up, and a deadline at `loop.time()` is already due. At large simulation times, adjacent microseconds can share the same float representation. With `call_later()` or `asyncio.sleep()`, a positive delay rounds to the nearest microsecond, with a minimum of one microsecond, before it is added to the integer clock. Both APIs share the integer timer queue. Their timer handles report the original deadline in seconds through `when()`. See [How asyncio and integer timers share the queue](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/docs/msc.md#use-integer-and-asyncio-timers-together).
 
 Use `call_at_us(deadline_us, callback, *args, context=None)` or `await sleep_until_us(deadline_us)` when work must run at a specific simulation microsecond. Both take an absolute integer timestamp on the same clock as `now_us`. The loop caps its requested advance at the deadline and makes the work ready when the clock reaches it. If a clock grants a later tick, overdue work runs at the granted tick. `call_at_us()` returns a cancellable `asyncio.Handle`.
 
@@ -139,7 +139,7 @@ await loop.sleep_until_us(loop.now_us + 20)
 
 #### Pass time another way
 
-Each empty poll with no callbacks or due timers completes at most one `when_idle()` future, in registration order. Its callbacks run at the current tick before I/O that arrived after that poll is processed on the next iteration.
+Each empty poll with no callbacks or due timers completes at most one `when_idle()` future, in registration order. Its callbacks run at the current tick before I/O that arrived after that poll is processed on the next iteration. See [Idle waiters and time advancement](https://github.com/XiaoMi/bsworld/blob/main/components/bsclock/docs/msc.md#drain-current-work-and-advance-when-idle).
 
 When no work or idle waiter is ready, the loop calls `idle(timeout_us)`. `timeout_us` is the remaining time to the next timer in microseconds, or `None` if the timer queue is empty. The default advances the clock by `idle_step_us(timeout_us)`, which honors the queued deadline and caps the step at `max_idle_step_us`. A subclass can override `idle()` to schedule work at the current time or wait on wall time and return early when I/O becomes ready. `io_fileno()` is readable while the loop has I/O ready. Call `super().idle(timeout_us)` to advance the clock as usual.
 

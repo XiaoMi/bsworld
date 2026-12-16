@@ -56,6 +56,8 @@ These guides have a Chinese edition, which must change in the same pull request 
 
 All other documentation, including everything under `components/`, is English only.
 
+For changes to an interface or message order, see [Maintaining the sequence charts](msc/bsworld.md#maintain-these-charts).
+
 Read [Simulation architecture](architecture.md) when changing scheduling or resource ownership.
 
 ## CI

@@ -79,6 +79,7 @@ BSWorld is built from four components, each published on PyPI:
 - [Writing tests](docs/writing-tests.md): topology, simulation time, UML Guests and radio conditions
 - [Logs and captures](docs/artifacts.md): where each test writes its artifacts and how to read them
 - [Simulation architecture](docs/architecture.md): threads, clocks and radio timing
+- [BSWorld topology and cross-module sequence diagrams](docs/msc/bsworld.md)
 - [UML Host tests](tests/integration/uml/README.md): building the Guest kernel, root filesystem and Host programs
 - [Docker image](docker/README.md): running the integration suites in a container
 - [Development](docs/development.md): test suites, code style, CI and releases

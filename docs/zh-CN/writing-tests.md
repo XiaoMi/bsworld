@@ -6,7 +6,7 @@ BSWorld 测试是异步的 pytest 测试。它构建一个拓扑：每个蓝牙 
 
 ## 测试生命周期
 
-`topo` fixture 为每个测试提供独立的 `BluetoothTopology`。测试函数配置并启动拓扑，然后把一个协程函数交给仿真线程运行。
+`topo` fixture 为每个测试提供独立的 `BluetoothTopology`。测试函数配置并启动拓扑，然后把一个协程函数交给仿真线程运行。流程见[拓扑生命周期](../msc/bsworld.md#topology-lifecycle)。
 
 1. 添加 Controller、干扰源和信道衰减。
 2. `await topo.start()` 启动 PHY、Controller 和干扰源。此后不能再修改拓扑。
@@ -50,7 +50,7 @@ controller = topo.add_controller(
 
 ## Bumble Host
 
-`open_bumble_host(stack, controller, name)` 在 Controller 的线程中启动一个 Bumble `Device` 作为它的 Host，并返回供 `main()` 使用的 `BumbleHost`。Device 默认使用 Controller 的地址字节，可用 `address` 指定其他地址；`stack` 关闭时 Device 随之关闭。可以用 `config` 传入 Bumble 的 `DeviceConfiguration`。
+`open_bumble_host(stack, controller, name)` 在 Controller 的线程中启动一个 Bumble `Device` 作为它的 Host，并返回供 `main()` 使用的 `BumbleHost`。Device 默认使用 Controller 的地址字节，可用 `address` 指定其他地址；`stack` 关闭时 Device 随之关闭。可以用 `config` 传入 Bumble 的 `DeviceConfiguration`。流程见[跨线程调用与消息返回](../msc/bsworld.md#controller-calls-and-messages)。
 
 `main()` 从不直接操作 Device，而是把要在 Controller 线程中运行的函数发给 Host：
 
@@ -115,18 +115,16 @@ async def main():
 await topo.run(main)
 ```
 
-下图展示 `main()` 与各无线参与者共用的时钟如何推进一步。事件循环如何选择步长见 [BSClock](../../components/bsclock/README.md#simulationeventloop)。
+仿真时间的两个推进场景见[测试时钟如何取得 PHY 时间分配](../msc/bsworld.md#test-clock-advances-to-a-timer)和[PHY 如何为定时器暂停无线收发](../msc/bsworld.md#controller-radio-yields-at-timer-deadlines)。
 
 `main()` 和每个 Controller 运行在各自的线程中，各自是 PHY 的一个参与者。线程之间的消息在接收方下一次读取消息时生效：默认最多晚 100 ms 仿真时间，并且每次运行的生效时刻都相同。所以不要指望 Host 立即响应 `main()` 发来的消息，应等待它的回复，或让 Host 自己等待，例如在交给 `submit()` 的协程中等待。Host 自己的定时器总能按时运行，在较长的无线收发过程中也是如此：PHY 会在 Host 的下一个定时器时刻暂停该次收发。
-
-<div align="center"><img src="../images/bluetooth-diagram.svg" alt="BSWorld 的一个离散时间步" width="80%"></div>
 
 > [!WARNING]
 > `main()` 和发给 Host 的函数中都不要执行阻塞操作，也不要把工作放到线程中。`time.sleep()` 等阻塞调用会让所在的事件循环停住，所有参与者随之停住。放进 `asyncio.to_thread()` 的工作不会阻止事件循环继续运行，因此它占用的仿真时间取决于宿主机速度，运行结果不再可复现。
 
 ## UML Guest
 
-`UmlGuest` 启动一个 UML 内核，作为一个 Controller 的 Host，其 Virtio Bluetooth 设备连接到该 Controller。Guest 中看到的设备是 `hci0`。BSWorld 在 Controller 的线程中运行 Guest 的设备和时钟。在 `main()` 中用 `async with` 打开 Guest，使它在 `main()` 返回前停止。启动和停止会有意阻塞 Controller 的事件循环，期间仿真时间不推进。
+`UmlGuest` 启动一个 UML 内核，作为一个 Controller 的 Host，其 Virtio Bluetooth 设备连接到该 Controller。Guest 中看到的设备是 `hci0`。BSWorld 在 Controller 的线程中运行 Guest 的设备和时钟。在 `main()` 中用 `async with` 打开 Guest，使它在 `main()` 返回前停止。启动和停止会有意阻塞 Controller 的事件循环，期间仿真时间不推进。流程见[Guest 启动与控制台交互](../msc/bsworld.md#uml-guest-lifecycle-and-console)。
 
 ```python
 import os
@@ -185,7 +183,7 @@ await guest.wait_log(r"BSWORLD_42", timeout=5)
 
 ## 无线条件
 
-在 `topo.start()` 之前添加干扰源并设置衰减。下例在仿真时间第 1 s 到第 2 s 运行一个突发干扰源，它到扫描端的衰减为 80 dB。其他路径使用 60 dB。
+在 `topo.start()` 之前添加干扰源并设置衰减。下例在仿真时间第 1 s 到第 2 s 运行一个突发干扰源，它到扫描端的衰减为 80 dB。其他路径使用 60 dB。流程见[衰减和干扰端点如何映射到 PHY](../msc/bsworld.md#radio-conditions-and-endpoint-mapping)。
 
 ```python
 from bsworld.interference import StaticAttenuation

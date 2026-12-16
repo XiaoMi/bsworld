@@ -66,7 +66,7 @@ PHY log: tx-rx-logs/phy.log
 
 ## Run a simulation
 
-Import the APIs from `bs2g4phy` unless a section names another module. Arguments ending in `_us` are integer simulation microseconds. `timeout` arguments are wall-clock seconds, with defaults `BSIM_CONNECT_TIMEOUT_SECONDS` (30) for connecting and `BSIM_IO_TIMEOUT_SECONDS` (180) for PHY I/O.
+Import the APIs from `bs2g4phy` unless a section names another module. Arguments ending in `_us` are integer simulation microseconds. `timeout` arguments are wall-clock seconds, with defaults `BSIM_CONNECT_TIMEOUT_SECONDS` (30) for connecting and `BSIM_IO_TIMEOUT_SECONDS` (180) for PHY I/O. See [Endpoint allocation, registration and the first grant](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/docs/msc.md#allocate-devices-and-run-the-phy).
 
 ```text
 PhySimulation(sim_id, *, log_dir, directory=None, channel=None,
@@ -118,7 +118,7 @@ await connection.receive_frame(*, start_us, until_us, deadline_us, address, modu
 
 ### Reception
 
-`receive_frame()` and `receive_frame_v2()` return a `Reception` with `packet` (bytes), `size` (reported length), `status` (an `RxStatus` value: `OK`, `CRC_ERROR`, `HEADER_ERROR`, `NO_SYNC`, or `IN_PROGRESS`), `address_us`, `last_us` (last PHY tick), and `rssi_dbm`. `has_frame` is true when `size` is nonzero and the status is `OK` or `CRC_ERROR`. `crc_ok` is true for `OK`. Use `packet` only when `has_frame` is true. The bytes are read as soon as the address is acquired, so `packet` can be nonempty after a failed reception. A CRC-error frame reports a nonzero `size` only with `crc_error_data=True`; otherwise the PHY reports size 0. A frame outside `packet_size` returns `IN_PROGRESS` with an empty `packet` and leaves the connection ready.
+`receive_frame()` and `receive_frame_v2()` return a `Reception` with `packet` (bytes), `size` (reported length), `status` (an `RxStatus` value: `OK`, `CRC_ERROR`, `HEADER_ERROR`, `NO_SYNC`, or `IN_PROGRESS`), `address_us`, `last_us` (last PHY tick), and `rssi_dbm`. `has_frame` is true when `size` is nonzero and the status is `OK` or `CRC_ERROR`. `crc_ok` is true for `OK`. Use `packet` only when `has_frame` is true. The bytes are read as soon as the address is acquired, so `packet` can be nonempty after a failed reception. A CRC-error frame reports a nonzero `size` only with `crc_error_data=True`; otherwise the PHY reports size 0. A frame outside `packet_size` returns `IN_PROGRESS` with an empty `packet` and leaves the connection ready. See [TX and RX requests on the native connection](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/docs/msc.md#send-and-receive-a-radio-frame).
 
 ### LE Coded helpers
 
@@ -126,7 +126,7 @@ await connection.receive_frame(*, start_us, until_us, deadline_us, address, modu
 
 ## Configure path attenuation and interference
 
-Configure the channel and register interference sources before entering the context. Import the sources from `bs2g4phy.interference` and pass each one to `simulation.add_interference(source)`; its process starts when the context opens. Each attenuation override applies to one directed path from `tx` to `rx`, using IDs from `PhyEndpoint.dev_id` or `add_interference()`. The reverse path uses its own override or the channel default.
+Configure the channel and register interference sources before entering the context. Import the sources from `bs2g4phy.interference` and pass each one to `simulation.add_interference(source)`. Its process starts when the context opens. Each attenuation override applies to one directed path from `tx` to `rx`, using IDs from `PhyEndpoint.dev_id` or `add_interference()`. The reverse path uses its own override or the channel default. See [when attenuation and interference take effect](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/docs/msc.md#configure-attenuation-and-interference).
 
 | `ChannelAttenuation` parameter | Default | Meaning |
 | --- | --- | --- |
@@ -164,7 +164,7 @@ PlaybackInterference(input_file, tx=True, rx=True, rssi=True, cca=True)
 
 ## Advanced use
 
-To launch the PHY yourself or drive requests from your own scheduler, see the docstrings of `PhyConnection`, `PhyProcess`, and `phy_command()`.
+To launch the PHY yourself or drive requests from your own scheduler, see the docstrings of `PhyConnection`, `PhyProcess`, and `phy_command()`. Follow [direct PHY process ownership](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/docs/msc.md#own-the-native-process-directly) and [the callback at a radio pause](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/docs/msc.md#pause-a-radio-operation-and-reevaluate).
 
 ## Develop from source
 

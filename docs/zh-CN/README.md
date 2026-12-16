@@ -79,6 +79,7 @@ BSWorld 由四个组件构成，每个组件都发布在 PyPI 上：
 - [编写测试](writing-tests.md)：拓扑、仿真时间、UML Guest 和无线条件
 - [日志与抓包](artifacts.md)：每个用例的产物位置和查看方法
 - [仿真架构](architecture.md)：线程、时钟和无线时序
+- [BSWorld 拓扑与跨模块时序](../msc/bsworld.md)
 - [UML Host 测试](../../tests/integration/uml/README.zh-CN.md)：构建 Guest 内核、根文件系统和 Host 程序
 - [Docker 镜像](../../docker/README.zh-CN.md)：在容器中运行集成套件
 - [开发](development.md)：测试套件、代码风格、CI 和发布
