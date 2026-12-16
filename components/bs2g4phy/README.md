@@ -66,7 +66,7 @@ PHY log: tx-rx-logs/phy.log
 
 ## Run a simulation
 
-Import the APIs from `bs2g4phy` unless a section names another module. Arguments ending in `_us` are integer simulation microseconds. `timeout` arguments are wall-clock seconds, with defaults `BSIM_CONNECT_TIMEOUT_SECONDS` (30) for connecting and `BSIM_IO_TIMEOUT_SECONDS` (180) for PHY I/O. See [Endpoint allocation, registration and the first grant](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/docs/msc.md#allocate-devices-and-run-the-phy).
+Import the APIs from `bs2g4phy` unless a section names another module. Arguments ending in `_us` are integer simulation microseconds. `timeout` arguments are wall-clock seconds, with defaults `BSIM_CONNECT_TIMEOUT_SECONDS` (30) for connecting and `BSIM_IO_TIMEOUT_SECONDS` (180) for PHY I/O.
 
 ```text
 PhySimulation(sim_id, *, log_dir, directory=None, channel=None,
@@ -90,9 +90,9 @@ PhySimulation(sim_id, *, log_dir, directory=None, channel=None,
 | `configure_channel(channel)` | Set the channel after allocating device IDs and before entering the context. |
 | `synchronize()` | Call inside the context after starting your participants. Blocks until every device has registered, and raises `RuntimeError` if the PHY exits first. |
 
-Starting and stopping a simulation happens on wall time, so these calls block instead of running on an event loop. Device IDs start at 0 and follow the order of the `add_*` calls. Reserve every participant before entering the context with `with simulation:`. Entering starts the PHY and the managed interference processes. Then connect your participants with `connection.connect()`, from other threads if they connect concurrently, and call `simulation.synchronize()`. Close your participants before exiting the context.
+Starting and stopping a simulation happens on wall time, so these calls block instead of running on an event loop. Device IDs start at 0 and follow the order of the `add_*` calls. Reserve every participant before entering the context with `with simulation:`. Entering starts the PHY and the managed interference processes. Then connect your participants with `connection.connect()`, from other threads if they connect concurrently, and call `simulation.synchronize()`. Close your participants before exiting the context. See [PHY startup and participant registration](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/docs/msc.md#allocate-devices-and-run-the-phy).
 
-BabbleSim grants one device at a time and waits for its next request. At the same simulation microsecond it orders events by PHY operation priority, then by ascending device ID. Keep the allocation order, random seeds, and timed inputs fixed to replay a simulation.
+BabbleSim grants one device at a time and waits for its next request. At the same simulation microsecond it orders events by PHY operation priority, then by ascending device ID. Keep the allocation order, random seeds, and timed inputs fixed to replay a simulation. See [how a participant requests a time grant](https://github.com/XiaoMi/bsworld/blob/main/components/bs2g4phy/docs/msc.md#wait-for-a-time-grant-or-exchange-a-native-message).
 
 ## Transmit and receive frames
 

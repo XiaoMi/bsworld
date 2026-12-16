@@ -61,7 +61,7 @@ Each suite runs the Host in a UML Guest against a Bumble peer.
 
 ## How it works
 
-Each Host runs in the thread of its own BSController, and `topo.run(main)` runs `main()` in the simulation thread, which drives the Hosts through messages. The Controllers and the simulation thread share one BabbleSim PHY, which grants simulation time to one participant at a time; see [Simulation architecture](docs/architecture.md).
+A Bumble Host runs in its Controller's thread. A UML Host runs in a guest process, with its time-travel scheduler and Virtio backends in the Controller thread. `topo.run(main)` runs `main()` in the simulation thread, which drives the Hosts through messages. The Controllers and the simulation thread share one BabbleSim PHY, which grants simulation time to one participant at a time. See [Simulation architecture](docs/architecture.md).
 
 ## Components
 
@@ -70,7 +70,7 @@ BSWorld is built from four components, each published on PyPI:
 | Component | Role |
 |---|---|
 | [BS2G4PHY](components/bs2g4phy/README.md) | Python participants on a BabbleSim 2.4 GHz PHY: process startup, device IDs, frames, attenuation and interference |
-| [BSClock](components/bsclock/README.md) | Asyncio on simulation time: a BabbleSim PHY's, through BS2G4PHY, or a discrete-event scheduler's of your own |
+| [BSClock](components/bsclock/README.md) | Integer microsecond scheduling on BabbleSim or a custom clock, with an asyncio adapter |
 | [BSController](components/bscontroller/README.md) | A software Bluetooth LE Controller with an H4 HCI interface |
 | [BSUML](components/bsuml/README.md) | User Mode Linux guests on simulation time: the time-travel calendar and a vhost-user backend for Virtio devices |
 

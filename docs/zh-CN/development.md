@@ -24,8 +24,6 @@ BSWorld 的 Guest 适配层、Virtio Bluetooth 和控制台设备，以及它在
 pytest --cov=bsworld tests/unit
 ```
 
-修改接口或消息顺序时，参见[时序图维护约定](../msc/bsworld.md#maintain-these-charts)。
-
 修改调度、无线行为、Host 环境或拓扑生命周期时，除单元测试外，还要运行受影响的集成套件。
 
 ## 代码风格
@@ -57,6 +55,10 @@ ruff format .
 | `docker/README.md`、`tests/integration/uml/README.md` | 同目录下的 `README.zh-CN.md` |
 
 其他文档只有英文版，包括 `components/` 下的全部文档。
+
+修改接口或消息顺序时，检查对应的[时序图](../msc/bsworld.md)。组件 README 说明 API 的调用方式、参数和默认值，并提供可运行的示例。把相关用法链接到对应时序图。图前说明场景和负责的模块，图中标出 API 入口，字段和报文细节链接到定义。
+
+协议交互由负责该协议的组件时序图说明。跨模块时序图说明 BSWorld 何时使用该流程，并链接到组件时序图。对照代码和测试核查顺序，并预览编辑后的 Mermaid 图。
 
 修改调度或资源归属时，请阅读[仿真架构](architecture.md)。
 

@@ -1,8 +1,6 @@
 # BSClock sequence diagrams
 
-[BSClock guide](../README.md)
-
-BSClock runs callbacks at integer microseconds on a caller-supplied clock. The synchronous scheduler owns the timer queue. The asyncio adapter uses that scheduler and lets asyncio execute ready tasks, futures and I/O callbacks. A clock can be a local scheduler or a BabbleSim PHY participant.
+[BSClock](../README.md) runs callbacks at integer microseconds on a caller-supplied clock. The synchronous scheduler owns the timer queue. The asyncio adapter uses that scheduler and lets asyncio execute ready tasks, futures and I/O callbacks. A clock can be a local scheduler or a BabbleSim PHY participant.
 
 ## Run integer timers step by step
 
@@ -117,12 +115,14 @@ For the adapter's `idle(timeout_us)`, the argument is the time remaining to `nex
 
 ## Run on a BabbleSim grant
 
-`BabbleSimClock` owns a waiting-only PHY endpoint. Reserve it before starting the simulation. After connecting all participants and synchronizing PHY registration, take the clock's first grant and then let the event loop drive advances. Give blocking participants separate threads. Closing the clock releases its PHY registration. [BabbleSim clock sample](../samples/babblesim_clock.py)
+`BabbleSimClock` owns a waiting-only PHY endpoint. The application reserves it before starting the simulation and takes its first grant after all participants register. In the sample, `AsyncioSimulationEventLoop` runs `main()` and delegates clock advances to `SimulationEventLoop`. Give blocking participants separate threads. Closing the clock releases its PHY registration. [BabbleSim clock sample](../samples/babblesim_clock.py)
 
 ```mermaid
 sequenceDiagram
     participant App as Simulation owner
     participant Setup as PhySimulation
+    participant Adapter as AsyncioSimulationEventLoop
+    participant Timers as SimulationEventLoop
     participant Clock as BabbleSimClock
     participant Endpoint as PhyConnection
     participant PHY as BabbleSim PHY
@@ -137,14 +137,17 @@ sequenceDiagram
     Clock->>Endpoint: wait_sync(now_us)
     Endpoint->>PHY: WAIT
     PHY-->>Endpoint: WAIT_END
-    loop While the event loop is running
-        App->>Clock: advance_to_us(target_us)
+    App->>Adapter: Run main()
+    loop Each idle advance
+        Adapter->>Timers: idle(timeout_us)
+        Timers->>Clock: advance_to_us(target_us)
         Clock->>Endpoint: wait_sync(target_us, step_timeout_seconds)
         Endpoint->>PHY: WAIT
         PHY-->>Endpoint: WAIT_END
-        Clock-->>App: Update now_us and return target_us
+        Clock-->>Timers: Update now_us and return target_us
     end
-    App->>App: Stop and close the event loop
+    Adapter-->>App: Return main() result
+    App->>Adapter: Close the event loop
     App->>Clock: close()
     Clock->>Endpoint: close()
     App->>Setup: Exit context after all participants close

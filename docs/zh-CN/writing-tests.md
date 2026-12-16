@@ -2,7 +2,7 @@
 
 [English](../writing-tests.md) | 简体中文
 
-BSWorld 测试是异步的 pytest 测试。它构建一个拓扑：每个蓝牙 Host 对应一个 Controller，所有 Controller 共用一个仿真无线环境；可按需加入干扰和路径衰减；然后在仿真时间中驱动各 Host 并检查它们的输出。Host 可以是 Bumble，也可以是运行在 UML Guest 中的 Host 协议栈，都运行在各自 Controller 的线程中。
+BSWorld 测试是异步的 pytest 测试。它为每个蓝牙 Host 配置一个 Controller，各 Controller 共用仿真无线环境，并可按需加入干扰和路径衰减。测试在仿真时间中驱动各 Host 并检查它们的输出。Bumble Host 运行在其 Controller 线程中。UML Host 运行在 Guest 进程中，通过 Virtio Bluetooth 连接到 Controller。
 
 ## 测试生命周期
 
@@ -50,9 +50,9 @@ controller = topo.add_controller(
 
 ## Bumble Host
 
-`open_bumble_host(stack, controller, name)` 在 Controller 的线程中启动一个 Bumble `Device` 作为它的 Host，并返回供 `main()` 使用的 `BumbleHost`。Device 默认使用 Controller 的地址字节，可用 `address` 指定其他地址；`stack` 关闭时 Device 随之关闭。可以用 `config` 传入 Bumble 的 `DeviceConfiguration`。流程见[跨线程调用与消息返回](../msc/bsworld.md#controller-calls-and-messages)。
+`open_bumble_host(stack, controller, name)` 在 Controller 的线程中启动一个 Bumble `Device` 作为它的 Host，并返回供 `main()` 使用的 `BumbleHost`。Device 默认使用 Controller 的地址字节，可用 `address` 指定其他地址。`stack` 关闭时 Device 随之关闭。可以用 `config` 传入 Bumble 的 `DeviceConfiguration`。流程见 [Bumble Host 的挂接与关闭](../msc/bsworld.md#bumble-host-attachment)。
 
-`main()` 从不直接操作 Device，而是把要在 Controller 线程中运行的函数发给 Host：
+`main()` 把需要操作 Device 的函数发给 Controller 线程执行。[跨线程调用时序](../msc/bsworld.md#controller-calls-and-messages)展示了这些函数何时开始执行，以及消息和结果如何返回。
 
 - `await host.call(function, *args)` 运行 `function(device, *args)` 并返回其结果。
 - `host.submit(function, *args)` 运行 `function(channel, device, *args)`，并立即返回一个 `RemoteTask`。协程与 `main()` 之间通过 `channel.send()` 和 `task.receive()`、`task.send()` 和 `channel.receive()` 交换消息。`await task` 返回协程的结果或抛出它的异常；取消该任务会取消协程。
@@ -124,7 +124,7 @@ await topo.run(main)
 
 ## UML Guest
 
-`UmlGuest` 启动一个 UML 内核，作为一个 Controller 的 Host，其 Virtio Bluetooth 设备连接到该 Controller。Guest 中看到的设备是 `hci0`。BSWorld 在 Controller 的线程中运行 Guest 的设备和时钟。在 `main()` 中用 `async with` 打开 Guest，使它在 `main()` 返回前停止。启动和停止会有意阻塞 Controller 的事件循环，期间仿真时间不推进。流程见[Guest 启动与控制台交互](../msc/bsworld.md#uml-guest-lifecycle-and-console)。
+`UmlGuest` 启动一个 UML 内核，Guest 的 Host 协议栈通过 Virtio Bluetooth 设备连接到 Controller。Guest 中看到的设备是 `hci0`。Controller 线程运行 Guest 的时间调度器和 Virtio 后端。在 `main()` 中用 `async with` 打开 Guest，使它在 `main()` 返回前停止。启动和停止会有意阻塞 Controller 的事件循环，期间仿真时间不推进。流程见[Guest 启动与控制台交互](../msc/bsworld.md#uml-guest-lifecycle-and-console)。
 
 ```python
 import os

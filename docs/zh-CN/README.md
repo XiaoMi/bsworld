@@ -61,7 +61,7 @@ pytest tests/integration/babblesim --require-integration -q
 
 ## 工作原理
 
-每个 Host 运行在自己的 BSController 的线程中，`topo.run(main)` 在仿真线程中运行 `main()`，`main()` 通过消息驱动各 Host。各 Controller 和仿真线程共用一个 BabbleSim PHY，PHY 每次只把仿真时间分配给一个参与者；详见[仿真架构](architecture.md)。
+Bumble Host 运行在其 Controller 线程中。UML Host 运行在独立的 Guest 进程中，Controller 线程负责 Guest 的时间调度和 Virtio 后端。`topo.run(main)` 在仿真线程中运行 `main()`，由它通过消息驱动各 Host。各 Controller 和仿真线程共用一个 BabbleSim PHY，PHY 每次只把仿真时间分配给一个参与者。详见[仿真架构](architecture.md)。
 
 ## 组件
 
@@ -70,7 +70,7 @@ BSWorld 由四个组件构成，每个组件都发布在 PyPI 上：
 | 组件 | 作用 |
 |---|---|
 | [BS2G4PHY](../../components/bs2g4phy/README.md) | BabbleSim 2.4 GHz PHY 上的 Python 参与者：进程启动、设备编号、帧、衰减和干扰 |
-| [BSClock](../../components/bsclock/README.md) | 让 asyncio 运行在仿真时间上：经 BS2G4PHY 使用 BabbleSim PHY 的时间，或使用自定义离散事件调度器的时间 |
+| [BSClock](../../components/bsclock/README.md) | 整数微秒调度，可使用 BabbleSim 或自定义时钟，并提供 asyncio 适配器 |
 | [BSController](../../components/bscontroller/README.md) | 提供 H4 HCI 接口的软件蓝牙 LE Controller |
 | [BSUML](../../components/bsuml/README.md) | 按仿真时间运行的 User Mode Linux Guest：time-travel 日历和 Virtio 设备的 vhost-user 后端 |
 

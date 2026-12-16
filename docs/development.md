@@ -56,7 +56,9 @@ These guides have a Chinese edition, which must change in the same pull request 
 
 All other documentation, including everything under `components/`, is English only.
 
-For changes to an interface or message order, see [Maintaining the sequence charts](msc/bsworld.md#maintain-these-charts).
+When changing an interface or message order, check the relevant [sequence diagrams](msc/bsworld.md). Component READMEs explain how to call the API, including parameters, defaults and runnable examples. Link from the workflow in the README to its diagram. Introduce the scenario and its owner, show the entry points and link to definitions for field and packet details.
+
+Keep each protocol exchange in the diagram of the component that owns it. Cross-module diagrams show when BSWorld uses that exchange and link to the component diagram. Check the sequence against the code and tests and preview the edited Mermaid block.
 
 Read [Simulation architecture](architecture.md) when changing scheduling or resource ownership.
 
