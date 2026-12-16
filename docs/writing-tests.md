@@ -6,7 +6,7 @@ A BSWorld test is an async pytest test. It builds a topology with one Controller
 
 ## Test lifecycle
 
-The `topo` fixture gives each test its own `BluetoothTopology`. The test function configures and starts the topology, then hands a coroutine function to the simulation thread.
+The `topo` fixture gives each test its own `BluetoothTopology`. The test function configures and starts the topology, then hands a coroutine function to the simulation thread. See [Topology lifecycle](msc/bsworld.md#topology-lifecycle).
 
 1. Add Controllers, interference sources and channel attenuation.
 2. `await topo.start()` starts the PHY, the Controllers and the interference sources. The topology cannot be changed after this.
@@ -50,7 +50,7 @@ controller = topo.add_controller(
 
 ## Bumble Hosts
 
-`open_bumble_host(stack, controller, name)` powers on a Bumble `Device` in the Controller's thread, as its Host, and returns a `BumbleHost` for `main()`. The Device uses the Controller's address bytes as its Bumble address unless you pass `address`, and powers off when `stack` closes. Pass the Device a Bumble `DeviceConfiguration` with `config`.
+`open_bumble_host(stack, controller, name)` powers on a Bumble `Device` in the Controller's thread, as its Host, and returns a `BumbleHost` for `main()`. The Device uses the Controller's address bytes as its Bumble address unless you pass `address`, and powers off when `stack` closes. Pass the Device a Bumble `DeviceConfiguration` with `config`. See [Cross-thread calls and replies](msc/bsworld.md#controller-calls-and-messages).
 
 `main()` never touches the Device. It sends the Host functions that run in the Controller's thread:
 
@@ -115,18 +115,16 @@ async def main():
 await topo.run(main)
 ```
 
-The diagram shows one step of the clock shared by `main()` and the radio participants. [BSClock](../components/bsclock/README.md#simulationeventloop) describes how the loop chooses its steps.
+Follow [how the test clock obtains a PHY grant](msc/bsworld.md#test-clock-advances-to-a-timer) and [how the PHY pauses radio work for a timer](msc/bsworld.md#controller-radio-yields-at-timer-deadlines).
 
 `main()` and each Controller run in their own threads, each on its own participant of the PHY. A message between threads takes effect when the receiver next reads its messages: after at most 100 ms of simulation time by default, and at the same simulation time in every run. So do not expect a Host to act at once on a message from `main()`. Wait for its reply, or let the Host wait, for example in a coroutine passed to `submit()`. A Host's own timers run on time, also during a long radio transaction: the PHY pauses the transaction at the Host's next timer.
-
-<div align="center"><img src="images/bluetooth-diagram.svg" alt="One BSWorld discrete-time step" width="80%"></div>
 
 > [!WARNING]
 > Keep blocking and threaded work out of `main()` and out of the functions you send to a Host. A blocking call such as `time.sleep()` stops its loop and every participant with it. Work in `asyncio.to_thread()` lets the loop run on, so the simulation time it takes depends on host speed and the run no longer repeats.
 
 ## UML Guests
 
-`UmlGuest` boots a UML kernel whose Virtio Bluetooth device is connected to one Controller, as that Controller's Host. The Guest sees it as `hci0`. BSWorld runs the Guest's devices and clock in the Controller's thread. Open the Guest inside `main()` with `async with`, so it stops before `main()` returns. Starting and stopping block the Controller's loop on purpose, and simulation time does not advance meanwhile.
+`UmlGuest` boots a UML kernel whose Virtio Bluetooth device is connected to one Controller, as that Controller's Host. The Guest sees it as `hci0`. BSWorld runs the Guest's devices and clock in the Controller's thread. Open the Guest inside `main()` with `async with`, so it stops before `main()` returns. Starting and stopping block the Controller's loop on purpose, and simulation time does not advance meanwhile. See [Guest startup and console I/O](msc/bsworld.md#uml-guest-lifecycle-and-console).
 
 ```python
 import os
@@ -185,7 +183,7 @@ The commands for each Host and the lines they wait for are in the suite tests, f
 
 ## Radio conditions
 
-Add interference sources and set attenuation before `topo.start()`. This example runs a burst interferer from 1 s to 2 s of simulation time and attenuates it by 80 dB toward the scanner. Other paths use 60 dB.
+Add interference sources and set attenuation before `topo.start()`. This example runs a burst interferer from 1 s to 2 s of simulation time and attenuates it by 80 dB toward the scanner. Other paths use 60 dB. See [Mapping attenuation and interference to PHY endpoints](msc/bsworld.md#radio-conditions-and-endpoint-mapping).
 
 ```python
 from bsworld.interference import StaticAttenuation

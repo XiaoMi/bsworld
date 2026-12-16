@@ -67,9 +67,15 @@ scan le
 
 ## Using BSController from Python
 
-Create one `RadioController` per Host and a `bs2g4phy.PhySimulation`, then enter `with RadioSession(simulation, controllers) as session:`. Entry starts the PHY and the Controllers, and exit stops them; both block on wall time. In between, `session.run(main)` runs `main()` in a `bsclock.AsyncioSimulationEventLoop` driven by the session's `bsclock.BabbleSimClock`.
+Create one `RadioController` per Host and a `bs2g4phy.PhySimulation`, then enter `with RadioSession(simulation, controllers) as session:`. Entry starts the PHY and the Controllers, and exit stops them. Both block on wall time. In between, `session.run(main)` runs `main()` in a `bsclock.AsyncioSimulationEventLoop` driven by the session's `bsclock.BabbleSimClock`. See [session startup and first grant](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#configuration-and-session-startup).
 
-Each Host runs in its Controller's thread. `main()` reaches that thread with `await controller.call(function, *args)`, which runs a coroutine on the Controller's loop and returns its result, and `post(function, *args)`, which queues a plain call; there the Host uses `port = await controller.host_port()` and `connection = port.attach(host_sink)`. Send complete H4 packets with `connection.on_packet(packet)` and detach with `connection.close()`. The [Bumble Host samples](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#bumble-host-samples) work this way. To serve a Host in another process, bridge a socket to `host_port()` on the Controller's loop, as [serve.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/serve.py) does. `RadioController(name, public_address='00:00:00:00:00:00', ...)` takes these parameters, all keyword-only after `public_address`.
+Each Host runs in its Controller's thread. From `main()`, use `await controller.call(function, *args)` to run a coroutine there and get its result. Use `controller.post(function, *args)` to queue a plain callback. See [when the Controller reads its inbox](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#calls-from-another-thread).
+
+On the Controller's loop, the Host uses `port = await controller.host_port()` and `connection = port.attach(host_sink)`. Send complete H4 packets with `connection.on_packet(packet)` and detach with `connection.close()`. See [Host attachment and H4 delivery](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#attach-a-host-and-exchange-h4-packets).
+
+The [Bumble Host samples](https://github.com/XiaoMi/bsworld/tree/main/components/bscontroller#bumble-host-samples) attach in the Controller thread. To serve a Host in another process, bridge a socket to the Controller's loop as in [serve.py](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/samples/serve.py).
+
+`RadioController(name, public_address='00:00:00:00:00:00', ...)` takes these parameters, all keyword-only after `public_address`.
 
 | Parameter | Use |
 | --- | --- |
@@ -89,7 +95,7 @@ The docstrings describe the lower-level APIs. `RadioController` covers the in-th
 
 ## HCI and radio captures
 
-Run `serve.py` with `--capture-air --log-dir /tmp/bscontroller` to save HCI and radio captures for each Controller and a shared Ellisys trace. From Python, set `hci_snoop_file` and `rf_pcap_file` on each `RadioController`, and pass one `EllisysCapture(path)` as `ellisys_capture` to each Controller whose transmissions belong in the shared trace. Close the `EllisysCapture` after the Controllers stop, for example after leaving `RadioSession`. All capture timestamps use simulation time.
+Run `serve.py` with `--capture-air --log-dir /tmp/bscontroller` to save HCI and radio captures for each Controller and a shared Ellisys trace. From Python, set `hci_snoop_file` and `rf_pcap_file` on each `RadioController`, and pass one `EllisysCapture(path)` as `ellisys_capture` to each Controller whose transmissions belong in the shared trace. Close the `EllisysCapture` after the Controllers stop, for example after leaving `RadioSession`. All capture timestamps use simulation time. See [Where packets enter the capture files](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#capture-and-shutdown).
 
 BTSnoop and PCAPNG use `RadioController(wall_clock_start=...)` to map simulation time zero to a datetime with a UTC offset. The default is the Unix epoch, `1970-01-01T00:00:00Z`. Both formats store UTC instants, and Wireshark displays them in its configured time zone. Set the capture origin for `serve.py` with `--start-time 2026-12-12T09:30:00+08:00`. By default, `--realtime` uses the local time when the sample launches, and accelerated simulation uses the Unix epoch. With `--capture-air`, the sample prints the chosen start time.
 
@@ -246,11 +252,11 @@ Each active CIS direction supports a burst number (BN) of 1 and a flush timeout 
 
 ## How it works
 
-The HCI layer exchanges packets with the Host. The Link Layer implements the Controller procedures, and the radio adapter exchanges frames with the PHY through `bs2g4phy`. Protocol behavior follows [Bluetooth Core 6.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/architecture,-change-history,-and-conventions/architecture.html#UUID-37039e1f-e0cd-37ce-2cf0-15dd6e6cff2e).
+The HCI layer exchanges packets with the Host. The Link Layer implements the Controller procedures, and the radio adapter exchanges frames with the PHY through `bs2g4phy`. Protocol behavior follows [Bluetooth Core 6.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v6.3/out/en/architecture,-change-history,-and-conventions/architecture.html#UUID-37039e1f-e0cd-37ce-2cf0-15dd6e6cff2e). See [How an HCI command reaches the Link Layer](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#hci-codec-and-command-dispatch).
 
 <div align="center"><img src="https://raw.githubusercontent.com/XiaoMi/bsworld/main/components/bscontroller/docs/images/radio_controller_arch.svg" alt="Each BSController has an HCI layer, Link Layer and radio adapter on its own BSClock-based event loop. BS2G4PHY connects the workers to a shared BabbleSim PHY." width="80%"><br><em>Figure 1: Controllers on a shared PHY</em></div>
 
-The Link Layer has separate managers for advertising, scanning, initiating connections, synchronization, ACL connections, and isochronous groups. Each ACL connection keeps its own control-procedure state, encryption state and event executor. A single scheduler coordinates radio use across the roles. BSController computes LE channel frequencies, frame bounds, airtime and CRCs. The BabbleSim adapter passes the radio parameters to `bs2g4phy`, which handles FIFO I/O, native receive statuses and the two modem transactions used for LE Coded PHY.
+The Link Layer has separate managers for advertising, scanning, initiating connections, synchronization, ACL connections, and isochronous groups. Each ACL connection keeps its own control-procedure state, encryption state and event executor. A single scheduler coordinates radio use across the roles. BSController computes LE channel frequencies, frame bounds, airtime and CRCs. The BabbleSim adapter passes the radio parameters to `bs2g4phy`, which handles FIFO I/O, native receive statuses and the two modem transactions used for LE Coded PHY. See [Link Layer scheduling and PHY pauses](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#link-layer-procedures-and-radio-timing).
 
 Each `RadioController` owns a worker thread with its own event loop and PHY connection, and its Host runs on that loop. The worker begins processing Host commands once its radio has synchronized with the PHY. `PhySimulation` allocates device IDs and manages the native PHY and interference processes. `RadioSession` coordinates the Controller workers and reserves a time-only PHY participant for the Host clock.
 

@@ -17,11 +17,11 @@ class BabbleSimClock:
     """A BabbleSim PHY participant that only waits, as a ``SimulationClock``.
 
     Reserve its ``endpoint`` with ``simulation.add_device()`` before the PHY
-    starts. Inside the simulation, ``connect()`` it, start the other
-    participants, wait for their registration with ``simulation.synchronize()``,
-    then take the first grant with ``synchronize()``. Call ``close()`` on the
-    clock after its event loop stops. The PHY waits for every participant
-    that is still connected.
+    starts. Inside the simulation, connect participants in PHY device ID
+    order when joining them serially. Use ``connect()`` for the clock, wait
+    for registration with ``simulation.synchronize()``, then take the first
+    grant with ``synchronize()``. Call ``close()`` on the clock after its event
+    loop stops. The PHY waits for every participant that is still connected.
 
     Each grant blocks the calling thread on wall time, for at most
     ``step_timeout_seconds``. ``now_us`` starts at 0.

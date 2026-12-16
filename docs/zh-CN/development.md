@@ -24,6 +24,8 @@ BSWorld 的 Guest 适配层、Virtio Bluetooth 和控制台设备，以及它在
 pytest --cov=bsworld tests/unit
 ```
 
+修改接口或消息顺序时，参见[时序图维护约定](../msc/bsworld.md#maintain-these-charts)。
+
 修改调度、无线行为、Host 环境或拓扑生命周期时，除单元测试外，还要运行受影响的集成套件。
 
 ## 代码风格
