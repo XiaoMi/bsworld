@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/writing-tests.md)
 
-A BSWorld test is an async pytest test. It builds a topology with one Controller per Bluetooth Host on a shared simulated radio, optionally adds interference and path attenuation, then drives the Hosts in simulation time and checks what they report. A Host is either Bumble or a Host stack in a UML Guest, and runs in its Controller's thread.
+A BSWorld test is an async pytest test. It builds a topology with one Controller per Bluetooth Host on a shared simulated radio, optionally adds interference and path attenuation, then drives the Hosts in simulation time and checks what they report. A Bumble Host runs in its Controller's thread. A UML Host runs in a guest process and connects to the Controller through Virtio Bluetooth.
 
 ## Test lifecycle
 
@@ -50,9 +50,9 @@ controller = topo.add_controller(
 
 ## Bumble Hosts
 
-`open_bumble_host(stack, controller, name)` powers on a Bumble `Device` in the Controller's thread, as its Host, and returns a `BumbleHost` for `main()`. The Device uses the Controller's address bytes as its Bumble address unless you pass `address`, and powers off when `stack` closes. Pass the Device a Bumble `DeviceConfiguration` with `config`. See [Cross-thread calls and replies](msc/bsworld.md#controller-calls-and-messages).
+`open_bumble_host(stack, controller, name)` powers on a Bumble `Device` in the Controller's thread, as its Host, and returns a `BumbleHost` for `main()`. The Device uses the Controller's address bytes as its Bumble address unless you pass `address`, and powers off when `stack` closes. Pass the Device a Bumble `DeviceConfiguration` with `config`. See [Bumble Host attachment and shutdown](msc/bsworld.md#bumble-host-attachment).
 
-`main()` never touches the Device. It sends the Host functions that run in the Controller's thread:
+`main()` sends functions to run on the Device in the Controller's thread. The [cross-thread call sequence](msc/bsworld.md#controller-calls-and-messages) shows when those functions start and how messages and results return.
 
 - `await host.call(function, *args)` runs `function(device, *args)` and returns its result.
 - `host.submit(function, *args)` runs `function(channel, device, *args)` and returns a `RemoteTask` at once. The coroutine and `main()` exchange messages with `channel.send()` and `task.receive()`, and with `task.send()` and `channel.receive()`. `await task` returns the coroutine's result or raises its exception; cancelling the task cancels the coroutine.
@@ -124,7 +124,7 @@ Follow [how the test clock obtains a PHY grant](msc/bsworld.md#test-clock-advanc
 
 ## UML Guests
 
-`UmlGuest` boots a UML kernel whose Virtio Bluetooth device is connected to one Controller, as that Controller's Host. The Guest sees it as `hci0`. BSWorld runs the Guest's devices and clock in the Controller's thread. Open the Guest inside `main()` with `async with`, so it stops before `main()` returns. Starting and stopping block the Controller's loop on purpose, and simulation time does not advance meanwhile. See [Guest startup and console I/O](msc/bsworld.md#uml-guest-lifecycle-and-console).
+`UmlGuest` boots a UML kernel whose Virtio Bluetooth device connects the Guest's Host stack to its Controller. The Guest sees the device as `hci0`. The Controller thread runs the time-travel scheduler and Virtio backends. Open the Guest inside `main()` with `async with`, so it stops before `main()` returns. Starting and stopping block the Controller's loop on purpose, and simulation time does not advance meanwhile. See [Guest startup and console I/O](msc/bsworld.md#uml-guest-lifecycle-and-console).
 
 ```python
 import os

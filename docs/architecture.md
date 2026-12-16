@@ -10,12 +10,13 @@ A BSWorld test runs pytest on wall time. `topo.run(main)` runs `main()` in the s
 | --- | --- |
 | Test thread | Topology setup and teardown, pytest fixtures and results |
 | Simulation thread | `main()`, its simulation timers, and calls to Hosts |
-| Controller thread | Link Layer, HCI, radio, and one Host. UML devices and the Guest scheduler run here while the kernel runs in its own process |
+| Controller thread | Link Layer, HCI and radio, plus the Bumble Host or the UML Guest scheduler and Virtio backends |
+| UML Guest process | Guest kernel, Bluetooth Host stack and test tools |
 | PHY process | Time grants, RF transactions, channel model and interference |
 
-A Bumble Host runs on its Controller's event loop. `main()` reaches a Host only through messages to its Controller's thread.
+`main()` drives each Host through messages to its Controller's thread.
 
-<div align="center"><img src="images/babblesim_arch.svg" alt="Each Controller and its Host share a thread. The simulation thread and the Controllers share the BabbleSim PHY." width="80%"></div>
+<div align="center"><img src="images/babblesim_arch.svg" alt="Bumble runs in the Controller thread and a UML Guest runs in its own process. The simulation thread and the Controllers share the BabbleSim PHY." width="80%"></div>
 
 ## Timing
 
@@ -25,7 +26,7 @@ The Controller runs due work before a radio request and when a transaction pause
 
 ## UML Guests
 
-A Guest boots from the read-only root filesystem. `/init` mounts writable runtime directories and starts a shell on the Virtio console. Virtio Bluetooth carries HCI packets between the Guest's `hci0` and its Controller, in the Controller's thread.
+A Guest boots from the read-only root filesystem. `/init` mounts writable runtime directories and starts a shell on the Virtio console. The Virtio Bluetooth backend in the Controller thread exchanges HCI packets with the Guest's `hci0`.
 
 The Controller drives its Guest through UML's `time-travel=ext` socket and holds its PHY grant while the Guest runs. See [guest HCI delivery and clock grants](msc/bsworld.md#uml-exchanges-hci-with-a-controller) for device service before wakeup, UPDATE handling and interrupt acknowledgments.
 
@@ -33,6 +34,4 @@ BSWorld derives each Guest's random seed from its label and passes it to the ker
 
 ## Startup and shutdown
 
-BSWorld lays out the endpoints and owns Host and Guest lifecycles. `RadioSession` owns the PHY and Controller workers. See [session startup and shutdown](msc/bsworld.md#session-startup-and-shutdown) for the order in which they acquire and release grants.
-
-See [Writing tests](writing-tests.md) for Bumble and UML usage.
+BSWorld lays out the endpoints and owns Host and Guest lifecycles. `RadioSession` owns the PHY and Controller workers. The [session startup and shutdown sequence](msc/bsworld.md#session-startup-and-shutdown) shows how BSWorld obtains the test clock and keeps the workers available for Host cleanup.

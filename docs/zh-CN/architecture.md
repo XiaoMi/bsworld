@@ -10,12 +10,13 @@ BSWorld 测试中，pytest 运行在墙钟时间上。`topo.run(main)` 在仿真
 | --- | --- |
 | 测试线程 | 拓扑的建立和清理、pytest fixture 和测试结果 |
 | 仿真线程 | `main()`、它的仿真定时器，以及对 Host 的调用 |
-| Controller 线程 | 链路层、HCI、无线电和一个 Host。UML 设备和 Guest 调度器在这里运行，内核在自己的进程中运行 |
+| Controller 线程 | 链路层、HCI 和无线电，以及 Bumble Host 或 UML Guest 的调度器和 Virtio 后端 |
+| UML Guest 进程 | Guest 内核、蓝牙 Host 协议栈和测试工具 |
 | PHY 进程 | 时间分配、射频收发、信道模型和干扰 |
 
-Bumble Host 运行在其 Controller 的事件循环上。`main()` 只能通过发往 Controller 线程的消息访问 Host。
+`main()` 通过发往 Controller 线程的消息驱动各 Host。
 
-<div align="center"><img src="../images/babblesim_arch.svg" alt="每个 Controller 和它的 Host 共用一个线程。仿真线程与各 Controller 共用同一个 BabbleSim PHY。" width="80%"></div>
+<div align="center"><img src="../images/babblesim_arch.svg" alt="Bumble 运行在 Controller 线程中，UML Guest 运行在独立的进程中。仿真线程与各 Controller 共用同一个 BabbleSim PHY。" width="80%"></div>
 
 ## 时序
 
@@ -25,7 +26,7 @@ Controller 在无线请求之前和收发暂停时处理到期工作。详见[PH
 
 ## UML Guest
 
-Guest 从只读根文件系统启动。`/init` 挂载可写的运行时目录，并在 Virtio 控制台上启动 shell。Virtio Bluetooth 在 Guest 的 `hci0` 与其 Controller 之间传递 HCI 报文，这一过程在 Controller 的线程中进行。
+Guest 从只读根文件系统启动。`/init` 挂载可写的运行时目录，并在 Virtio 控制台上启动 shell。Controller 线程中的 Virtio Bluetooth 后端与 Guest 的 `hci0` 交换 HCI 报文。
 
 Controller 通过 UML 的 `time-travel=ext` socket 推进 Guest 时钟。Guest 运行期间，Controller 持有 PHY 轮次。唤醒前的设备处理、UPDATE 和中断确认顺序见[Guest 的 HCI 交付与时间分配](../msc/bsworld.md#uml-exchanges-hci-with-a-controller)。
 
@@ -33,6 +34,4 @@ BSWorld 根据每个 Guest 的 label 生成随机种子，并以 `UML_RANDOM_SEE
 
 ## 启动与关闭
 
-BSWorld 布置端点并管理 Host 和 Guest 的生命周期，`RadioSession` 管理 PHY 和 Controller worker。各方取得和释放时间分配的顺序见[会话启动与关闭时序](../msc/bsworld.md#session-startup-and-shutdown)。
-
-Bumble 和 UML 的用法见[编写测试](writing-tests.md)。
+BSWorld 布置端点并管理 Host 和 Guest 的生命周期，`RadioSession` 管理 PHY 和 Controller worker。[会话启动与关闭时序](../msc/bsworld.md#session-startup-and-shutdown)展示了 BSWorld 如何取得测试时钟，以及如何让 worker 持续运行到 Host 清理完成。

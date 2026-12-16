@@ -1,8 +1,6 @@
 # BS2G4PHY sequence diagrams
 
-[BS2G4PHY guide](../README.md)
-
-BS2G4PHY owns the Python interface to a native BabbleSim 2.4 GHz PHY. `PhySimulation` allocates device IDs and manages processes. `PhyConnection` registers a participant and exchanges timed requests over native FIFOs. The native PHY grants one participant at a time. API timestamps are absolute integer microseconds unless a parameter explicitly asks for a duration. Connection and I/O timeouts use wall-clock seconds.
+[BS2G4PHY](../README.md) provides the Python interface to a native BabbleSim 2.4 GHz PHY. `PhySimulation` allocates device IDs and manages processes. `PhyConnection` registers a participant and exchanges timed requests over native FIFOs. The native PHY grants one participant at a time. API timestamps are absolute integer microseconds unless a parameter explicitly asks for a duration. Connection and I/O timeouts use wall-clock seconds.
 
 ## Allocate devices and run the PHY
 
@@ -253,7 +251,7 @@ RX may retry the indicator search while its window is open. It returns `None` wh
 
 ## Own the native process directly
 
-Use `PhyProcess` when the application allocates device IDs and coordinates registration itself. `find_phy()` resolves the executable under an explicit build directory or `BSIM_OUT_PATH`. `phy_command()` produces an argument list for direct process ownership. For generated channel paths, serialize the matrix before calling `phy_command()` yourself. [Process helpers](../src/bs2g4phy/process.py)
+Use `PhyProcess` when the application allocates device IDs and coordinates registration itself. `find_phy()` resolves the executable under an explicit build directory or `BSIM_OUT_PATH`. `phy_command()` produces an argument list for direct process ownership. For generated channel paths, serialize the matrix before calling `phy_command()` yourself.
 
 ```mermaid
 sequenceDiagram
@@ -272,12 +270,4 @@ sequenceDiagram
     App->>Process: Leave context or stop owned process
 ```
 
-`PhyProcess` requires a fresh state directory and removes the state it creates. Preparation and cleanup block on wall time. With direct process ownership, the caller also owns these directories and the subprocess cleanup. [Process lifecycle](../src/bs2g4phy/process.py)
-
-<details>
-<summary>Interfaces in this flow</summary>
-
-- `PhyProcess`, `PhyProcess.__enter__`, `PhyProcess.__exit__`, `PhyProcess.binary`, `PhyProcess.process`, `PhyProcess.required_libraries`, `PhyProcess.state_dir`, `PhyProcess.results_dir`, `PhyProcess.sim_id`, `PhyProcess.device_count`, `PhyProcess.log_dir`, `PhyProcess.dump`, `PhyProcess.crc_error_data`, `PhyProcess.modem`, `PhyProcess.channel`
-- `find_phy`, `missing_outputs`, `phy_binary`, `phy_command`, `phy_ready_path`, `device_lock_paths`, `device.device_lock_path`, `simulation_directory`, `simulation_root`, `simulation_results_directory`
-
-</details>
+`PhyProcess` requires a fresh state directory and removes the state it creates. Preparation and cleanup block on wall time. When launching the executable directly, the caller manages its state directory and stops the subprocess. [Process options, attributes and readiness helpers](../src/bs2g4phy/process.py) · [State directory and device lock paths](../src/bs2g4phy/device.py)

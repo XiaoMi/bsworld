@@ -1,7 +1,5 @@
 # BSWorld sequence diagrams
 
-[Writing tests](../writing-tests.md)
-
 BSWorld owns the test topology, the pytest lifecycle, and the attachment of Hosts to Controllers. The charts follow the execution contexts from [Simulation architecture](../architecture.md).
 
 ## Module dependencies
@@ -89,43 +87,26 @@ sequenceDiagram
 
 ### Session startup and shutdown
 
-BSWorld passes the reserved topology to `RadioSession`. The session synchronizes the Controller workers and the test clock before the test coroutine runs. On exit, the session releases the test clock's PHY participant before joining the workers.
+`BabbleSimBackend` starts a `RadioSession` with the reserved endpoints and returns the session clock to the topology. The topology uses that clock for `main()` and keeps the workers running through Host cleanup.
 
 ```mermaid
 sequenceDiagram
-    participant World as BSWorld backend
-    participant Session as BSController RadioSession
-    participant Phy as BS2G4PHY PhySimulation
-    participant Radio as BSController workers
-    participant Clock as BSClock BabbleSimClock
+    participant Topology as BluetoothTopology
+    participant Backend as BabbleSimBackend
+    participant Session as RadioSession
 
-    World->>Phy: Reserve Controller, clock and interference endpoints
-    World->>Phy: Configure attenuation
-    World->>Session: Construct with reserved endpoints
-    World->>Session: Enter session
-    Session->>Phy: Enter simulation and start PHY/helper processes
-    loop Each endpoint in PHY device ID order
-        alt Controller endpoint
-            Session->>Radio: start(endpoint)
-            Radio->>Phy: Connect own radio participant
-        else Test clock endpoint
-            Session->>Clock: connect()
-            Clock->>Phy: Connect clock participant
-        end
-    end
-    Session->>Phy: synchronize() registrations
-    Session->>Clock: synchronize() first grant
-    Session-->>World: Session clock ready
-    Note over World,Radio: BSWorld runs main() and closes Hosts on live Controller loops
-    World->>Session: Exit session
-    Session->>Radio: Request all worker stops
-    Session->>Clock: close() and release PHY participant
-    Session->>Radio: close() and join workers
-    Session->>Phy: Close simulation and PHY
-    World->>World: Finalize shared trace and finish test cleanup
+    Topology->>Backend: start()
+    Backend->>Session: Enter session with reserved endpoints
+    Session-->>Backend: Workers ready and test clock synchronized
+    Backend-->>Topology: session.clock
+    Note over Topology,Session: Run main() and close its Hosts while the workers are live
+    Topology->>Backend: finish()
+    Backend->>Session: Exit session
+    Session-->>Backend: Workers and PHY stopped
+    Backend->>Backend: Finalize shared Ellisys capture
 ```
 
-Startup and teardown use wall-time waits. Requesting all worker stops before releasing the test clock's grant lets the workers finish their PHY work. [BSWorld backend](../../src/bsworld/backends/babblesim.py) · [BSController session lifecycle](../../components/bscontroller/docs/msc.md#configuration-and-session-startup)
+Session entry and exit block on wall time. The BSController diagrams show how the session connects its endpoints in PHY device ID order, obtains the first grant and closes the clock's PHY connection during shutdown. [Session startup](../../components/bscontroller/docs/msc.md#configuration-and-session-startup) · [Session shutdown](../../components/bscontroller/docs/msc.md#capture-and-shutdown)
 
 ## Radio conditions and endpoint mapping
 
@@ -290,7 +271,7 @@ The result returned to `main()` is the Host function's return value. The functio
 
 ## UML guest lifecycle and console
 
-Open `UmlGuest` inside `topo.run(main)`. The Controller thread boots the kernel and owns its console and Bluetooth devices. `UmlGuest.start()` returns when the guest first reaches `WAIT`. Use `UmlGuest.wait_log()` to wait for an application-ready line before driving the guest. [Writing UML tests](../writing-tests.md#uml-guests)
+Open `UmlGuest` inside `topo.run(main)`. The Controller thread starts the UML process and runs the guest's time-travel scheduler and Virtio backends. `UmlGuest.start()` returns when the guest first reaches `WAIT`. Use `UmlGuest.wait_log()` to wait for an application-ready line before driving the guest. [Writing UML tests](../writing-tests.md#uml-guests)
 
 ```mermaid
 sequenceDiagram
@@ -438,9 +419,3 @@ sequenceDiagram
 ```
 
 `LogCapture.drain()` services the FIFO from the device poll even during a blocking protocol exchange. `LogCapture.wait_log()` matches lines from that output or the Virtio console. The Controller can close a guest while the other PHY participants continue. BSWorld diagnostics in `bsworld.log` use host wall time. [Process manager](../../src/bsworld/runtime/proc.py) · [Log capture](../../src/bsworld/runtime/pipe.py) · [Artifact layout](../artifacts.md)
-
-## Maintain these charts
-
-Component READMEs explain how to call the API, including parameters, defaults and runnable examples. Link each concept that needs a timing explanation to the relevant chart. Introduce the scenario and its owner before the diagram. Name the entry points and link the definitions for field and packet details.
-
-Keep the detailed protocol exchange with the component that owns it. The cross-module chart explains when that exchange matters to BSWorld and links to the component flow. Check the sequence against its source and tests and preview the edited Mermaid block.

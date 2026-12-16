@@ -1,8 +1,6 @@
 # BSUML sequence diagrams
 
-[BSUML guide](../README.md)
-
-`TimeTravelCalendar` handles the guest's clock socket. The caller owns the kernel process and supplies simulation time through a `now_ns` callback. It also decides when to run the guest and when to deliver device input. `GuestDevices` describes the device hooks the calendar calls. `VhostUserBackend` implements the socket and shared queues for one Virtio device. The caller can implement `GuestDevices` with one or more backends. [Calendar source](../src/bsuml/timetravel.py) · [Vhost-user source](../src/bsuml/vhost.py) · [Console sample](../samples/virtio_console_shell.py)
+[BSUML](../README.md) provides `TimeTravelCalendar` for the guest's clock socket. The caller owns the kernel process and supplies simulation time through a `now_ns` callback. It also decides when to run the guest and when to deliver device input. `GuestDevices` describes the device hooks the calendar calls. `VhostUserBackend` implements the socket and shared queues for one Virtio device. The caller can implement `GuestDevices` with one or more backends. [Calendar source](../src/bsuml/timetravel.py) · [Vhost-user source](../src/bsuml/vhost.py) · [Console sample](../samples/virtio_console_shell.py)
 
 ## Start the calendar
 

@@ -1,8 +1,6 @@
 # BSController sequence diagrams
 
-[BSController guide](../README.md)
-
-Dashed arrows show returns or deferred delivery. Each Controller worker owns one event loop, one radio and one HCI Host attachment. HCI input from the attached Host runs in that worker. Calls from other threads enter the worker's inbox.
+A [BSController](../README.md) worker owns one event loop, one radio and one HCI Host attachment. HCI input from the attached Host runs in that worker. Calls from other threads enter the worker's inbox. Dashed arrows show returns or deferred delivery.
 
 ## Configuration and session startup
 
@@ -37,7 +35,7 @@ sequenceDiagram
             Session->>Worker: start(endpoint)
             Worker->>Worker: Start thread and connect its radio
             Worker-->>Session: Event loop ready
-        else Host clock endpoint
+        else Session clock endpoint
             Session->>Clock: connect()
         end
     end
@@ -500,16 +498,8 @@ sequenceDiagram
     end
 ```
 
-A configured `wall_clock_start` places simulation time zero on a UTC timeline for BTSnoop and PCAPNG. `capture_start_us()` accepts timezone-aware datetimes at or after the Unix epoch. Ellisys records use elapsed simulation nanoseconds and the shared capture sorts the records at close. [Capture formats and settings](../README.md#hci-and-radio-captures).
+`BtsnoopWriter.capture()` writes each H4 packet, and `PcapngWriter.write()` writes each captured `AirPacket`. A configured `wall_clock_start` places simulation time zero on a UTC timeline for both formats. `capture_start_us()` accepts timezone-aware datetimes at or after the Unix epoch. [BTSnoop writer](../src/bscontroller/hci/snoop.py) · [PCAPNG writer](../src/bscontroller/radio/capture.py) · [AirPacket fields](../src/bscontroller/radio/base.py) · [Timestamp conversion](../src/bscontroller/capture_time.py)
 
-`stop()` requests worker shutdown and returns immediately. Before joining multiple workers, request every stop and release the shared clock grant. `close()` waits on wall time and propagates worker errors. `ControllerEventLoop.finish()` permits local asynchronous finalizers to run once the worker stops asking for PHY grants. Close the shared Ellisys capture after all producers stop.
+`RadioController.stop()` requests worker shutdown and returns immediately. Before joining multiple workers, request every stop and release the shared clock grant. `RadioController.close()` waits on wall time and propagates worker errors. `ControllerEventLoop.finish()` permits local asynchronous finalizers to run once the worker stops asking for PHY grants. [Worker shutdown](../src/bscontroller/runtime/worker.py) · [Event loop finalization](../src/bscontroller/runtime/event_loop.py)
 
-<details>
-<summary>Interfaces in this flow</summary>
-
-- `RadioController.hci_snoop_file`, `RadioController.rf_pcap_file`, `RadioController.ellisys_capture`, `EllisysCapture`, `EllisysCapture.path`, `EllisysCapture.record_tx`, `EllisysCapture.close`, `EllisysCapture.__enter__`, `EllisysCapture.__exit__`
-- `capture_time.UNIX_EPOCH`, `capture_time.capture_start_us`, `BtsnoopWriter`, `BtsnoopWriter.clock`, `BtsnoopWriter.capture`, `BtsnoopWriter.__enter__`, `BtsnoopWriter.__exit__`, `PcapngWriter`, `PcapngWriter.write`, `write_ellisys`, `AirPacket`
-- `RadioSession.__exit__`, `RadioController.stop`, `RadioController.close`, `ControllerEventLoop.finish`, `RADIO_WORKER_JOIN_TIMEOUT_SECONDS`
-- `AirPacket.start_us`, `AirPacket.channel`, `AirPacket.access_address`, `AirPacket.phy`, `AirPacket.coding`, `AirPacket.packet`, `AirPacket.rssi`, `AirPacket.crc_valid`
-
-</details>
+Close the shared `EllisysCapture` after all producers stop. At close, `write_ellisys()` sorts the TX records and writes them with elapsed simulation timestamps in nanoseconds. [Ellisys capture](../src/bscontroller/runtime/capture.py) · [Capture formats and settings](../README.md#hci-and-radio-captures)
