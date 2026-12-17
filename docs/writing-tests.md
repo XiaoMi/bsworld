@@ -6,17 +6,13 @@ A BSWorld test is an async pytest test. It builds a topology with one Controller
 
 ## Test lifecycle
 
-The `topo` fixture gives each test its own `BluetoothTopology`. The test function configures and starts the topology, then hands a coroutine function to the simulation thread. See [Topology lifecycle](msc/bsworld.md#topology-lifecycle).
+The `topo` fixture gives each test its own `BluetoothTopology`. Add Controllers and any interference or attenuation, then call `await topo.run(main)`. It freezes the scenario, opens the radio session, runs `main()` on simulation time and closes the session before returning. [Topology lifecycle](msc/bsworld.md#topology-lifecycle)
 
-1. Add Controllers, interference sources and channel attenuation.
-2. `await topo.start()` starts the PHY, the Controllers and the interference sources. The topology cannot be changed after this.
-3. `await topo.run(main)` runs `main()` in the simulation thread, on [simulation time](#simulation-time). Inside `main()`, open the Hosts, [Bumble](#bumble-hosts) with `open_bumble_host()` and a UML Guest with [`UmlGuest`](#uml-guests), and drive them. `run()` returns what `main()` returns and raises what it raises. A topology runs once.
-4. At teardown, the fixture waits for the simulation thread, then stops the Controllers and the PHY.
+Open and drive [Bumble Hosts](#bumble-hosts) or [UML Guests](#uml-guests) inside `main()`. A topology runs once. The fixture waits for any remaining simulation work and cleans up test resources at teardown.
 
 ```python
 async def test_scan(topo):
     controller = topo.add_controller()
-    await topo.start()
 
     async def main():
         ...  # Open and drive the Hosts here.
@@ -67,7 +63,6 @@ from bsworld.bumble import open_bumble_host
 
 advertiser_controller = topo.add_controller()
 scanner_controller = topo.add_controller()
-await topo.start()
 
 
 async def first_advertiser(channel, device):
@@ -134,7 +129,6 @@ from bsworld.uml import UmlGuest
 
 # Put the Controller captures beside the Guest console log.
 controller = topo.add_controller(log_subdir="uml/host")
-await topo.start()
 
 async def main():
     async with UmlGuest(
@@ -183,7 +177,7 @@ The commands for each Host and the lines they wait for are in the suite tests, f
 
 ## Radio conditions
 
-Add interference sources and set attenuation before `topo.start()`. This example runs a burst interferer from 1 s to 2 s of simulation time and attenuates it by 80 dB toward the scanner. Other paths use 60 dB. See [Mapping attenuation and interference to PHY endpoints](msc/bsworld.md#radio-conditions-and-endpoint-mapping).
+Add interference sources and set attenuation before `topo.run(main)`. This example runs a burst interferer from 1 s to 2 s of simulation time and attenuates it by 80 dB toward the scanner. Other paths use 60 dB. See [Mapping attenuation and interference to PHY endpoints](msc/bsworld.md#radio-conditions-and-endpoint-mapping).
 
 ```python
 from bsworld.interference import StaticAttenuation

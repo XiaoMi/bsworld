@@ -35,7 +35,7 @@ _BAS_PERIPHERAL_ADDRESS = "FF:E4:05:1A:8F:FF"
 _LOG_SUBDIR = Path("uml") / "trouble"
 
 
-async def _start_topology(
+def _configure_topology(
     topo: BluetoothTopology, bumble_role: str
 ) -> tuple[BSController, BSController]:
     trouble_ctl = add_uml_controller(
@@ -43,7 +43,6 @@ async def _start_topology(
     )
     bumble_ctl = add_bumble_controller(topo, bumble_role, _BUMBLE_CONTROLLER_ADDRESS)
     topo.set_channel_attenuation(default_db=45.0)
-    await topo.start()
     return trouble_ctl, bumble_ctl
 
 
@@ -124,7 +123,7 @@ async def test_bumble_reads_and_subscribes_to_trouble_battery_service(
     program = require_guest_program(
         "BSWORLD_UML_TROUBLE_PERIPHERAL_BIN", "/opt/bsworld/trouble/ble_bas_peripheral"
     )
-    controllers = await _start_topology(topo, "central")
+    controllers = _configure_topology(topo, "central")
 
     async def main() -> None:
         async with AsyncExitStack() as stack:
@@ -147,7 +146,7 @@ async def test_trouble_reads_and_subscribes_to_bumble_battery_service(
     program = require_guest_program(
         "BSWORLD_UML_TROUBLE_CENTRAL_BIN", "/opt/bsworld/trouble/ble_bas_central"
     )
-    controllers = await _start_topology(topo, "peripheral")
+    controllers = _configure_topology(topo, "peripheral")
 
     async def main() -> None:
         async with AsyncExitStack() as stack:

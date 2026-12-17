@@ -145,7 +145,6 @@ async def test_uml_bluez_guests_advertise_to_bumble_observer(
         topo, "bluez_observer", _BUMBLE_OBSERVER_ADDRESS
     )
     topo.set_channel_attenuation(default_db=45.0)
-    await topo.start()
 
     async def main() -> None:
         async with AsyncExitStack() as stack:
@@ -176,7 +175,6 @@ async def test_uml_bluez_scans_and_connects_bumble_peripheral(
         topo, "bluez_peripheral", _BUMBLE_PERIPHERAL_ADDRESS
     )
     topo.set_channel_attenuation(default_db=45.0)
-    await topo.start()
 
     async def main() -> None:
         async with AsyncExitStack() as stack:

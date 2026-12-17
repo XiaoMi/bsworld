@@ -19,7 +19,7 @@ from random import Random
 from types import SimpleNamespace
 from typing import TypeVar
 
-import pytest_asyncio
+import pytest
 from bumble import crypto, pairing
 from bumble.device import Device, DeviceConfiguration
 from bumble.gatt import GATT_CENTRAL_ADDRESS_RESOLUTION__CHARACTERISTIC, Characteristic
@@ -42,7 +42,7 @@ T = TypeVar("T")
 
 
 class ZephyrScenario:
-    """A started topology with a Zephyr shell guest and Bumble peers to open."""
+    """Settings for running a Zephyr shell guest with Bumble peers."""
 
     def __init__(
         self,
@@ -62,7 +62,7 @@ class ZephyrScenario:
         return await self.topo.run(simulate)
 
 
-async def _start(
+def _configure(
     topo,
     monkeypatch,
     *,
@@ -93,7 +93,6 @@ async def _start(
             public_address=PERIODIC_ADVERTISER_ADDRESS, log_subdir="periodic-advertiser"
         )
     topo.set_channel_attenuation(default_db=45)
-    await topo.start()
 
     @asynccontextmanager
     async def open_peers():
@@ -139,15 +138,15 @@ async def _add_central_address_resolution(device: Device) -> None:
     device.add_service(gap_service)
 
 
-@pytest_asyncio.fixture
-async def zephyr(topo, monkeypatch):
-    return await _start(topo, monkeypatch)
+@pytest.fixture
+def zephyr(topo, monkeypatch):
+    return _configure(topo, monkeypatch)
 
 
-@pytest_asyncio.fixture
-async def zephyr_with_privacy_peer(topo, monkeypatch):
+@pytest.fixture
+def zephyr_with_privacy_peer(topo, monkeypatch):
     config = DeviceConfiguration(irk=bytes(range(1, 17)), gap_service_enabled=False)
-    return await _start(
+    return _configure(
         topo,
         monkeypatch,
         bumble_config=config,
@@ -155,6 +154,6 @@ async def zephyr_with_privacy_peer(topo, monkeypatch):
     )
 
 
-@pytest_asyncio.fixture
-async def zephyr_with_advertiser(topo, monkeypatch):
-    return await _start(topo, monkeypatch, with_periodic_advertiser=True)
+@pytest.fixture
+def zephyr_with_advertiser(topo, monkeypatch):
+    return _configure(topo, monkeypatch, with_periodic_advertiser=True)

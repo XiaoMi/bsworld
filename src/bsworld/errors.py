@@ -16,8 +16,4 @@
 
 
 class BSWorldSetupError(RuntimeError):
-    """A required artifact is missing or not configured.
-
-    Raised before a topology starts, so pytest reports it as an ordinary
-    failure against the test that needed the artifact.
-    """
+    """A required test artifact is missing or not configured."""
