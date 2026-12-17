@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Python Controller on its own thread, with its Host in that thread."""
+"""Configure a test Controller and send work to its radio thread."""
 
 from __future__ import annotations
 
@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any, TypeVar
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from bs2g4phy import PhyEndpoint, PhySimulation
     from bscontroller import (
         ControllerConfig,
         EllisysCapture,
@@ -51,10 +50,10 @@ def _normalize_controller_address(address: str) -> str:
 
 @dataclass(eq=False, repr=False)
 class BSController:
-    """One PHY participant running in its own thread, with its Host.
+    """A Controller in a test topology.
 
-    The Host runs in the Controller's thread: run code there with ``call()``,
-    ``submit()`` and ``post()``, and connect the Host through ``host_port()``.
+    Use ``call()``, ``submit()`` and ``post()`` to run code in its worker thread.
+    Connect the Host through ``host_port()``.
     The Controller writes ``hci<N>.snoop`` and ``radio<N>.pcapng`` to
     ``capture_dir``, where ``N`` is its PHY device ID.
 
@@ -62,17 +61,16 @@ class BSController:
     Controller-defined values (buffers, list sizes, limits).
     """
 
-    simulation: InitVar[PhySimulation]
+    _index: int
     capture_dir: InitVar[Path]
     public_address: str | None = None
     inbox_poll_us: int | None = None
     config: ControllerConfig | None = None
     hci_snoop_file: Path = field(init=False)
     rf_pcap_file: Path = field(init=False)
-    _endpoint: PhyEndpoint = field(init=False)
     _worker: RadioController | None = field(default=None, init=False, repr=False)
 
-    def __post_init__(self, simulation: PhySimulation, capture_dir: Path) -> None:
+    def __post_init__(self, capture_dir: Path) -> None:
         if self.public_address is not None:
             self.public_address = _normalize_controller_address(self.public_address)
         if self.inbox_poll_us is not None and (
@@ -84,7 +82,6 @@ class BSController:
 
             if not isinstance(self.config, ControllerConfig):
                 raise TypeError("config must be a bscontroller.ControllerConfig")
-        self._endpoint = simulation.add_device()
         dev_id = self.controller_dev_id
         self.hci_snoop_file = (capture_dir / f"hci{dev_id}.snoop").resolve()
         self.rf_pcap_file = (capture_dir / f"radio{dev_id}.pcapng").resolve()
@@ -93,13 +90,8 @@ class BSController:
         return f"<BSController dev{self.controller_dev_id}>"
 
     @property
-    def endpoint(self) -> PhyEndpoint:
-        """The reserved endpoint assigned by the topology."""
-        return self._endpoint
-
-    @property
     def controller_dev_id(self) -> int:
-        return self._endpoint.dev_id
+        return self._index
 
     @property
     def address(self) -> str:

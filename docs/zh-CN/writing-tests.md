@@ -6,17 +6,13 @@ BSWorld 测试是异步的 pytest 测试。它为每个蓝牙 Host 配置一个 
 
 ## 测试生命周期
 
-`topo` fixture 为每个测试提供独立的 `BluetoothTopology`。测试函数配置并启动拓扑，然后把一个协程函数交给仿真线程运行。流程见[拓扑生命周期](../msc/bsworld.md#topology-lifecycle)。
+`topo` fixture 为每个测试提供独立的 `BluetoothTopology`。添加 Controller，并按需配置干扰和衰减，然后调用 `await topo.run(main)`。它冻结场景，打开无线会话，按仿真时间运行 `main()`，并在返回前关闭会话。流程见[拓扑生命周期](../msc/bsworld.md#topology-lifecycle)。
 
-1. 添加 Controller、干扰源和信道衰减。
-2. `await topo.start()` 启动 PHY、Controller 和干扰源。此后不能再修改拓扑。
-3. `await topo.run(main)` 在仿真线程中按[仿真时间](#仿真时间)运行 `main()`。在 `main()` 中打开并驱动 Host：[Bumble](#bumble-host) 用 `open_bumble_host()` 打开，UML Guest 用 [`UmlGuest`](#uml-guest) 打开。`run()` 返回 `main()` 的返回值，并抛出 `main()` 抛出的异常。一个拓扑只能运行一次。
-4. 清理阶段，fixture 先等待仿真线程结束，再停止 Controller 和 PHY。
+在 `main()` 中打开并驱动 [Bumble Host](#bumble-host) 或 [UML Guest](#uml-guest)。每个拓扑运行一次。fixture 在清理阶段等待尚未完成的仿真工作并释放测试资源。
 
 ```python
 async def test_scan(topo):
     controller = topo.add_controller()
-    await topo.start()
 
     async def main():
         ...  # 在这里打开并驱动 Host。
@@ -67,7 +63,6 @@ from bsworld.bumble import open_bumble_host
 
 advertiser_controller = topo.add_controller()
 scanner_controller = topo.add_controller()
-await topo.start()
 
 
 async def first_advertiser(channel, device):
@@ -134,7 +129,6 @@ from bsworld.uml import UmlGuest
 
 # 把 Controller 抓包放在 Guest 控制台日志旁边。
 controller = topo.add_controller(log_subdir="uml/host")
-await topo.start()
 
 async def main():
     async with UmlGuest(
@@ -183,7 +177,7 @@ await guest.wait_log(r"BSWORLD_42", timeout=5)
 
 ## 无线条件
 
-在 `topo.start()` 之前添加干扰源并设置衰减。下例在仿真时间第 1 s 到第 2 s 运行一个突发干扰源，它到扫描端的衰减为 80 dB。其他路径使用 60 dB。流程见[衰减和干扰端点如何映射到 PHY](../msc/bsworld.md#radio-conditions-and-endpoint-mapping)。
+在 `topo.run(main)` 之前添加干扰源并设置衰减。下例在仿真时间第 1 s 到第 2 s 运行一个突发干扰源，它到扫描端的衰减为 80 dB。其他路径使用 60 dB。流程见[衰减和干扰端点如何映射到 PHY](../msc/bsworld.md#radio-conditions-and-endpoint-mapping)。
 
 ```python
 from bsworld.interference import StaticAttenuation

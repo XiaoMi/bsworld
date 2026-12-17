@@ -85,7 +85,6 @@ async def test_bumble_scanner_finds_bumble_advertiser(topo):
     pytest.importorskip("bumble", reason="install bsworld[bumble] to run this test")
     advertiser = topo.add_controller(public_address=ADVERTISER)
     scanner = topo.add_controller(log_subdir="observer")
-    await topo.start()
 
     async def main():
         async with AsyncExitStack() as stack:

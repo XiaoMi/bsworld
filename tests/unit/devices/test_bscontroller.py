@@ -19,15 +19,14 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
-from bs2g4phy import PhySimulation
 from bscontroller import EllisysCapture
 
 from bsworld.devices import BSController
 
 
-def _controller(tmp_path, *, simulation=None, **options):
+def _controller(tmp_path, *, index=0, **options):
     return BSController(
-        simulation or PhySimulation("sim", log_dir=tmp_path),
+        index,
         capture_dir=tmp_path / "bscontroller",
         **options,
     )
@@ -110,9 +109,8 @@ def test_controller_preserves_worker_defaults(tmp_path, worker, capture):
 
 
 def test_controllers_have_distinct_default_addresses(tmp_path, worker, capture):
-    simulation = PhySimulation("sim", log_dir=tmp_path)
-    for _ in range(2):
-        _controller(tmp_path, simulation=simulation).create_worker(capture)
+    for index in range(2):
+        _controller(tmp_path, index=index).create_worker(capture)
 
     assert len({instance.address for instance in worker.instances}) == 2
 
@@ -123,11 +121,8 @@ def test_controller_passes_its_config_to_the_worker(tmp_path, worker, capture):
 
     first = ControllerConfig(max_connections=1)
     second = ControllerConfig(advertising_set_count=2)
-    simulation = PhySimulation("sim", log_dir=tmp_path)
-    for config in (first, second):
-        _controller(tmp_path, simulation=simulation, config=config).create_worker(
-            capture
-        )
+    for index, config in enumerate((first, second)):
+        _controller(tmp_path, index=index, config=config).create_worker(capture)
 
     assert [i.options["config"] for i in worker.instances] == [first, second]
 

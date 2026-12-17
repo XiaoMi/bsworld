@@ -16,13 +16,13 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bs2g4phy import PhySimulation, StaticAttenuation, TimedAttenuation
-from bsclock import BabbleSimClock
 from bscontroller import EllisysCapture, RadioSession
 
 from ..devices.bscontroller import BSController
@@ -51,16 +51,6 @@ class BabbleSimBackend:
     interference_sources: dict[InterferenceRef, InterferenceSource] = field(
         default_factory=dict, init=False
     )
-    _simulation: PhySimulation = field(init=False, repr=False)
-    _resources: ExitStack = field(default_factory=ExitStack, init=False)
-    _started: bool = field(default=False, init=False)
-
-    def __post_init__(self) -> None:
-        self._simulation = PhySimulation(
-            self.sim_id,
-            directory=self.env.bsim_dir,
-            log_dir=self.log_dir / "babblesim",
-        )
 
     def add_controller(
         self,
@@ -70,10 +60,8 @@ class BabbleSimBackend:
         config: ControllerConfig | None = None,
         inbox_poll_us: int | None = None,
     ) -> BSController:
-        if self._started:
-            raise RuntimeError("cannot change participants after the layout is frozen")
         controller = BSController(
-            self._simulation,
+            len(self.controllers),
             capture_dir=snoop_dir,
             public_address=public_address,
             config=config,
@@ -83,15 +71,11 @@ class BabbleSimBackend:
         return controller
 
     def add_interference_source(self, source: InterferenceSource) -> InterferenceRef:
-        if self._started:
-            raise RuntimeError("cannot change participants after the layout is frozen")
         ref = InterferenceRef(len(self.interference_sources))
         self.interference_sources[ref] = source
         return ref
 
-    def _resolve_channel(
-        self, interference_ids: dict[InterferenceRef, int]
-    ) -> ChannelAttenuation[int] | None:
+    def _resolve_channel(self, session: RadioSession) -> ChannelAttenuation[int] | None:
         channel = self.channel_attenuation
         if channel is None:
             return None
@@ -100,9 +84,13 @@ class BabbleSimBackend:
             if isinstance(endpoint, int):
                 return endpoint
             if isinstance(endpoint, BSController) and endpoint in self.controllers:
-                return endpoint.controller_dev_id
-            if isinstance(endpoint, InterferenceRef) and endpoint in interference_ids:
-                return interference_ids[endpoint]
+                reserved, _ = session.controllers[endpoint.controller_dev_id]
+                return reserved.dev_id
+            if (
+                isinstance(endpoint, InterferenceRef)
+                and endpoint in self.interference_sources
+            ):
+                return session.interference_ids[endpoint.index]
             raise ValueError(
                 f"attenuation endpoint {endpoint!r} is outside the topology"
             )
@@ -128,24 +116,21 @@ class BabbleSimBackend:
             ],
         )
 
-    def start(self) -> BabbleSimClock:
-        """Resolve the topology and start its radio session on wall time."""
-        if self._started:
-            raise RuntimeError("the layout is already frozen")
+    @contextmanager
+    def open_session(self) -> Iterator[RadioSession]:
+        """Translate the test scenario into a radio session and own its captures."""
         if not self.controllers:
             raise RuntimeError("a simulation requires at least one BSController")
-        self._started = True
-        simulation = self._simulation
-        clock_endpoint = simulation.add_device()
-        interference_ids = {
-            ref: simulation.add_interference(source)
-            for ref, source in self.interference_sources.items()
-        }
-        simulation.configure_channel(self._resolve_channel(interference_ids))
+        simulation = PhySimulation(
+            self.sim_id,
+            directory=self.env.bsim_dir,
+            log_dir=self.log_dir / "babblesim",
+        )
         log(f"preparing bsim sim_id={self.sim_id}")
-        with ExitStack() as startup:
-            capture = EllisysCapture(simulation.log_dir / "ellisys.bttrp")
-            startup.callback(capture.close)
+        with ExitStack() as resources:
+            capture = resources.enter_context(
+                EllisysCapture(simulation.log_dir / "ellisys.bttrp")
+            )
             workers = []
             for controller in self.controllers:
                 workers.append(
@@ -153,21 +138,15 @@ class BabbleSimBackend:
                         capture, wall_clock_start=self.env.wall_clock_start
                     )
                 )
-                startup.callback(controller.release_worker)
+                resources.callback(controller.release_worker)
             session = RadioSession(
                 simulation,
                 workers,
-                controller_endpoints=[
-                    controller.endpoint for controller in self.controllers
-                ],
-                clock_endpoint=clock_endpoint,
+                interference_sources=tuple(self.interference_sources.values()),
             )
+            simulation.configure_channel(self._resolve_channel(session))
             try:
-                startup.enter_context(session)
+                resources.enter_context(session)
             except (ValueError, FileExistsError) as error:
                 raise BSWorldSetupError(str(error)) from error
-            self._resources = startup.pop_all()
-        return session.clock
-
-    def finish(self) -> None:
-        self._resources.close()
+            yield session

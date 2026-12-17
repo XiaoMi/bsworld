@@ -60,7 +60,6 @@ async def test_uml_nimble_linux_advertises_and_accepts_connection(
         topo, "uml_nimble_central", _BUMBLE_CENTRAL_ADDRESS
     )
     topo.set_channel_attenuation(default_db=45.0)
-    await topo.start()
 
     async def main() -> None:
         async with AsyncExitStack() as stack:

@@ -83,6 +83,6 @@ A program installed at `$BSWORLD_UML_ROOTFS/opt/bsworld/my-shell` is selected wi
 
 ## Adding a suite
 
-Call `add_uml_controller()` from [common.py](common.py) once per Guest before `topo.start()`. It skips the test when the kernel or the root filesystem is missing. Then, inside `topo.run(main)`, open each Guest with `open_uml_guest()` in an `AsyncExitStack`, so the Guests stop before `main()` returns. [Writing tests](../../../docs/writing-tests.md#uml-guests) describes the Guest API.
+Call `add_uml_controller()` from [common.py](common.py) once per Guest before `topo.run(main)`. It skips the test when the kernel or the root filesystem is missing. Inside `main()`, open each Guest with `open_uml_guest()` in an `AsyncExitStack`, so the Guests stop before `main()` returns. [Writing tests](../../../docs/writing-tests.md#uml-guests) describes the Guest API.
 
 [Simulation architecture](../../../docs/architecture.md#uml-guests) describes how a Guest boots and runs on simulation time.

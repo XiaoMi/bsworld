@@ -83,6 +83,6 @@ pytest tests/integration/uml --require-integration -n auto
 
 ## 添加套件
 
-在 `topo.start()` 之前，为每个 Guest 调用一次 [common.py](common.py) 中的 `add_uml_controller()`。缺少内核或根文件系统时，它会跳过该用例。然后在 `topo.run(main)` 中，用 `AsyncExitStack` 和 `open_uml_guest()` 打开各个 Guest，使 Guest 在 `main()` 返回前停止。Guest API 见[编写测试](../../../docs/zh-CN/writing-tests.md#uml-guest)。
+在 `topo.run(main)` 之前，为每个 Guest 调用一次 [common.py](common.py) 中的 `add_uml_controller()`。缺少内核或根文件系统时，它会跳过该用例。在 `main()` 中，用 `AsyncExitStack` 和 `open_uml_guest()` 打开各个 Guest，使 Guest 在 `main()` 返回前停止。Guest API 见[编写测试](../../../docs/zh-CN/writing-tests.md#uml-guest)。
 
 Guest 如何启动以及如何按仿真时间运行，见[仿真架构](../../../docs/zh-CN/architecture.md#uml-guest)。

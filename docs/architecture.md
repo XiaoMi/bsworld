@@ -9,7 +9,7 @@ A BSWorld test runs pytest on wall time. `topo.run(main)` runs `main()` in the s
 | Owner | Runs or owns |
 | --- | --- |
 | Test thread | Topology setup and teardown, pytest fixtures and results |
-| Simulation thread | `main()`, its simulation timers, and calls to Hosts |
+| Simulation thread | Radio session, `main()`, simulation timers and calls to Hosts |
 | Controller thread | Link Layer, HCI and radio, plus the Bumble Host or the UML Guest scheduler and Virtio backends |
 | UML Guest process | Guest kernel, Bluetooth Host stack and test tools |
 | PHY process | Time grants, RF transactions, channel model and interference |
@@ -34,4 +34,4 @@ BSWorld derives each Guest's random seed from its label and passes it to the ker
 
 ## Startup and shutdown
 
-BSWorld lays out the endpoints and owns Host and Guest lifecycles. `RadioSession` owns the PHY and Controller workers. The [session startup and shutdown sequence](msc/bsworld.md#session-startup-and-shutdown) shows how BSWorld obtains the test clock and keeps the workers available for Host cleanup.
+BSWorld supplies the scenario and manages Host lifecycles. `RadioSession` reserves PHY participants and starts the workers and test clock. The simulation thread opens and closes the session around `main()`, keeping workers available for Host cleanup. [Topology lifecycle](msc/bsworld.md#topology-lifecycle)

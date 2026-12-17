@@ -7,7 +7,7 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-import pytest_asyncio
+import pytest
 from bumble import data_types
 from bumble.core import UUID, AdvertisingData
 from bumble.device import Peer
@@ -30,9 +30,9 @@ _NIMBLE_ADDRESS = "C0:FF:EE:20:00:01"
 _BUMBLE_ADDRESS = "C0:FF:EE:20:01:01"
 
 
-@pytest_asyncio.fixture
-async def open_nimble_peers(topo):
-    """Start the topology, and return an opener to use inside ``topo.run(main)``."""
+@pytest.fixture
+def open_nimble_peers(topo):
+    """Configure the topology and return an opener for ``topo.run(main)``."""
     program = require_guest_program(
         "BSWORLD_UML_NUTTX_NIMBLE_BIN", "/opt/bsworld/nuttx-nimble"
     )
@@ -40,7 +40,6 @@ async def open_nimble_peers(topo):
     nimble_controller = add_uml_controller(topo, _NIMBLE_ADDRESS, log_subdir=log_subdir)
     bumble_controller = add_bumble_controller(topo, "bumble", _BUMBLE_ADDRESS)
     topo.set_channel_attenuation(default_db=45.0)
-    await topo.start()
 
     @asynccontextmanager
     async def open_peers():

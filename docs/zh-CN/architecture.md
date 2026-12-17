@@ -9,7 +9,7 @@ BSWorld 测试中，pytest 运行在墙钟时间上。`topo.run(main)` 在仿真
 | 归属 | 运行或拥有的内容 |
 | --- | --- |
 | 测试线程 | 拓扑的建立和清理、pytest fixture 和测试结果 |
-| 仿真线程 | `main()`、它的仿真定时器，以及对 Host 的调用 |
+| 仿真线程 | 无线会话、`main()`、仿真定时器和对 Host 的调用 |
 | Controller 线程 | 链路层、HCI 和无线电，以及 Bumble Host 或 UML Guest 的调度器和 Virtio 后端 |
 | UML Guest 进程 | Guest 内核、蓝牙 Host 协议栈和测试工具 |
 | PHY 进程 | 时间分配、射频收发、信道模型和干扰 |
@@ -34,4 +34,4 @@ BSWorld 根据每个 Guest 的 label 生成随机种子，并以 `UML_RANDOM_SEE
 
 ## 启动与关闭
 
-BSWorld 布置端点并管理 Host 和 Guest 的生命周期，`RadioSession` 管理 PHY 和 Controller worker。[会话启动与关闭时序](../msc/bsworld.md#session-startup-and-shutdown)展示了 BSWorld 如何取得测试时钟，以及如何让 worker 持续运行到 Host 清理完成。
+BSWorld 提供场景配置并管理 Host 的生命周期。`RadioSession` 预留 PHY 参与者，启动 worker 和测试时钟。仿真线程在执行 `main()` 前打开会话，等 Host 清理结束再关闭会话。流程见[拓扑生命周期](../msc/bsworld.md#topology-lifecycle)。

@@ -47,7 +47,7 @@ sequenceDiagram
     Plugin->>T: Construct topo with hashed node ID and test log directory
     Plugin-->>Pytest: Yield topology
     Pytest->>Test: Run test with topo fixture
-    Test->>T: Configure, start and run
+    Test->>T: Configure and await run(main)
     Plugin->>T: await stop() in fixture teardown
 ```
 
@@ -55,85 +55,60 @@ sequenceDiagram
 
 ## Topology lifecycle
 
-The test configures and starts `BluetoothTopology` on its pytest loop. `BluetoothTopology.run()` moves the test scenario to a separate thread on simulation time and waits for its result.
+The test configures `BluetoothTopology` on its pytest loop. `run(main)` freezes the scenario and starts the simulation thread. That thread opens the radio session on wall time and runs `main()` on the session clock.
 
 ```mermaid
 sequenceDiagram
     participant Test as Test thread
     participant T as BluetoothTopology
-    participant B as BabbleSimBackend
     participant Main as Simulation thread
-    participant Guests as Attached UML Guests
+    participant B as BabbleSimBackend
+    participant Session as RadioSession
 
     Test->>T: add_controller() and configure radio conditions
-    T->>B: Reserve Controller endpoints and store configuration
-    Test->>T: await start()
-    T->>B: Start the prepared topology on wall time
-    B-->>T: Simulation clock
     Test->>T: await run(main)
-    T->>Main: Start thread and clock-driven asyncio loop
-    Main->>Main: Await main()
-    opt main leaves UML Guests open
-        Main->>Guests: Stop while Controller loops still run
-    end
+    T->>Main: Start simulation thread
+    Main->>B: Enter open_session()
+    B->>Session: Enter the prepared session
+    Session-->>B: Workers ready and clock synchronized
+    B-->>Main: Open session
+    Main->>Session: run(main) on session clock
+    Note over Main,Session: Close Hosts while Controller workers are live
+    Main->>B: Leave open_session()
+    B->>Session: Exit session
+    B->>B: Finalize shared Ellisys capture
     Main-->>Test: Result or exception
-    Test->>T: await stop()
+    Test->>T: Fixture calls stop()
     T->>Main: Cancel main if still running and join
-    T->>B: finish()
     T->>T: Clean remaining processes, sockets and test log
 ```
 
-`BluetoothTopology.start()` freezes the layout, and the topology runs one `main()`. `env`, `sim_id` and `test_log_dir` identify the test's resources. If startup is cancelled, `BluetoothTopology.stop()` waits for the blocking startup operation to hand over those resources before closing them. [Topology](../../src/bsworld/topology.py) · [Backend](../../src/bsworld/backends/babblesim.py)
-
-### Session startup and shutdown
-
-`BabbleSimBackend` starts a `RadioSession` with the reserved endpoints and returns the session clock to the topology. The topology uses that clock for `main()` and keeps the workers running through Host cleanup.
-
-```mermaid
-sequenceDiagram
-    participant Topology as BluetoothTopology
-    participant Backend as BabbleSimBackend
-    participant Session as RadioSession
-
-    Topology->>Backend: start()
-    Backend->>Session: Enter session with reserved endpoints
-    Session-->>Backend: Workers ready and test clock synchronized
-    Backend-->>Topology: session.clock
-    Note over Topology,Session: Run main() and close its Hosts while the workers are live
-    Topology->>Backend: finish()
-    Backend->>Session: Exit session
-    Session-->>Backend: Workers and PHY stopped
-    Backend->>Backend: Finalize shared Ellisys capture
-```
-
-Session entry and exit block on wall time. The BSController diagrams show how the session connects its endpoints in PHY device ID order, obtains the first grant and closes the clock's PHY connection during shutdown. [Session startup](../../components/bscontroller/docs/msc.md#configuration-and-session-startup) · [Session shutdown](../../components/bscontroller/docs/msc.md#capture-and-shutdown)
+The simulation thread owns the session through Host cleanup. If the test is cancelled during session startup, teardown waits for that thread to finish opening and closing the session. [Topology source](../../src/bsworld/topology.py) · [Session startup](../../components/bscontroller/docs/msc.md#configuration-and-session-startup) · [Session shutdown](../../components/bscontroller/docs/msc.md#capture-and-shutdown)
 
 ## Radio conditions and endpoint mapping
 
-Before the PHY starts, a test configures attenuation between Controllers, interference sources or numeric device IDs. BSWorld resolves those endpoints to integer PHY device IDs and hands the layout to BS2G4PHY.
+`RadioSession` reserves PHY device IDs for the Controllers, the clock and the interference sources. BSWorld uses those IDs to translate the scenario's attenuation paths before opening the session.
 
 ```mermaid
 sequenceDiagram
     participant Test
-    participant T as BluetoothTopology
-    participant B as BabbleSimBackend
-    participant Layout as PHY layout
+    participant World as BSWorld topology
+    participant Session as RadioSession
+    participant Phy as PhySimulation
 
-    Test->>T: add_controller()
-    T->>Layout: Reserve a device endpoint
-    Test->>T: add_burst_interference() or add_wlan_interference() or add_playback_interference()
-    T->>B: Register source and return InterferenceRef
-    Test->>T: set_channel_attenuation()
-    T->>B: Save channel configuration with test-level endpoints
-    T->>B: start()
-    B->>Layout: Reserve clock and interference endpoints
-    B->>B: Resolve Controller and interference references to device IDs
-    B->>Layout: Apply channel configuration with integer IDs
+    Test->>World: add_controller() or add interference
+    World-->>Test: BSController or InterferenceRef
+    Test->>World: set_channel_attenuation()
+    Test->>World: await run(main)
+    World->>Session: Prepare Controllers and interference sources
+    Session->>Phy: Reserve Controller, clock and interference devices
+    Session-->>World: Controller endpoints and interference IDs
+    World->>Phy: Configure channel paths using device IDs
 ```
 
 `add_controller()` returns a `BSController`, while `add_burst_interference()`, `add_wlan_interference()` and `add_playback_interference()` return `InterferenceRef` values. Both kinds of references can be used as a `PathEndpoint` in `set_channel_attenuation()`. Timed paths and interference windows use simulation microseconds.
 
-`BabbleSimBackend` resolves static and timed paths before starting the session. The Controller's endpoint ID also determines its default Bluetooth address and capture names. [Writing radio tests](../writing-tests.md#radio-conditions) · [Attenuation and interference models](../../components/bs2g4phy/docs/msc.md#configure-attenuation-and-interference) · [BSWorld interference interfaces](../../src/bsworld/interference.py) · [Controller wrapper](../../src/bsworld/devices/bscontroller.py)
+A Controller's index in the scenario determines its default Bluetooth address and capture names. [Writing radio tests](../writing-tests.md#radio-conditions) · [Attenuation and interference models](../../components/bs2g4phy/docs/msc.md#configure-attenuation-and-interference) · [BSWorld interference interfaces](../../src/bsworld/interference.py) · [Controller wrapper](../../src/bsworld/devices/bscontroller.py)
 
 ## Simulation time
 

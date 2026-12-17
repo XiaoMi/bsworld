@@ -14,10 +14,9 @@
 #
 """Run Bluetooth Hosts on a shared PHY and simulation clock.
 
-The test configures and starts the topology on wall time. Then
-``topo.run(main)`` runs ``main()`` in the simulation thread, on the topology
-clock. Each Host runs in its Controller's thread; ``main()`` opens and drives
-them through messages between the threads.
+The test configures the topology, then calls ``topo.run(main)``. The simulation
+thread opens the radio session on wall time and runs ``main()`` on its clock.
+``main()`` opens and drives Hosts through messages to their Controllers.
 """
 
 from __future__ import annotations
@@ -55,7 +54,6 @@ from .log import close_log_file, open_log_file
 from .runtime.proc import ProcessManager
 
 if TYPE_CHECKING:
-    from bsclock import SimulationClock
     from bscontroller import ControllerConfig
 
     from .uml.guest import UmlGuest
@@ -73,7 +71,6 @@ class BluetoothTopology:
     pm: ProcessManager = field(default_factory=ProcessManager)
     bsim: BabbleSimBackend = field(init=False)
     _runtime_dir: TemporaryDirectory[str] = field(init=False, repr=False)
-    _clock: SimulationClock | None = field(default=None, init=False, repr=False)
     _simulation_thread: Thread | None = field(default=None, init=False, repr=False)
     _simulation_loop: AsyncioSimulationEventLoop | None = field(
         default=None, init=False, repr=False
@@ -82,13 +79,6 @@ class BluetoothTopology:
     _cancelling: bool = field(default=False, init=False, repr=False)
     # The UML guests that main() has started; used only in the simulation thread.
     _uml_guests: list[UmlGuest] = field(default_factory=list, init=False, repr=False)
-    _lifecycle_lock: asyncio.Lock = field(
-        default_factory=asyncio.Lock, init=False, repr=False
-    )
-    _started: bool = field(default=False, init=False)
-    _startup_task: asyncio.Task[SimulationClock] | None = field(
-        default=None, init=False, repr=False
-    )
     _shutdown_task: asyncio.Task[None] | None = field(
         default=None, init=False, repr=False
     )
@@ -98,26 +88,18 @@ class BluetoothTopology:
         self.test_log_dir.mkdir(parents=True, exist_ok=True)
         # Keep the Host and Guest Unix socket paths short.
         self._runtime_dir = TemporaryDirectory(prefix="bsw-", dir="/tmp")
-        try:
-            self.bsim = BabbleSimBackend(
-                self.env,
-                self.sim_id,
-                socket_dir=Path(self._runtime_dir.name),
-                log_dir=self.test_log_dir,
-            )
-        except BaseException:
-            self._runtime_dir.cleanup()
-            raise
+        self.bsim = BabbleSimBackend(
+            self.env,
+            self.sim_id,
+            socket_dir=Path(self._runtime_dir.name),
+            log_dir=self.test_log_dir,
+        )
 
     # ------------- controller registration -------------
 
     def _ensure_configurable(self) -> None:
-        if self._started:
-            raise RuntimeError("cannot modify a topology after it has started")
-        if self._shutdown_task is not None or self._lifecycle_lock.locked():
-            raise RuntimeError(
-                "cannot modify a topology during or after a state change"
-            )
+        if self._simulation_thread is not None or self._shutdown_task is not None:
+            raise RuntimeError("cannot modify a topology once it runs or stops")
 
     def add_controller(
         self,
@@ -129,9 +111,8 @@ class BluetoothTopology:
     ) -> BSController:
         """Allocate a BSController for one Bluetooth Host.
 
-        The Host runs in the Controller's thread. ``inbox_poll_us`` bounds how
-        long messages from ``main()`` wait for that thread; it defaults to
-        ``bscontroller.DEFAULT_INBOX_POLL_US``.
+        ``inbox_poll_us`` bounds how long messages from ``main()`` wait for the
+        Controller thread and defaults to ``bscontroller.DEFAULT_INBOX_POLL_US``.
         """
         self._ensure_configurable()
         log_path = (
@@ -254,80 +235,63 @@ class BluetoothTopology:
         self._ensure_configurable()
         return self.bsim.add_interference_source(source)
 
-    # ------------- start / run / stop -------------
-
-    async def start(self) -> None:
-        """Start the PHY and the Controllers once, on wall time."""
-        async with self._lifecycle_lock:
-            if self._shutdown_task is not None:
-                raise RuntimeError("cannot start a stopped topology")
-            if self._started:
-                return
-            try:
-                open_log_file(self.test_log_dir / "bsworld.log")
-                self.pm.install_signal_handlers()
-                self._startup_task = asyncio.create_task(
-                    asyncio.to_thread(self.bsim.start)
-                )
-                self._clock = await asyncio.shield(self._startup_task)
-            except BaseException as exc:
-                try:
-                    await self._wait_for_shutdown()
-                except Exception as cleanup_error:
-                    exc.add_note(f"topology cleanup failed: {cleanup_error}")
-                raise
-            self._started = True
-            self._startup_task = None
+    # ------------- run / stop -------------
 
     async def run(self, main: Callable[[], Awaitable[T]]) -> T:
-        """Run ``main()`` in the simulation thread and return its result.
+        """Open the radio session, run ``main()`` once and close the session.
 
-        ``main()`` runs in an ``AsyncioSimulationEventLoop`` on the topology clock.
-        Its idle step is at most ``SIMULATION_MAX_IDLE_STEP_US`` microseconds.
-        Open and drive the Hosts inside it. Its exception propagates to the
-        caller. A topology runs once.
+        The topology is frozen at entry. The simulation thread runs ``main()``
+        on the session clock. Its idle step is at most
+        ``SIMULATION_MAX_IDLE_STEP_US`` microseconds. Open and drive Hosts inside
+        ``main()``.
         """
-        clock = self._clock
-        if not self._started or clock is None:
-            raise RuntimeError("start the topology before running it")
+        if self._shutdown_task is not None:
+            raise RuntimeError("cannot run a stopped topology")
         if self._simulation_thread is not None:
             raise RuntimeError("a topology runs only once")
         result: Future[T] = Future()
         self._simulation_thread = Thread(
             target=self._simulate,
-            args=(clock, main, result),
+            args=(main, result),
             name=f"simulation:{self.sim_id}",
         )
-        self._simulation_thread.start()
         try:
+            open_log_file(self.test_log_dir / "bsworld.log")
+            self.pm.install_signal_handlers()
+            self._simulation_thread.start()
             return await asyncio.wrap_future(result)
         except asyncio.CancelledError:
             self._cancel_simulation()
             raise
+        except BaseException as error:
+            try:
+                await self.stop()
+            except Exception as cleanup_error:
+                error.add_note(f"topology cleanup failed: {cleanup_error}")
+            raise
 
     def _simulate(
         self,
-        clock: SimulationClock,
         main: Callable[[], Awaitable[T]],
         result: Future[T],
     ) -> None:
-        result.set_running_or_notify_cancel()
+        if not result.set_running_or_notify_cancel():
+            return
         try:
-            with asyncio.Runner(
-                loop_factory=partial(
-                    AsyncioSimulationEventLoop, clock, SIMULATION_MAX_IDLE_STEP_US
+            with self.bsim.open_session() as session:
+                value = session.run(
+                    partial(self._run_main, main),
+                    max_idle_step_us=SIMULATION_MAX_IDLE_STEP_US,
                 )
-            ) as runner:
-                loop = runner.get_loop()
-                assert isinstance(loop, AsyncioSimulationEventLoop)
-                self._simulation_loop = loop
-                value = runner.run(self._run_main(main))
         except BaseException as error:  # noqa: BLE001 - reported to run().
             result.set_exception(error)
         else:
             result.set_result(value)
 
     async def _run_main(self, main: Callable[[], Awaitable[T]]) -> T:
+        loop = asyncio.get_running_loop()
+        assert isinstance(loop, AsyncioSimulationEventLoop)
+        self._simulation_loop = loop
         self._main_task = asyncio.current_task()
         error: BaseException | None = None
         try:
@@ -380,36 +344,21 @@ class BluetoothTopology:
                 loop.call_soon_threadsafe(task.cancel)
 
     async def stop(self) -> None:
-        """End the simulation thread, then stop the Controllers and the PHY."""
-        async with self._lifecycle_lock:
-            await self._wait_for_shutdown()
-
-    async def _wait_for_shutdown(self) -> None:
+        """Cancel a running scenario and wait for its resources to close."""
         if self._shutdown_task is None:
-            self._started = False
             self._shutdown_task = asyncio.create_task(self._shutdown())
         await asyncio.shield(self._shutdown_task)
 
     async def _shutdown(self) -> None:
-        if self._startup_task is not None:
-            # A blocking start may still be opening resources after its caller
-            # is cancelled. Finish that handover before closing any of them.
-            await asyncio.gather(self._startup_task, return_exceptions=True)
-            self._startup_task = None
         thread = self._simulation_thread
-        if thread is not None:
+        if thread is not None and thread.ident is not None:
             self._cancel_simulation()
             await asyncio.to_thread(thread.join)
         with ExitStack() as cleanup:
             cleanup.callback(close_log_file)
             cleanup.callback(self._runtime_dir.cleanup)
             cleanup.callback(self.pm.restore_signal_handlers)
-            await asyncio.to_thread(self._stop_simulation)
-
-    def _stop_simulation(self) -> None:
-        with ExitStack() as cleanup:
-            cleanup.callback(self.pm.cleanup)
-            self.bsim.finish()
+            await asyncio.to_thread(self.pm.cleanup)
 
 
 def _raise_failures(failures: list[Exception], message: str) -> None:

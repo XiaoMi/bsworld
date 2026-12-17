@@ -59,7 +59,6 @@ async def test_bumble_scans_nuttx_advertising(topo):
     nuttx_controller = add_uml_controller(topo, _NUTTX_ADDRESS, log_subdir=log_subdir)
     bumble_controller = add_bumble_controller(topo, "scanner", _BUMBLE_ADDRESSES[0])
     topo.set_channel_attenuation(default_db=45.0)
-    await topo.start()
 
     async def main() -> None:
         async with AsyncExitStack() as stack:
@@ -90,7 +89,6 @@ async def test_nuttx_scans_bumble_advertisers(topo, number_of_advertisers):
         for index, address in enumerate(_BUMBLE_ADDRESSES[:number_of_advertisers], 1)
     ]
     topo.set_channel_attenuation(default_db=45.0)
-    await topo.start()
 
     async def main() -> None:
         async with AsyncExitStack() as stack:
@@ -142,7 +140,6 @@ async def test_one_nuttx_scanner_recovers_after_targeted_interference(topo):
             ),
         ],
     )
-    await topo.start()
 
     async def main() -> None:
         async with AsyncExitStack() as stack:
