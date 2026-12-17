@@ -9,7 +9,6 @@ from unittest.mock import Mock
 
 import pytest
 from bs2g4phy import PhySimulation
-from bs2g4phy.interference import BurstInterference
 from bsclock import AsyncioSimulationEventLoop
 
 from bscontroller.runtime.session import RadioSession
@@ -74,11 +73,8 @@ def test_session_synchronizes_after_starting_workers_and_closes_them_first(
         stop=lambda: events.append('stop'),
         close=lambda: events.append('close'),
     )
-    with RadioSession(
-        simulation, [controller], interference_sources=[BurstInterference(2402.0)]
-    ) as session:
+    with RadioSession(simulation, [controller]) as session:
         assert session.clock.dev_id == 1
-        assert session.interference_ids == (2,)
         assert events == [
             ('start', 0),
             'clock connected',

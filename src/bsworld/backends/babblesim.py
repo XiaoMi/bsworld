@@ -75,7 +75,9 @@ class BabbleSimBackend:
         self.interference_sources[ref] = source
         return ref
 
-    def _resolve_channel(self, session: RadioSession) -> ChannelAttenuation[int] | None:
+    def _resolve_channel(
+        self, session: RadioSession, interference_ids: dict[InterferenceRef, int]
+    ) -> ChannelAttenuation[int] | None:
         channel = self.channel_attenuation
         if channel is None:
             return None
@@ -86,11 +88,8 @@ class BabbleSimBackend:
             if isinstance(endpoint, BSController) and endpoint in self.controllers:
                 reserved, _ = session.controllers[endpoint.controller_dev_id]
                 return reserved.dev_id
-            if (
-                isinstance(endpoint, InterferenceRef)
-                and endpoint in self.interference_sources
-            ):
-                return session.interference_ids[endpoint.index]
+            if isinstance(endpoint, InterferenceRef) and endpoint in interference_ids:
+                return interference_ids[endpoint]
             raise ValueError(
                 f"attenuation endpoint {endpoint!r} is outside the topology"
             )
@@ -139,12 +138,14 @@ class BabbleSimBackend:
                     )
                 )
                 resources.callback(controller.release_worker)
-            session = RadioSession(
-                simulation,
-                workers,
-                interference_sources=tuple(self.interference_sources.values()),
+            session = RadioSession(simulation, workers)
+            interference_ids = {
+                ref: simulation.add_interference(source)
+                for ref, source in self.interference_sources.items()
+            }
+            simulation.configure_channel(
+                self._resolve_channel(session, interference_ids)
             )
-            simulation.configure_channel(self._resolve_channel(session))
             try:
                 resources.enter_context(session)
             except (ValueError, FileExistsError) as error:

@@ -23,17 +23,13 @@ sequenceDiagram
     else Instance or None
         Config->>Config: Use supplied instance or defaults
     end
-    App->>Session: RadioSession(simulation, controllers, interference_sources=...)
+    App->>Session: RadioSession(simulation, controllers, ...)
     opt Caller left endpoints to the session
         Session->>Sim: add_device() for each missing endpoint
     end
     Session->>Clock: Construct with the session clock endpoint
-    opt Managed interference
-        Session->>Sim: add_interference(source) in input order
-        Session-->>App: interference_ids for channel configuration
-    end
     App->>Session: Enter context
-    Session->>Sim: Start PHY and managed interference
+    Session->>Sim: Start shared PHY
     loop Each endpoint in PHY device ID order
         alt Controller endpoint
             Session->>Worker: start(endpoint)

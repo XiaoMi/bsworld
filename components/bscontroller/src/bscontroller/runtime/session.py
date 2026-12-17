@@ -13,7 +13,6 @@ from traceback import format_exception
 from typing import Any, TypeVar
 
 from bs2g4phy import PhyEndpoint, PhySimulation
-from bs2g4phy.interference import InterferenceSource
 from bsclock import AsyncioSimulationEventLoop, BabbleSimClock
 
 from bscontroller.runtime.worker import DEFAULT_INBOX_POLL_US, RadioController
@@ -30,9 +29,7 @@ class RadioSession:
     ``RadioController`` instances; an empty list raises
     ``ValueError``. Construction reserves one PHY endpoint per Controller with
     ``simulation.add_device()``, in list order, and one more for the Host's
-    ``bsclock.BabbleSimClock``, ``session.clock``. Managed interference is
-    registered next, in input order. Its device IDs are available as
-    ``session.interference_ids`` for constructing channel paths before entry.
+    ``bsclock.BabbleSimClock``, ``session.clock``.
     A topology that already laid out its participants can pass reserved
     ``controller_endpoints`` in Controller order and a ``clock_endpoint``.
 
@@ -48,7 +45,6 @@ class RadioSession:
         simulation: PhySimulation,
         controllers: Sequence[RadioController],
         *,
-        interference_sources: Sequence[InterferenceSource] = (),
         controller_endpoints: Sequence[PhyEndpoint] | None = None,
         clock_endpoint: PhyEndpoint | None = None,
     ):
@@ -71,9 +67,6 @@ class RadioSession:
             controller_endpoints = [simulation.add_device() for _ in controllers]
         self.controllers = list(zip(controller_endpoints, controllers, strict=True))
         self.clock = BabbleSimClock(clock_endpoint or simulation.add_device())
-        self.interference_ids = tuple(
-            simulation.add_interference(source) for source in interference_sources
-        )
         self._resources = ExitStack()
         self._entered = False
         self._running = False
