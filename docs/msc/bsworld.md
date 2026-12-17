@@ -87,7 +87,7 @@ The simulation thread owns the session through Host cleanup. If the test is canc
 
 ## Radio conditions and endpoint mapping
 
-`RadioSession` reserves PHY device IDs for the Controllers, the clock and the interference sources. BSWorld uses those IDs to translate the scenario's attenuation paths before opening the session.
+`RadioSession` reserves PHY endpoints for the Controllers and the test clock. BSWorld registers the interference sources with `PhySimulation` and uses the resulting device IDs to resolve attenuation paths before opening the session. `PhySimulation` starts and stops the native interference processes.
 
 ```mermaid
 sequenceDiagram
@@ -100,10 +100,14 @@ sequenceDiagram
     World-->>Test: BSController or InterferenceRef
     Test->>World: set_channel_attenuation()
     Test->>World: await run(main)
-    World->>Session: Prepare Controllers and interference sources
-    Session->>Phy: Reserve Controller, clock and interference devices
-    Session-->>World: Controller endpoints and interference IDs
-    World->>Phy: Configure channel paths using device IDs
+    World->>Session: RadioSession(simulation, controllers)
+    Session->>Phy: add_device() for Controllers and the test clock
+    Session-->>World: Controller endpoints
+    loop Each interference source
+        World->>Phy: add_interference(source)
+        Phy-->>World: Interference device ID
+    end
+    World->>Phy: configure_channel() using device IDs
 ```
 
 `add_controller()` returns a `BSController`, while `add_burst_interference()`, `add_wlan_interference()` and `add_playback_interference()` return `InterferenceRef` values. Both kinds of references can be used as a `PathEndpoint` in `set_channel_attenuation()`. Timed paths and interference windows use simulation microseconds.

@@ -34,4 +34,4 @@ BSWorld 根据每个 Guest 的 label 生成随机种子，并以 `UML_RANDOM_SEE
 
 ## 启动与关闭
 
-BSWorld 提供场景配置并管理 Host 的生命周期。`RadioSession` 预留 PHY 参与者，启动 worker 和测试时钟。仿真线程在执行 `main()` 前打开会话，等 Host 清理结束再关闭会话。流程见[拓扑生命周期](../msc/bsworld.md#topology-lifecycle)。
+BSWorld 提供场景配置并管理 Host 的生命周期。`RadioSession` 为 Controller 和测试时钟预留 PHY 端点，启动 worker 并同步测试时钟。仿真线程在执行 `main()` 前打开会话，等 Host 清理结束再关闭会话。流程见[拓扑生命周期](../msc/bsworld.md#topology-lifecycle)。

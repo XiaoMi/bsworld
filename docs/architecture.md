@@ -34,4 +34,4 @@ BSWorld derives each Guest's random seed from its label and passes it to the ker
 
 ## Startup and shutdown
 
-BSWorld supplies the scenario and manages Host lifecycles. `RadioSession` reserves PHY participants and starts the workers and test clock. The simulation thread opens and closes the session around `main()`, keeping workers available for Host cleanup. [Topology lifecycle](msc/bsworld.md#topology-lifecycle)
+BSWorld supplies the scenario and manages Host lifecycles. `RadioSession` reserves PHY endpoints for the Controllers and the test clock, starts the workers and synchronizes the clock. The simulation thread opens and closes the session around `main()`, keeping workers available for Host cleanup. [Topology lifecycle](msc/bsworld.md#topology-lifecycle)

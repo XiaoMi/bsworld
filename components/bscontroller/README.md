@@ -69,8 +69,6 @@ scan le
 
 Create one `RadioController` per Host and a `bs2g4phy.PhySimulation`, then enter `with RadioSession(simulation, controllers) as session:`. Entry starts the PHY and the Controllers, and exit stops them. Both block on wall time. In between, `session.run(main)` runs `main()` in a `bsclock.AsyncioSimulationEventLoop` driven by the session's `bsclock.BabbleSimClock`. See [session startup and first grant](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#configuration-and-session-startup).
 
-Pass `interference_sources` to register managed interferers when the session reserves its participants. Use `session.interference_ids` to configure attenuation before entering the session.
-
 From `main()`, use `await controller.call(function, *args)` to run a coroutine on the Controller thread and get its result. Use `controller.post(function, *args)` to queue a plain callback on that thread. See [when the Controller reads its inbox](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#calls-from-another-thread).
 
 On the Controller's loop, the Host uses `port = await controller.host_port()` and `connection = port.attach(host_sink)`. Send complete H4 packets with `connection.on_packet(packet)` and detach with `connection.close()`. See [Host attachment and H4 delivery](https://github.com/XiaoMi/bsworld/blob/main/components/bscontroller/docs/msc.md#attach-a-host-and-exchange-h4-packets).

@@ -43,18 +43,27 @@ def test_open_session_reports_missing_phy_as_setup_error(tmp_path):
 def test_open_session_resolves_topology_paths(tmp_path, monkeypatch):
     topo = BluetoothTopology(make_env(tmp_path), "sim", tmp_path / "log")
     first = topo.add_controller()
-    interferer = topo.add_burst_interference(2402.0)
+    first_interferer = topo.add_burst_interference(2402.0)
     second = topo.add_controller()
+    second_interferer = topo.add_burst_interference(2426.0)
     topo.set_channel_attenuation(
-        static_paths=[StaticAttenuation(first, second, 55.0)],
-        timed_paths=[TimedAttenuation(interferer, second, [0, 1_000], [60.0, 49.0])],
+        static_paths=[
+            StaticAttenuation(first, second, 55.0),
+            StaticAttenuation(second_interferer, first, 70.0),
+        ],
+        timed_paths=[
+            TimedAttenuation(first_interferer, second, [0, 1_000], [60.0, 49.0])
+        ],
     )
     monkeypatch.setattr(RadioSession, "__enter__", lambda session: session)
     monkeypatch.setattr(RadioSession, "__exit__", lambda *_: None)
 
     with topo.bsim.open_session() as session:
         channel = session.simulation.channel
-        assert channel.static_paths == [StaticAttenuation(0, 1, 55.0)]
+        assert channel.static_paths == [
+            StaticAttenuation(0, 1, 55.0),
+            StaticAttenuation(4, 0, 70.0),
+        ]
         assert channel.timed_paths == [TimedAttenuation(3, 1, [0, 1_000], [60.0, 49.0])]
 
 
