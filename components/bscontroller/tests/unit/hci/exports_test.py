@@ -11,6 +11,7 @@ from pathlib import Path
 
 from bscontroller import hci
 from bscontroller.hci import packets
+from tests.unit.hci.harness import HciHarness
 
 
 def test_hci_exports_expected_symbols_without_internal_leaks():
@@ -118,38 +119,51 @@ def test_hci_packet_registries_and_dispatch_round_trip():
     assert acl.data == b'\x01\x02'
 
 
-def test_unhandled_async_and_sync_commands_keep_reply_event_types(controller):
-    async_opcodes = (
-        hci.HCI_LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES_COMMAND,
-        hci.HCI_LE_CS_SECURITY_ENABLE_COMMAND,
-        hci.HCI_LE_CS_READ_REMOTE_FAE_TABLE_COMMAND,
-        hci.HCI_LE_CS_CREATE_CONFIG_COMMAND,
-        hci.HCI_LE_CS_REMOVE_CONFIG_COMMAND,
-        hci.HCI_LE_CS_PROCEDURE_ENABLE_COMMAND,
-        hci.HCI_LE_CS_TEST_END_COMMAND,
-    )
-    for opcode in async_opcodes:
-        controller.events.clear()
-        controller.on_packet(bytes(hci.HCI_Command(op_code=opcode)))
-        assert len(controller.events) == 1
-        event = controller.events[0]
-        assert isinstance(event, hci.HCI_Command_Status_Event)
-        assert event.command_opcode == opcode
-        assert event.status == hci.HCI_ErrorCode.UNKNOWN_HCI_COMMAND_ERROR
-
-    sync_opcodes = (
-        hci.HCI_CONFIGURE_DATA_PATH_COMMAND,
-        hci.HCI_READ_LOCAL_SUPPORTED_CODECS_V2_COMMAND,
-        hci.HCI_LE_READ_TRANSMIT_POWER_COMMAND,
-        hci.HCI_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_COMMAND,
-    )
-    for opcode in sync_opcodes:
-        controller.events.clear()
-        controller.on_packet(bytes(hci.HCI_Command(op_code=opcode)))
-        assert len(controller.events) == 1
-        event = controller.events[0]
-        assert isinstance(event, hci.HCI_Command_Complete_Event)
-        assert event.command_opcode == opcode
-        assert event.return_parameters.status == (
-            hci.HCI_ErrorCode.UNKNOWN_HCI_COMMAND_ERROR
+def test_unhandled_async_and_sync_commands_keep_h4_reply_decoding():
+    harness = HciHarness(unmask=False)
+    try:
+        async_opcodes = (
+            hci.HCI_LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES_COMMAND,
+            hci.HCI_LE_CS_SECURITY_ENABLE_COMMAND,
+            hci.HCI_LE_CS_READ_REMOTE_FAE_TABLE_COMMAND,
+            hci.HCI_LE_CS_CREATE_CONFIG_COMMAND,
+            hci.HCI_LE_CS_REMOVE_CONFIG_COMMAND,
+            hci.HCI_LE_CS_PROCEDURE_ENABLE_COMMAND,
+            hci.HCI_LE_CS_TEST_END_COMMAND,
         )
+        for opcode in async_opcodes:
+            harness.events.clear()
+            harness.send(hci.HCI_Command(op_code=opcode))
+            assert len(harness.events) == 1
+            event = harness.events[0]
+            assert isinstance(event, hci.HCI_Command_Status_Event)
+            assert event.command_opcode == opcode
+            assert event.status == hci.HCI_ErrorCode.UNKNOWN_HCI_COMMAND_ERROR
+
+        sync_opcodes = (
+            hci.HCI_CONFIGURE_DATA_PATH_COMMAND,
+            hci.HCI_READ_LOCAL_SUPPORTED_CODECS_V2_COMMAND,
+            hci.HCI_LE_READ_TRANSMIT_POWER_COMMAND,
+            hci.HCI_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_COMMAND,
+            hci.HCI_LE_CS_WRITE_CACHED_REMOTE_SUPPORTED_CAPABILITIES_COMMAND,
+            hci.HCI_LE_CS_SET_DEFAULT_SETTINGS_COMMAND,
+            hci.HCI_LE_CS_WRITE_CACHED_REMOTE_FAE_TABLE_COMMAND,
+            hci.HCI_LE_CS_SET_CHANNEL_CLASSIFICATION_COMMAND,
+            hci.HCI_LE_CS_SET_PROCEDURE_PARAMETERS_COMMAND,
+            hci.HCI_LE_CS_TEST_COMMAND,
+            hci.HCI_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_V2_COMMAND,
+        )
+        for opcode in sync_opcodes:
+            harness.events.clear()
+            harness.send(hci.HCI_Command(op_code=opcode))
+            assert len(harness.events) == 1
+            event = harness.events[0]
+            assert isinstance(event, hci.HCI_Command_Complete_Event)
+            assert event.command_opcode == opcode
+            assert isinstance(event.return_parameters, hci.HCI_StatusReturnParameters)
+            assert (
+                event.return_parameters.status
+                == hci.HCI_ErrorCode.UNKNOWN_HCI_COMMAND_ERROR
+            )
+    finally:
+        harness.close()

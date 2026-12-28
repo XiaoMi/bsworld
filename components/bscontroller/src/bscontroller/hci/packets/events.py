@@ -43,19 +43,50 @@ from .codec import (
     HCI_LE_Meta_Event,
     HCI_Object,
     HCI_ReturnParameters,
+    HCI_StatusReturnParameters,
     HCI_SyncCommand,
 )
 from .commands import HCI_LE_Frame_Space_Update_Command
 from .constants import (
+    HCI_CONFIGURE_DATA_PATH_COMMAND,
+    HCI_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_COMMAND,
+    HCI_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_V2_COMMAND,
+    HCI_LE_CS_SET_CHANNEL_CLASSIFICATION_COMMAND,
+    HCI_LE_CS_SET_DEFAULT_SETTINGS_COMMAND,
+    HCI_LE_CS_SET_PROCEDURE_PARAMETERS_COMMAND,
+    HCI_LE_CS_TEST_COMMAND,
+    HCI_LE_CS_WRITE_CACHED_REMOTE_FAE_TABLE_COMMAND,
+    HCI_LE_CS_WRITE_CACHED_REMOTE_SUPPORTED_CAPABILITIES_COMMAND,
+    HCI_LE_READ_TRANSMIT_POWER_COMMAND,
+    HCI_READ_LOCAL_SUPPORTED_CODECS_V2_COMMAND,
     STATUS_SPEC,
     CteType,
     HCI_Constant,
+    HCI_ErrorCode,
     Phy,
     PhyBit,
 )
 
 logger = logging.getLogger(__name__)
 _RP = TypeVar('_RP', bound=HCI_ReturnParameters)
+
+# Sync commands without registered parameter schemas whose error replies still
+# decode to HCI_StatusReturnParameters over H4.
+_KNOWN_UNSUPPORTED_SYNC_COMMANDS = frozenset(
+    (
+        HCI_CONFIGURE_DATA_PATH_COMMAND,
+        HCI_READ_LOCAL_SUPPORTED_CODECS_V2_COMMAND,
+        HCI_LE_READ_TRANSMIT_POWER_COMMAND,
+        HCI_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_COMMAND,
+        HCI_LE_CS_WRITE_CACHED_REMOTE_SUPPORTED_CAPABILITIES_COMMAND,
+        HCI_LE_CS_SET_DEFAULT_SETTINGS_COMMAND,
+        HCI_LE_CS_WRITE_CACHED_REMOTE_FAE_TABLE_COMMAND,
+        HCI_LE_CS_SET_CHANNEL_CLASSIFICATION_COMMAND,
+        HCI_LE_CS_SET_PROCEDURE_PARAMETERS_COMMAND,
+        HCI_LE_CS_TEST_COMMAND,
+        HCI_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_V2_COMMAND,
+    )
+)
 
 
 @HCI_LE_Meta_Event.event
@@ -971,6 +1002,16 @@ class HCI_Command_Complete_Event(HCI_Event, Generic[_RP]):
 
         # Deal with unknown commands.
         if subclass is None or not issubclass(subclass, HCI_SyncCommand):
+            if (
+                subclass is None
+                and event.command_opcode in _KNOWN_UNSUPPORTED_SYNC_COMMANDS
+                and return_parameters_bytes
+                and return_parameters_bytes[0] != HCI_ErrorCode.SUCCESS
+            ):
+                event.return_parameters = HCI_StatusReturnParameters.from_parameters(
+                    return_parameters_bytes
+                )  # type: ignore[assignment]
+                return event
             if subclass is not None:
                 # Check that the subclass is one that has return parameters.
                 logger.warning(
