@@ -127,7 +127,7 @@ class Address:
             self.address_bytes = address
         else:
             # Check if there's a '/P' type specifier
-            if address.endswith('P'):
+            if address.endswith('/P'):
                 address_type = Address.PUBLIC_DEVICE_ADDRESS
                 address = address[:-2]
 
@@ -151,7 +151,10 @@ class Address:
 
     @property
     def is_random(self) -> bool:
-        return not self.is_public
+        return self.address_type in (
+            self.RANDOM_DEVICE_ADDRESS,
+            self.RANDOM_IDENTITY_ADDRESS,
+        )
 
     @property
     def is_resolvable(self) -> bool:
@@ -183,11 +186,13 @@ class Address:
         return hash(self.address_bytes)
 
     def __eq__(self, other: Any) -> bool:
-        return (
-            isinstance(other, Address)
-            and self.address_bytes == other.address_bytes
-            and self.is_public == other.is_public
-        )
+        if not isinstance(other, Address) or self.address_bytes != other.address_bytes:
+            return False
+        if self.is_public or other.is_public:
+            return self.is_public == other.is_public
+        if self.is_random or other.is_random:
+            return self.is_random == other.is_random
+        return self.address_type == other.address_type
 
     def __str__(self) -> str:
         return self.to_string()
