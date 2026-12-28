@@ -26,31 +26,25 @@ from contextlib import AsyncExitStack
 from functools import partial
 from pathlib import Path
 
-import pytest
+from tests.integration.uml.common import require_bumble
 
 from bsworld.devices import BSController
 from bsworld.topology import BluetoothTopology
 
-try:
-    from bumble import data_types
-    from bumble.core import AdvertisingData
-    from bumble.device import (
-        AdvertisingEventProperties,
-        AdvertisingParameters,
-        AdvertisingSet,
-        Device,
-    )
-    from bumble.hci import OwnAddressType
+require_bumble()
 
-    from bsworld.bumble import BumbleHost, open_bumble_host
-    from bsworld.remote import Channel, RemoteTask
-except ModuleNotFoundError as exc:
-    if exc.name != "bumble":
-        raise
-    pytest.skip(
-        "Bumble is not installed; run: python -m pip install -e '.[bumble]'",
-        allow_module_level=True,
-    )
+from bumble import data_types  # noqa: E402
+from bumble.core import AdvertisingData  # noqa: E402
+from bumble.device import (  # noqa: E402
+    AdvertisingEventProperties,
+    AdvertisingParameters,
+    AdvertisingSet,
+    Device,
+)
+from bumble.hci import OwnAddressType  # noqa: E402
+
+from bsworld.bumble import BumbleHost, open_bumble_host  # noqa: E402
+from bsworld.remote import Channel, RemoteTask  # noqa: E402
 
 __all__ = [
     "AdvertisingData",

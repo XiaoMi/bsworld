@@ -6,14 +6,19 @@
 import asyncio
 
 import pytest
-from bumble import hci
-from bumble.device import (
+from tests.integration.uml.common import require_bumble
+from tests.integration.uml.zephyr.shell import shell_identity
+
+require_bumble()
+
+from bumble import hci  # noqa: E402
+from bumble.device import (  # noqa: E402
     AdvertisingEventProperties,
     AdvertisingParameters,
     PeriodicAdvertisingParameters,
     PeriodicAdvertisingSync,
 )
-from tests.integration.uml.zephyr.peer import (
+from tests.integration.uml.zephyr.peer import (  # noqa: E402
     BUMBLE_ADDRESS,
     PERIODIC_ADVERTISER_ADDRESS,
     TIMEOUT,
@@ -21,7 +26,6 @@ from tests.integration.uml.zephyr.peer import (
     connect,
     disconnect,
 )
-from tests.integration.uml.zephyr.shell import shell_identity
 
 _PERIODIC_DATA = bytes.fromhex("03ff4253")
 _SERVICE_DATA = 0xB501

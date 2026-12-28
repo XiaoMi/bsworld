@@ -6,17 +6,25 @@
 import asyncio
 
 import pytest
-from bumble import hci
-from bumble.device import ConnectionParametersPreferences
-from tests.integration.uml.bumble_peer import advertise, advertising_data, scan_for
-from tests.integration.uml.zephyr.peer import (
+from tests.integration.uml.common import require_bumble
+from tests.integration.uml.zephyr.shell import shell_identity
+
+require_bumble()
+
+from bumble import hci  # noqa: E402
+from bumble.device import ConnectionParametersPreferences  # noqa: E402
+from tests.integration.uml.bumble_peer import (  # noqa: E402
+    advertise,
+    advertising_data,
+    scan_for,
+)
+from tests.integration.uml.zephyr.peer import (  # noqa: E402
     BUMBLE_ADDRESS,
     TIMEOUT,
     bumble_address,
     disconnect,
     listen_for_connection,
 )
-from tests.integration.uml.zephyr.shell import shell_identity
 
 
 @pytest.mark.parametrize("active", [False, True], ids=["passive", "active"])

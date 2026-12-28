@@ -3,9 +3,13 @@
 
 """Discover, read and subscribe to attributes over GATT."""
 
-from bumble.gatt import Characteristic, Service
-from tests.integration.uml.zephyr.gatt import verify_notification
-from tests.integration.uml.zephyr.peer import connect, disconnect
+from tests.integration.uml.common import require_bumble
+
+require_bumble()
+
+from bumble.gatt import Characteristic, Service  # noqa: E402
+from tests.integration.uml.zephyr.gatt import verify_notification  # noqa: E402
+from tests.integration.uml.zephyr.peer import connect, disconnect  # noqa: E402
 
 _PAYLOAD = bytes(range(200))
 

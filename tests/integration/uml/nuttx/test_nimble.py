@@ -8,23 +8,27 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 import pytest
-from bumble import data_types
-from bumble.core import UUID, AdvertisingData
-from bumble.device import Peer
-from bumble.gatt import Characteristic, CharacteristicValue, Service
-from tests.integration.uml.bumble_peer import (
+from tests.integration.uml.common import (
+    add_uml_controller,
+    open_uml_guest,
+    require_bumble,
+    require_guest_program,
+)
+from tests.integration.uml.nuttx.program import start_nuttx
+
+require_bumble()
+
+from bumble import data_types  # noqa: E402
+from bumble.core import UUID, AdvertisingData  # noqa: E402
+from bumble.device import Peer  # noqa: E402
+from bumble.gatt import Characteristic, CharacteristicValue, Service  # noqa: E402
+from tests.integration.uml.bumble_peer import (  # noqa: E402
     add_bumble_controller,
     advertising_data,
     open_bumble_host,
     start_advertising,
     wait_for_advertisement,
 )
-from tests.integration.uml.common import (
-    add_uml_controller,
-    open_uml_guest,
-    require_guest_program,
-)
-from tests.integration.uml.nuttx.program import start_nuttx
 
 _NIMBLE_ADDRESS = "C0:FF:EE:20:00:01"
 _BUMBLE_ADDRESS = "C0:FF:EE:20:01:01"

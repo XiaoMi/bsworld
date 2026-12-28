@@ -3,10 +3,11 @@
 
 """Artifact selection and skip reporting for integration tests."""
 
+import builtins
 from pathlib import Path
 
 import pytest
-from tests.integration.uml.common import _artifacts
+from tests.integration.uml.common import _artifacts, require_bumble
 
 pytest_plugins = ("pytester",)
 
@@ -29,6 +30,30 @@ def test_artifacts_are_resolved_on_every_call(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("BSWORLD_UML_KERNEL", str(tmp_path / "missing"))
     with pytest.raises(pytest.skip.Exception, match="BSWORLD_UML_KERNEL"):
         _artifacts()
+
+
+def test_require_bumble_skips_missing_bumble_and_propagates_other_errors(
+    monkeypatch,
+) -> None:
+    real_import = builtins.__import__
+
+    def missing_bumble(name, *args, **kwargs):
+        if name == "bumble":
+            raise ModuleNotFoundError("No module named 'bumble'", name="bumble")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_bumble)
+    with pytest.raises(pytest.skip.Exception, match="Bumble is not installed"):
+        require_bumble(allow_module_level=False)
+
+    def missing_dependency(name, *args, **kwargs):
+        if name == "bumble":
+            raise ModuleNotFoundError("No module named 'pyee'", name="pyee")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_dependency)
+    with pytest.raises(ModuleNotFoundError, match="pyee"):
+        require_bumble(allow_module_level=False)
 
 
 @pytest.mark.parametrize("workers", [0, 2])

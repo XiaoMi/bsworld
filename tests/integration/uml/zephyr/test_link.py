@@ -6,9 +6,13 @@
 import asyncio
 import struct
 
-from bumble import hci
-from tests.integration.uml.zephyr.gatt import verify_notification
-from tests.integration.uml.zephyr.peer import TIMEOUT, connect, disconnect
+from tests.integration.uml.common import require_bumble
+
+require_bumble()
+
+from bumble import hci  # noqa: E402
+from tests.integration.uml.zephyr.gatt import verify_notification  # noqa: E402
+from tests.integration.uml.zephyr.peer import TIMEOUT, connect, disconnect  # noqa: E402
 
 
 async def _set_data_length(device, connection) -> None:
