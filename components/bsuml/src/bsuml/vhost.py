@@ -13,7 +13,7 @@ from collections.abc import Collection
 from enum import IntEnum
 from pathlib import Path
 
-from .virtqueue import GuestMemory, VhostBuffer, Virtqueue
+from ._virtqueue import GuestMemory, VhostBuffer, Virtqueue
 
 # Vhost-user messages use native byte order.
 _HEADER = struct.Struct("=III")

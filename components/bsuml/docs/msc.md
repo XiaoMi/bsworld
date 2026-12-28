@@ -207,7 +207,7 @@ sequenceDiagram
     end
 ```
 
-`complete()` updates the shared used ring immediately. With `notify=True` (the default), the interrupt waits for `flush_notifications()`. Use `notify=False` for a device that polls for completion, as the Virtio console sample does for guest output. [Buffer implementation](../src/bsuml/virtqueue.py) · [Console sample](../samples/virtio_console_shell.py)
+`complete()` updates the shared used ring immediately. With `notify=True` (the default), the interrupt waits for `flush_notifications()`. Use `notify=False` for a device that polls for completion, as the Virtio console sample does for guest output. [Buffer implementation](../src/bsuml/_virtqueue.py) · [Console sample](../samples/virtio_console_shell.py)
 
 <details>
 <summary>Interfaces in this flow</summary>

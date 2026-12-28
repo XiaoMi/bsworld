@@ -2,12 +2,12 @@
 
 BSUML runs User Mode Linux (UML) guests on simulation time from a Python asyncio program. UML's `time-travel=ext` mode hands the guest kernel's clock to an external calendar, so the guest runs only when the simulation lets it. BSUML implements that calendar and a vhost-user backend for the guest's Virtio devices. Your code supplies the devices, which connect the guest to the rest of the simulation, and decides when each guest runs and how far it may run on its own. BSUML does not start the kernel, build a root filesystem, or schedule guests.
 
-BSUML has two modules, and neither imports the other. Use the calendar alone for a guest without devices, or the backend with any devices you write.
+BSUML has two public modules, and neither imports the other. Use the calendar alone for a guest without devices, or the backend with any devices you write.
 
 | Module | Contents |
 | --- | --- |
 | `bsuml.timetravel` | `TimeTravelCalendar`, the `GuestDevices` protocol and `UML_TIMEOUT` |
-| `bsuml.vhost` | `VhostUserBackend`, which speaks the vhost-user dialect of UML's `virtio_uml` driver: two queues per device, one shared memory region, and in-band notifications, so the calendar controls when each interrupt arrives |
+| `bsuml.vhost` | `VhostUserBackend` and `VhostBuffer`, speaking the vhost-user dialect of UML's `virtio_uml` driver: two queues per device, one shared memory region, and in-band notifications, so the calendar controls when each interrupt arrives |
 
 ## Install the Python package
 
@@ -83,6 +83,7 @@ The guest reports its time with UPDATE before it notifies a device, so the world
 | `bsuml.timetravel.GuestDevices` | The protocol described above. |
 | `bsuml.timetravel.UML_TIMEOUT` | Wall-clock seconds a guest may take to connect or yield, 60 by default. |
 | `bsuml.vhost.VhostUserBackend(path, *, config=None)` | A vhost-user device backend with split virtqueues. `config` is the device's configuration space. |
+| `bsuml.vhost.VhostBuffer` | A popped virtqueue descriptor chain with `read()`, `write()`, `writable` and `capacity`. |
 
 ## Develop from source
 
