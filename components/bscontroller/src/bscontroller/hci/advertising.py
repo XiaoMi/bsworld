@@ -25,6 +25,7 @@ from bscontroller.hci.context import (
     SUCCESS,
     UNKNOWN_ADV,
     UNSUPPORTED,
+    CommandHandlerGroup,
     LeControllerContext,
 )
 from bscontroller.hci.records import AdvertisingSet
@@ -117,7 +118,14 @@ LEGACY_ADVERTISING_PROPERTIES: dict[int, AdvertisingPduType] = {
 }
 
 
-class LeAdvertisingCommands(LeControllerContext):
+class LeAdvertisingCommands(CommandHandlerGroup):
+    def __init__(self, context: LeControllerContext):
+        super().__init__(context)
+        self.fragments: dict[tuple[int, AdvertisingPayload], bytes] = {}
+
+    def reset(self) -> None:
+        self.fragments.clear()
+
     def on_hci_le_set_decision_data_command(self, command):
         """Set per-set decision data (Core Vol 4, Part E, 7.8.144).
 

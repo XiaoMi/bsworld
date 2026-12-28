@@ -38,6 +38,7 @@ from bscontroller.hci.context import (
     INVALID,
     SUCCESS,
     UNSUPPORTED,
+    CommandHandlerGroup,
     LeControllerContext,
 )
 from bscontroller.hci.host_flow import FLOW_CONTROL_ACL, FLOW_CONTROL_MAX
@@ -74,7 +75,14 @@ P256_DEBUG_PRIVATE_KEY = (
 )
 
 
-class LeConnectionCommands(LeControllerContext):
+class LeConnectionCommands(CommandHandlerGroup):
+    def __init__(self, context: LeControllerContext):
+        super().__init__(context)
+        self._p256_private_key: ec.EllipticCurvePrivateKey | None = None
+
+    def reset(self) -> None:
+        self._p256_private_key = None
+
     def _start_initiating(self, command, parameters, windows, pawr=None):
         """Commit one validated attempt; a rejected command leaves all state intact.
 

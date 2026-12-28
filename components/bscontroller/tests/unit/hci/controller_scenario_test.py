@@ -415,8 +415,8 @@ def test_read_supported_commands_matches_dispatch(host):
     for opcode in host.controller.supported_commands:
         command = hci.HCI_Command.command_classes[opcode]
         name = f'on_{command.name.lower()}'
-        handler = getattr(
-            host.controller.le_procedures, name, getattr(host.controller, name, None)
+        handler = host.controller.le_procedures.command_handler(name) or getattr(
+            host.controller, name, None
         )
         assert callable(handler), name
         # Read Local Supported Commands itself has no bit in Section 6.27.

@@ -444,7 +444,7 @@ def test_read_advertising_power_uses_signed_legacy_power(
     host.cmd(hci.HCI_LE_Write_RF_Path_Compensation_Command(compensation, 0))
     commands = host.controller.le_procedures
     host.ll.advertising.configure_legacy(
-        replace(commands._legacy_configuration(), tx_power_dbm=power)
+        replace(commands.advertising._legacy_configuration(), tx_power_dbm=power)
     )
     result = host.cmd(hci.HCI_LE_Read_Advertising_Physical_Channel_Tx_Power_Command())
     assert result.tx_power_level == reported
@@ -477,7 +477,7 @@ def test_fragments_publish_only_on_last(host):
     assert record.data == b''
     host.cmd(data(0, Operation.LAST_FRAGMENT, b'last'))
     assert record.data == b'firstlast' == bytes(host.link.advertisers[0].data)
-    assert not host.controller.le_procedures.fragments
+    assert not host.controller.le_procedures.advertising.fragments
     host.cmd(
         data(0, Operation.LAST_FRAGMENT, b'orphan'), ErrorCode.COMMAND_DISALLOWED_ERROR
     )
@@ -898,7 +898,7 @@ def test_active_data_update_that_does_not_fit_discards_data(host):
     host.cmd(
         data(0, Operation.COMPLETE_DATA, bytes(250)), ErrorCode.PACKET_TOO_LONG_ERROR
     )
-    assert not item.data and not host.controller.le_procedures.fragments
+    assert not item.data and not host.controller.le_procedures.advertising.fragments
 
 
 def test_enable_widens_interval_within_host_range(host):

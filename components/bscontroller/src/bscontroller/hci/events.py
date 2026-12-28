@@ -21,6 +21,7 @@ from bscontroller.radio.base import Phy
 
 if TYPE_CHECKING:
     from bscontroller.hci.acl_events import AclEventReporter
+    from bscontroller.hci.context import LeControllerContext
     from bscontroller.hci.controller import Controller
     from bscontroller.hci.event_emitter import EventEmitter
     from bscontroller.hci.iso_events import IsoEventReporter
@@ -35,21 +36,38 @@ AdvertisingReport = hci.HCI_LE_Extended_Advertising_Report_Event
 class LeControllerEvents:
     """Notification sink routing LL events to scan, ACL, and ISO reporters."""
 
-    controller: Controller
-    ll: LinkLayerService
-    event_emitter: EventEmitter
-    scan_events: ScanEventReporter
-    acl_events: AclEventReporter
-    iso_events: IsoEventReporter
+    def __init__(self, context: LeControllerContext):
+        self._context = context
+
+    @property
+    def controller(self) -> Controller:
+        return self._context.controller
+
+    @property
+    def ll(self) -> LinkLayerService:
+        return self._context.ll
+
+    @property
+    def event_emitter(self) -> EventEmitter:
+        return self._context.event_emitter
+
+    @property
+    def scan_events(self) -> ScanEventReporter:
+        return self._context.scan_events
+
+    @property
+    def acl_events(self) -> AclEventReporter:
+        return self._context.acl_events
+
+    @property
+    def iso_events(self) -> IsoEventReporter:
+        return self._context.iso_events
 
     def trace(self, message: str | Callable[[], str]) -> None:
         self.controller.trace(message)
 
     def _emit_hci_packet(self, packet: hci.HCI_Event | None) -> bool:
         return self.event_emitter.emit(packet)
-
-    def _connection_complete_event(self, **parameters):
-        return self.acl_events.connection_complete_event(**parameters)
 
     @property
     def local_version(self) -> tuple[int, int, int]:
