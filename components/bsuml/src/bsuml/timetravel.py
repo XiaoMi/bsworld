@@ -403,6 +403,13 @@ class TimeTravelCalendar:
         self._seq = (self._seq + 1) % (1 << 32)
         return self._seq
 
+    @staticmethod
+    def _validate_u64_ns(value: int, name: str) -> None:
+        if type(value) is not int:
+            raise TypeError(f"{name} must be an integer, got {type(value).__name__}")
+        if not 0 <= value < (1 << 64):
+            raise ValueError(f"{name} must fit in unsigned 64-bit nanoseconds")
+
     def resume(self, free_until_ns: int, deadline: float) -> int | None:
         """Run the guest from its request, free until a limit.
 
@@ -415,6 +422,7 @@ class TimeTravelCalendar:
             raise RuntimeError("UML guest is held at an UPDATE; call proceed()")
         if self._request_ns is None:
             raise RuntimeError("UML guest has no pending run request")
+        self._validate_u64_ns(free_until_ns, "free_until_ns")
         try:
             self._waiting = False
             self._watch(set(), set())
@@ -433,6 +441,7 @@ class TimeTravelCalendar:
             raise RuntimeError("time-travel calendar is not connected")
         if self._update_seq is None:
             raise RuntimeError("UML guest is not held at an UPDATE")
+        self._validate_u64_ns(free_until_ns, "free_until_ns")
         if free_until_ns < self._guest_ns:
             raise ValueError("free_until_ns must not precede guest time")
         update_seq, self._update_seq = self._update_seq, None
