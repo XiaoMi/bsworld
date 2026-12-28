@@ -185,6 +185,35 @@ def test_install_signal_handlers_is_idempotent(monkeypatch) -> None:
     assert current == previous
 
 
+def test_interleaved_signal_handlers_restore_original_and_preserve_external(
+    monkeypatch,
+) -> None:
+    previous = {sig: object() for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    current = dict(previous)
+
+    def fake_signal(sig, handler):  # noqa: ANN001
+        current[sig] = handler
+
+    monkeypatch.setattr(proc_mod.signal, "getsignal", current.__getitem__)
+    monkeypatch.setattr(proc_mod.signal, "signal", fake_signal)
+    first, second = ProcessManager(), ProcessManager()
+
+    first.install_signal_handlers()
+    second.install_signal_handlers()
+    first.restore_signal_handlers()
+    second.restore_signal_handlers()
+    assert current == previous
+
+    # An external handler registered after install must not be overwritten.
+    external = object()
+    first.install_signal_handlers()
+    current[signal.SIGINT] = external
+    first.restore_signal_handlers()
+    assert current[signal.SIGINT] is external
+    assert current[signal.SIGTERM] is previous[signal.SIGTERM]
+    assert current[signal.SIGHUP] is previous[signal.SIGHUP]
+
+
 def test_stop_releases_only_the_selected_process(tmp_path):
     pm = ProcessManager()
     try:

@@ -282,3 +282,42 @@ async def test_stop_restores_signal_handlers_when_process_cleanup_fails(
         await topo.stop()
 
     assert events == ["cleanup", "restore"]
+
+
+async def test_unstarted_topology_stop_does_not_close_active_log_and_rejects_overlap(
+    tmp_path, monkeypatch
+) -> None:
+    from bsworld import log as log_mod
+
+    first = BluetoothTopology(make_env(tmp_path), "sim1", tmp_path / "log1")
+    second = BluetoothTopology(make_env(tmp_path), "sim2", tmp_path / "log2")
+    unstarted = BluetoothTopology(make_env(tmp_path), "sim3", tmp_path / "log3")
+    first.add_controller()
+    second.add_controller()
+    monkeypatch.setattr(first.bsim, "open_session", lambda: nullcontext(FakeSession()))
+    entered = threading.Event()
+    release = threading.Event()
+
+    async def main():
+        log_mod.log("before-unstarted-stop")
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        log_mod.log("after-unstarted-stop")
+
+    task = asyncio.create_task(first.run(main))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        await unstarted.stop()
+        with pytest.raises(RuntimeError, match="already running"):
+            await second.run(lambda: asyncio.sleep(0))
+        release.set()
+        await task
+    finally:
+        release.set()
+        await first.stop()
+        await second.stop()
+        await unstarted.stop()
+
+    log_text = (first.test_log_dir / "bsworld.log").read_text()
+    assert "before-unstarted-stop" in log_text
+    assert "after-unstarted-stop" in log_text

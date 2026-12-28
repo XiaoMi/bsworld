@@ -22,6 +22,7 @@ from __future__ import annotations
 import sys
 from datetime import datetime
 from pathlib import Path
+from threading import RLock
 from typing import IO
 
 
@@ -29,28 +30,39 @@ def _now() -> str:
     return f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}]"
 
 
+_lock = RLock()
 _file_sink: IO[str] | None = None
+_file_owner: object | None = None
 
 
-def open_log_file(path: Path) -> None:
-    global _file_sink
-    close_log_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _file_sink = path.open("w", buffering=1)
+def open_log_file(path: Path, *, owner: object | None = None) -> object:
+    global _file_sink, _file_owner
+    token = owner if owner is not None else object()
+    with _lock:
+        close_log_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _file_sink = path.open("w", buffering=1)
+        _file_owner = token
+    return token
 
 
-def close_log_file() -> None:
-    global _file_sink
-    fh = _file_sink
-    _file_sink = None
+def close_log_file(*, owner: object | None = None) -> None:
+    global _file_sink, _file_owner
+    with _lock:
+        if owner is not None and _file_owner is not owner:
+            return
+        fh = _file_sink
+        _file_sink = None
+        _file_owner = None
     if fh is not None:
         fh.close()
 
 
 def _tee(line: str) -> None:
-    if _file_sink is not None:
-        _file_sink.write(line)
-        _file_sink.flush()
+    with _lock:
+        if _file_sink is not None:
+            _file_sink.write(line)
+            _file_sink.flush()
 
 
 def _wrap(code: str, msg: str) -> str:
