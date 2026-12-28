@@ -99,10 +99,14 @@ class VirtioConsole:
 
     def deliver_input(self) -> None:
         while self._input and (buffer := self.backend.pop(RECEIVE_QUEUE)) is not None:
-            data = self._input.popleft()
-            length = buffer.write(data)
+            if buffer.capacity <= 0:
+                raise ValueError("Virtio console has an empty input buffer")
+            data = self._input[0]
+            length = buffer.write(data[: buffer.capacity])
             if length < len(data):
-                self._input.appendleft(data[length:])
+                self._input[0] = data[length:]
+            else:
+                self._input.popleft()
             self.backend.complete(RECEIVE_QUEUE, buffer, length)
 
     def _print(self, data: bytes) -> None:
