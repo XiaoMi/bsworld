@@ -33,9 +33,7 @@ from .devices import BSController
 
 @dataclass(frozen=True, eq=False)
 class InterferenceRef:
-    """Stable reference to an interference source registered on a topology."""
-
-    index: int
+    """Opaque reference to an interference source registered on a topology."""
 
 
 PathEndpoint = int | BSController | InterferenceRef

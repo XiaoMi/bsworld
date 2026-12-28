@@ -78,7 +78,7 @@ def test_add_wlan_interference_exposes_full_wlan_parameters(tmp_path) -> None:
         rand_seed=7,
     )
 
-    assert ref.index == 0
+    assert ref in topo.bsim.interference_sources
     source = topo.bsim.interference_sources[ref]
     assert isinstance(source, WlanInterference)
     assert source.center_freq_mhz == 2437.0

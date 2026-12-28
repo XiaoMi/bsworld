@@ -70,7 +70,7 @@ class BabbleSimBackend:
         return controller
 
     def add_interference_source(self, source: InterferenceSource) -> InterferenceRef:
-        ref = InterferenceRef(len(self.interference_sources))
+        ref = InterferenceRef()
         self.interference_sources[ref] = source
         return ref
 
