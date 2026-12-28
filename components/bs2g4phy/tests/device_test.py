@@ -987,3 +987,61 @@ async def test_receive_frame_preserves_unknown_status_code(endpoints, version):
     assert type(result.status) is int
     assert not result.has_frame
     assert not result.crc_ok
+
+
+async def test_frame_operations_reject_other_task_while_wait_is_in_flight(endpoints):
+    device, phy = endpoints
+    async with asyncio.timeout(1):
+        waiter = asyncio.create_task(device.wait(100))
+        await assert_request(phy, HEADER.pack(WAIT) + TIME.pack(100))
+
+        # A different task must not inject frame ops or steal the WAIT_END reply.
+        with pytest.raises(RuntimeError, match='task that entered request'):
+            await device.transmit_frame(
+                b'ab',
+                start_us=10,
+                end_us=20,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_1M,
+                frequency_mhz=2402,
+                power_dbm=0,
+            )
+        with pytest.raises(RuntimeError, match='task that entered request'):
+            await device.receive_frame(
+                start_us=10,
+                until_us=20,
+                deadline_us=20,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_1M,
+                frequency_mhz=2402,
+                sync_us=40,
+                header_us=16,
+                bitrate=1_000_000,
+                packet_size=(2, 5),
+                on_address=lambda _: None,
+            )
+        with pytest.raises(RuntimeError, match='task that entered request'):
+            await device.receive_frame_v2(
+                start_us=10,
+                until_us=20,
+                deadline_us=20,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_CODED,
+                frequency_mhz=2402,
+                sync_us=40,
+                header_us=16,
+                bitrate=125_000,
+                coding=8,
+                prelocked=False,
+                max_packet_size=5,
+            )
+
+        # Peer saw nothing beyond the original WAIT; complete WAIT and reuse link.
+        await phy.send(HEADER.pack(WAIT_END))
+        await waiter
+        assert device.read_fd is not None and device.write_fd is not None
+
+        follow_up = asyncio.create_task(device.wait(200))
+        await assert_request(phy, HEADER.pack(WAIT) + TIME.pack(200))
+        await phy.send(HEADER.pack(WAIT_END))
+        await follow_up
