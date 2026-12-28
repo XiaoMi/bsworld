@@ -17,6 +17,12 @@ def _finite_real(name: str, value: object) -> float:
 
 
 def _integer_time_us(name: str, value: object) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite number")
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError(f"{name} must be >= 0 us")
+        return value
     time_us = _finite_real(name, value)
     if time_us < 0:
         raise ValueError(f"{name} must be >= 0 us")
