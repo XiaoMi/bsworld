@@ -2858,13 +2858,6 @@ class HCI_LE_Read_All_Remote_Features_Command(HCI_AsyncCommand):
 
 
 # -----------------------------------------------------------------------------
-# Bluetooth 6.3 LE Extended Feature Set — CS Enhancements (V2 variant).
-# Adds the Inline PCT (IPT) timings and the 2M RTT sequence lengths after
-# tx_snr_capability. Opcode 0x20A5. See Bluetooth spec @ 7.8.130 for the
-# parameter list.
-
-
-# -----------------------------------------------------------------------------
 @HCI_Command.command
 @dataclasses.dataclass
 class HCI_LE_CS_Read_Remote_Supported_Capabilities_Command(HCI_AsyncCommand):

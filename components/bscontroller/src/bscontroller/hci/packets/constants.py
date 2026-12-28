@@ -908,11 +908,8 @@ class LmpFeatureMask(utils.CompatibleIntFlag):
 # pylint: disable-next=unnecessary-lambda
 STATUS_SPEC = {'size': 1, 'mapper': lambda x: HCI_Constant.status_name(x)}
 CS_ROLE_SPEC = {'size': 1, 'mapper': lambda x: CsRole(x).name}
-CS_ROLE_MASK_SPEC = {'size': 1, 'mapper': lambda x: CsRoleMask(x).name}
 CS_SYNC_PHY_SPEC = {'size': 1, 'mapper': lambda x: CsSyncPhy(x).name}
-CS_SYNC_PHY_SUPPORTED_SPEC = {'size': 1, 'mapper': lambda x: CsSyncPhySupported(x).name}
 RTT_TYPE_SPEC = {'size': 1, 'mapper': lambda x: RttType(x).name}
-CS_SNR_SPEC = {'size': 1, 'mapper': lambda x: CsSnr(x).name}
 
 
 class CodecID(SpecableEnum):

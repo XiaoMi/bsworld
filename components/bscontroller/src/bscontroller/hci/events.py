@@ -66,9 +66,6 @@ class LeControllerEvents:
     def trace(self, message: str | Callable[[], str]) -> None:
         self.controller.trace(message)
 
-    def _emit_hci_packet(self, packet: hci.HCI_Event | None) -> bool:
-        return self.event_emitter.emit(packet)
-
     @property
     def local_version(self) -> tuple[int, int, int]:
         return (
