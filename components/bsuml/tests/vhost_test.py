@@ -5,6 +5,7 @@ import mmap
 import os
 import socket
 import struct
+import tempfile
 from contextlib import ExitStack
 
 import pytest
@@ -19,6 +20,14 @@ _ACK = struct.pack("=Q", 0)
 _FEATURES = (1 << 30) | (1 << 32)
 _NOTIFY_FEATURES = (1 << 3) | (1 << 5) | (1 << 14)
 _CONFIG_FEATURE = 1 << 9
+
+
+def _allocate_guest_memory(stack: ExitStack, size: int) -> int:
+    """Return a shared, mmap-capable FD without requiring ``os.memfd_create``."""
+    backing = stack.enter_context(tempfile.TemporaryFile())
+    fd = backing.fileno()
+    os.ftruncate(fd, size)
+    return fd
 
 
 class _VhostHarness:
@@ -70,9 +79,7 @@ class _VhostHarness:
         return guest_calls
 
     def setup_memory(self) -> mmap.mmap:
-        fd = os.memfd_create("uml-test")
-        self._stack.callback(os.close, fd)
-        os.ftruncate(fd, 8192)
+        fd = _allocate_guest_memory(self._stack, 8192)
         memory = self._stack.enter_context(mmap.mmap(fd, 4096, offset=4096))
         self.memory = memory
         table = struct.pack("=IIQQQQ", 1, 0, 0x1000, 4096, 0x3000, 4096)
@@ -145,9 +152,7 @@ def test_split_queue_and_inband_call(tmp_path) -> None:
         request(24, config_request)  # GET_CONFIG
         response(24, config_request)
 
-        fd = os.memfd_create("uml")
-        resources.callback(os.close, fd)
-        os.ftruncate(fd, 8192)
+        fd = _allocate_guest_memory(resources, 8192)
         memory = resources.enter_context(mmap.mmap(fd, 4096, offset=4096))
         memory_table = struct.pack("=IIQQQQ", 1, 0, 0x1000, 4096, 0x3000, 4096)
         request(5, memory_table, fd)  # SET_MEM_TABLE
