@@ -91,7 +91,6 @@ class PhySimulation:
     def __enter__(self) -> PhySimulation:
         if self._started:
             raise RuntimeError('the PHY layout is already frozen')
-        self._started = True
         if self.channel is not None:
             for path in (*self.channel.static_paths, *self.channel.timed_paths):
                 for endpoint in (path.tx, path.rx):
@@ -127,6 +126,7 @@ class PhySimulation:
             raise ValueError(
                 'BabbleSim build outputs are missing: ' + ', '.join(missing)
             )
+        self._started = True
         try:
             self._phy = self._resources.enter_context(phy)
             self._wait_for_paths([phy_ready_path(self.state_dir)], 'PHY readiness')
