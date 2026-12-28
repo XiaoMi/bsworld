@@ -8,25 +8,32 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from shlex import join
 
-from bumble.device import Peer
-from bumble.hci import Address, OwnAddressType
-from bumble.profiles.battery_service import BatteryService, BatteryServiceProxy
-from tests.integration.uml.bumble_peer import (
-    BumbleHost,
-    add_bumble_controller,
-    advertising_data,
-    open_bumble_host,
-    wait_for_advertisement,
-)
 from tests.integration.uml.common import (
     add_uml_controller,
     open_uml_guest,
+    require_bumble,
     require_guest_program,
 )
 
 from bsworld.devices import BSController
 from bsworld.topology import BluetoothTopology
 from bsworld.uml import UmlGuest
+
+require_bumble()
+
+from bumble.device import Peer  # noqa: E402
+from bumble.hci import Address, OwnAddressType  # noqa: E402
+from bumble.profiles.battery_service import (  # noqa: E402
+    BatteryService,
+    BatteryServiceProxy,
+)
+from tests.integration.uml.bumble_peer import (  # noqa: E402
+    BumbleHost,
+    add_bumble_controller,
+    advertising_data,
+    open_bumble_host,
+    wait_for_advertisement,
+)
 
 _TROUBLE_CONTROLLER_ADDRESS = "C0:FF:EE:30:00:01"
 _BUMBLE_CONTROLLER_ADDRESS = "C0:FF:EE:30:01:01"

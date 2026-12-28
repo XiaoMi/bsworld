@@ -34,6 +34,19 @@ if TYPE_CHECKING:
 _GUIDE = "tests/integration/uml/README.md"
 
 
+def require_bumble(*, allow_module_level: bool = True) -> None:
+    """Skip when the optional ``bumble`` package itself is not installed."""
+    try:
+        import bumble  # noqa: F401
+    except ModuleNotFoundError as exc:
+        if exc.name != "bumble":
+            raise
+        pytest.skip(
+            "Bumble is not installed; run: python -m pip install -e '.[bumble]'",
+            allow_module_level=allow_module_level,
+        )
+
+
 def _rootfs() -> Path:
     rootfs = env_path("BSWORLD_UML_ROOTFS")
     if rootfs is None or not (rootfs / "init").is_file():

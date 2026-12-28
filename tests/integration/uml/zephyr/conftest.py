@@ -8,6 +8,8 @@ Each fixture configures and starts the topology on wall time, then returns a
 peers in the simulation thread and runs ``main(peer)`` there.
 """
 
+from __future__ import annotations
+
 from collections.abc import Awaitable, Callable
 from contextlib import (
     AbstractAsyncContextManager,
@@ -17,24 +19,21 @@ from contextlib import (
 from pathlib import Path
 from random import Random
 from types import SimpleNamespace
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import pytest
-from bumble import crypto, pairing
-from bumble.device import Device, DeviceConfiguration
-from bumble.gatt import GATT_CENTRAL_ADDRESS_RESOLUTION__CHARACTERISTIC, Characteristic
-from bumble.keys import MemoryKeyStore
-from bumble.profiles.gap import GenericAccessService
-from tests.integration.uml.bumble_peer import open_bumble_host
 from tests.integration.uml.common import (
     add_uml_controller,
     open_uml_guest,
+    require_bumble,
     require_guest_program,
 )
-from tests.integration.uml.zephyr.peer import PERIODIC_ADVERTISER_ADDRESS
 from tests.integration.uml.zephyr.shell import initialize_shell
 
 from bsworld.topology import BluetoothTopology
+
+if TYPE_CHECKING:
+    from bumble.device import Device
 
 _LOG_SUBDIR = Path("uml/zephyr")
 
@@ -70,6 +69,11 @@ def _configure(
     bumble_config=None,
     prepare: Callable[[Device], Awaitable[None]] | None = None,
 ) -> ZephyrScenario:
+    require_bumble(allow_module_level=False)
+    from bumble import crypto
+    from tests.integration.uml.bumble_peer import open_bumble_host
+    from tests.integration.uml.zephyr.peer import PERIODIC_ADVERTISER_ADDRESS
+
     # Fixed test inputs include Bumble's SMP nonces and P-256 key.
     random = Random(42)
     monkeypatch.setattr(crypto, "r", lambda: random.randbytes(16))
@@ -120,11 +124,20 @@ def _configure(
 
 
 async def _prepare_pairing(device: Device) -> None:
+    from bumble import pairing
+    from bumble.keys import MemoryKeyStore
+
     device.keystore = MemoryKeyStore()
     device.pairing_config_factory = lambda _: pairing.PairingConfig(mitm=False)
 
 
 async def _add_central_address_resolution(device: Device) -> None:
+    from bumble.gatt import (
+        GATT_CENTRAL_ADDRESS_RESOLUTION__CHARACTERISTIC,
+        Characteristic,
+    )
+    from bumble.profiles.gap import GenericAccessService
+
     # Zephyr reads this GAP characteristic before using directed RPAs.
     gap_service = GenericAccessService(device.name)
     gap_service.characteristics.append(
@@ -145,6 +158,9 @@ def zephyr(topo, monkeypatch):
 
 @pytest.fixture
 def zephyr_with_privacy_peer(topo, monkeypatch):
+    require_bumble(allow_module_level=False)
+    from bumble.device import DeviceConfiguration
+
     config = DeviceConfiguration(irk=bytes(range(1, 17)), gap_service_enabled=False)
     return _configure(
         topo,

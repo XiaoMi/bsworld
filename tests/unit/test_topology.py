@@ -28,6 +28,7 @@ from tests.unit.helpers import FakeClock, make_env
 
 from bsworld.devices import BSController
 from bsworld.interference import (
+    PlaybackInterference,
     StaticAttenuation,
     WlanInterference,
 )
@@ -87,6 +88,23 @@ def test_add_wlan_interference_exposes_full_wlan_parameters(tmp_path) -> None:
     assert source.mod_type == "WN20"
     assert source.windows == [(5, 10)]
     assert source.rand_seed == 7
+
+
+def test_add_playback_interference_registers_playback_source(tmp_path) -> None:
+    topo = BluetoothTopology(make_env(tmp_path), "sim0", tmp_path / "log")
+    prefix = tmp_path / "trace" / "recorded"
+
+    ref_from_str = topo.add_playback_interference(str(prefix))
+    ref_from_path = topo.add_playback_interference(prefix)
+
+    assert ref_from_str in topo.bsim.interference_sources
+    assert ref_from_path in topo.bsim.interference_sources
+    assert topo.bsim.interference_sources[ref_from_str] == PlaybackInterference(
+        input_file=prefix
+    )
+    assert topo.bsim.interference_sources[ref_from_path] == PlaybackInterference(
+        input_file=prefix
+    )
 
 
 async def test_run_requires_a_controller(tmp_path) -> None:

@@ -5,16 +5,24 @@
 
 import asyncio
 
-from bumble import hci
-from bumble.device import (
+from tests.integration.uml.common import require_bumble
+from tests.integration.uml.zephyr.shell import shell_identity
+
+require_bumble()
+
+from bumble import hci  # noqa: E402
+from bumble.device import (  # noqa: E402
     AdvertisingEventProperties,
     AdvertisingParameters,
     PeriodicAdvertisingParameters,
     PeriodicAdvertisingSync,
 )
-from tests.integration.uml.bumble_peer import advertising_data
-from tests.integration.uml.zephyr.peer import BUMBLE_ADDRESS, TIMEOUT, bumble_address
-from tests.integration.uml.zephyr.shell import shell_identity
+from tests.integration.uml.bumble_peer import advertising_data  # noqa: E402
+from tests.integration.uml.zephyr.peer import (  # noqa: E402
+    BUMBLE_ADDRESS,
+    TIMEOUT,
+    bumble_address,
+)
 
 
 async def _start_scanning(device) -> None:

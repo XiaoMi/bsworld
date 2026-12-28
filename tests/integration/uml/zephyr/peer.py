@@ -9,10 +9,14 @@ on its Controller's loop.
 
 import asyncio
 
-from bumble import hci
-from bumble.device import Connection
-from tests.integration.uml.bumble_peer import advertise, advertising_data
+from tests.integration.uml.common import require_bumble
 from tests.integration.uml.zephyr.shell import shell_identity
+
+require_bumble()
+
+from bumble import hci  # noqa: E402
+from bumble.device import Connection  # noqa: E402
+from tests.integration.uml.bumble_peer import advertise, advertising_data  # noqa: E402
 
 TIMEOUT = 30
 BUMBLE_ADDRESS = "P:F0:F1:F2:F3:F4:01"

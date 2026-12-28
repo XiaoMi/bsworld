@@ -3,14 +3,18 @@
 
 """Pair and reconnect using bonded identities."""
 
-from bumble import crypto, hci, pairing
-from tests.integration.uml.zephyr.peer import (
+from tests.integration.uml.common import require_bumble
+from tests.integration.uml.zephyr.shell import shell_identity
+
+require_bumble()
+
+from bumble import crypto, hci, pairing  # noqa: E402
+from tests.integration.uml.zephyr.peer import (  # noqa: E402
     BUMBLE_ADDRESS,
     TIMEOUT,
     bumble_address,
     disconnect,
 )
-from tests.integration.uml.zephyr.shell import shell_identity
 
 
 async def _use_initial_rpa(device) -> hci.Address:

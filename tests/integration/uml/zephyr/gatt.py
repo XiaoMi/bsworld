@@ -5,9 +5,13 @@
 
 import asyncio
 
-from bumble.core import UUID
-from bumble.device import Peer
-from tests.integration.uml.zephyr.peer import TIMEOUT
+from tests.integration.uml.common import require_bumble
+
+require_bumble()
+
+from bumble.core import UUID  # noqa: E402
+from bumble.device import Peer  # noqa: E402
+from tests.integration.uml.zephyr.peer import TIMEOUT  # noqa: E402
 
 _NOTIFICATION_UUID = UUID("12345678-1234-5678-2340-56789abcdef5")
 
