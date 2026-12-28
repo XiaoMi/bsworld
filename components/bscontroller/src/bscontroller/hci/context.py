@@ -7,15 +7,16 @@
 from typing import TYPE_CHECKING
 
 from bscontroller import hci
-from bscontroller.hci.buffers import DataBuffers
+from bscontroller.hci.acl_events import AclEventReporter
+from bscontroller.hci.event_emitter import EventEmitter
 from bscontroller.hci.events import LeControllerEvents
-from bscontroller.hci.host_flow import HostDataFlow
+from bscontroller.hci.iso_events import IsoEventReporter
+from bscontroller.hci.scan_events import ScanEventReporter
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePrivateKey
 
     from bscontroller.hci.controller import Controller
-    from bscontroller.hci.iso import IsoAssembly
     from bscontroller.linklayer.api import AdvertisingPayload
 
 
@@ -31,19 +32,16 @@ class LeControllerContext(LeControllerEvents):
 
     def __init__(self, controller: 'Controller'):
         self.controller = controller
-        config = controller.config
-        self.acl_buffers = DataBuffers(
-            f'{controller.name} ACL', config.acl_packet_length, config.acl_packet_count
+        self.event_emitter = EventEmitter(controller)
+        self.acl_events = AclEventReporter(
+            controller, self.event_emitter, lambda: self.ll
         )
-        self.iso_buffers = DataBuffers(
-            f'{controller.name} ISO', config.iso_packet_length, config.iso_packet_count
+        self.scan_events = ScanEventReporter(
+            controller, self.event_emitter, self.acl_events, lambda: self.ll
         )
-        self.host_flow = HostDataFlow(controller.send_event, config.acl_rx_packet_count)
-        # CIS handles known to the Host and whether CIS Established was sent for each.
-        self.iso_assemblies: dict[int, IsoAssembly] = {}
-        self.cis_established: dict[int, bool] = {}
-        self.deferred_cis_credits: dict[int, int] = {}
-        self.duplicate_filter = None
+        self.iso_events = IsoEventReporter(
+            controller, self.event_emitter, lambda: self.ll
+        )
         self.fragments: dict[tuple[int, AdvertisingPayload], bytes] = {}
         self.extended_commands: bool | None = None
         self._p256_private_key: EllipticCurvePrivateKey | None = None

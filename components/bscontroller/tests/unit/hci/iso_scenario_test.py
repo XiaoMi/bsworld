@@ -491,7 +491,10 @@ def test_early_iso_fragments_are_credited_after_cis_established(
     host.send(hci.HCI_IsoDataPacket(handle, 1, b'b', 3))
     host.ut_rx_q_is_empty()
     path = host.link.roles.iso.get_stream(handle, True)
-    assert not path.queue and handle not in host.controller.le_procedures.iso_assemblies
+    assert (
+        not path.queue
+        and handle not in host.controller.le_procedures.iso_events.iso_assemblies
+    )
     host.notify('on_cis_established', CisEstablished(handle), ErrorCode.SUCCESS)
     if established:
         host.ut_rx(established, connection_handle=handle, status=0)
@@ -1493,7 +1496,7 @@ def test_reset_and_handle_reuse_during_cis_subevent(host, wait):
     assert len(receive_calls) == int(wait == 'rx')
     assert manager.streams[handle] is not old_stream
     assert manager.streams[handle].stage == Setup.CONFIGURED
-    assert host.controller.le_procedures.cis_established[handle] is False
+    assert host.controller.le_procedures.iso_events.cis_established[handle] is False
     assert not any(
         isinstance(packet, hci.HCI_LE_CIS_Established_Event) for packet in host.events
     )

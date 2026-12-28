@@ -1778,7 +1778,7 @@ def test_duplicate_filter_without_adi_ignores_payload_changes(host, extended):
         bytes(2),
         b'first response',
     ]
-    assert len(host.controller.le_procedures.duplicate_filter._reports) == 2
+    assert len(host.controller.le_procedures.scan_events.duplicate_filter._reports) == 2
 
 
 def test_duplicate_filter_without_adi_allows_longer_partial_report(host):
@@ -1809,7 +1809,7 @@ def test_duplicate_history_evicts_the_least_recent_report(configured, extended):
     for address in (a, b, a, c, a, b):
         report(host, address=address)
     assert [event.reports[0].address for event in host.events] == [a, b, c, b]
-    assert len(host.controller.le_procedures.duplicate_filter._reports) == 2
+    assert len(host.controller.le_procedures.scan_events.duplicate_filter._reports) == 2
 
 
 def test_duplicate_history_resets_when_scanning_restarts(host):

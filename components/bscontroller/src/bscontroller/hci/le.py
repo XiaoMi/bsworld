@@ -97,16 +97,11 @@ class LeControllerProcedures(
         # Drop active LL procedures first, then remove Host-facing views and HCI
         # staging buffers so no record can refer to a pre-reset connection or train.
         self.ll.reset()
-        self.acl_buffers.reset()
-        self.iso_buffers.reset()
-        self.host_flow.reset()
-        self.iso_assemblies.clear()
-        self.cis_established.clear()
-        self.deferred_cis_credits.clear()
-        self.controller.le_connections.clear()
+        self.acl_events.reset()
+        self.iso_events.reset()
+        self.scan_events.reset()
         self.controller.advertising_sets.clear()
         self.fragments.clear()
-        self.duplicate_filter = None
         # Recreate the record to restore parameters as well as payload/enabled state.
         self.controller.le_legacy_advertiser = LegacyAdvertiser(self.controller)
         self.controller.event_mask = HCI_EVENT_MASK_DEFAULT
