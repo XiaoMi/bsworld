@@ -14,5 +14,8 @@ splits a byte stream into packets. ``LeFeature`` names the LE feature bits
 from bscontroller.linklayer.features import LeFeature as LeFeature
 from bscontroller.linklayer.features import LeFeatureMask as LeFeatureMask
 
+from . import packets as _packets
 from .packets import *  # noqa: F403
 from .transport import H4Parser as H4Parser
+
+__all__ = sorted(('H4Parser', 'LeFeature', 'LeFeatureMask', *_packets.__all__))
