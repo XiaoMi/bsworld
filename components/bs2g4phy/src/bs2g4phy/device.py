@@ -6,30 +6,26 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import os
 import pwd
-import select
-import stat
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from ._transport import FifoTransport, device_lock_path
 from .protocol import (
     ABORT,
     ABORT_REEVAL,
     ABORT_REEVAL_RESPONSE,
-    BSIM_CONNECT_RETRY_SECONDS,
     BSIM_CONNECT_TIMEOUT_SECONDS,
     BSIM_FREQUENCY_BASE_MHZ,
     BSIM_FREQUENCY_SCALE,
     BSIM_IO_TIMEOUT_SECONDS,
     BSIM_POWER_SCALE,
-    BSIM_PROC_START_TIME_INDEX,
     BSIM_RSSI_SCALE,
     BSIM_RX_ERROR_THRESHOLD_MAX,
     BSIM_RX_FORCED_DURATION_FOLLOW_TX,
@@ -101,42 +97,8 @@ def frequency_offset(frequency_mhz: float) -> int:
     return round((frequency_mhz - BSIM_FREQUENCY_BASE_MHZ) * BSIM_FREQUENCY_SCALE)
 
 
-async def _wait_for_fifo(fd: int, *, write: bool, deadline: float) -> None:
-    """Wait on the running loop until `fd` is ready, or raise TimeoutError.
-
-    Waits until `fd` is writable if `write` is true, or readable otherwise.
-    `deadline` is an absolute `time.monotonic()` value, so the loop must run
-    on wall time.
-    """
-    loop = asyncio.get_running_loop()
-    ready = loop.create_future()
-
-    def notify() -> None:
-        if not ready.done():
-            ready.set_result(None)
-
-    register = loop.add_writer if write else loop.add_reader
-    unregister = loop.remove_writer if write else loop.remove_reader
-    register(fd, notify)
-    try:
-        async with asyncio.timeout(deadline - time.monotonic()):
-            await ready
-    except TimeoutError:
-        raise TimeoutError('timed out waiting for BabbleSim PHY') from None
-    finally:
-        unregister(fd)
-
-
-def _device_prefix(sim_dir: Path, dev_id: int) -> Path:
-    return sim_dir / f'2G4.d{dev_id}'
-
-
-def device_lock_path(sim_dir: Path, dev_id: int) -> Path:
-    return Path(f'{_device_prefix(sim_dir, dev_id)}.lock')
-
-
 class PhyConnection:
-    """One device's FIFO descriptors and native registration lock.
+    """One device's timed PHY protocol session over its FIFO transport.
 
     `sim_dir` is the simulation state directory and `dev_id` a nonnegative
     device ID. The FIFO and lock paths are
@@ -154,17 +116,9 @@ class PhyConnection:
     """
 
     def __init__(self, sim_dir: Path, dev_id: int, *, blocking: bool = False):
-        if dev_id < 0:
-            raise ValueError('device id must be nonnegative')
-        self.prefix = _device_prefix(sim_dir, dev_id)
-        self._lock_path = device_lock_path(sim_dir, dev_id)
-        self.read_fd: int | None = None
-        self.write_fd: int | None = None
-        self._resources = ExitStack()
+        self._transport = FifoTransport(sim_dir, dev_id, blocking=blocking)
         self._busy = False
         self._request_started = False
-        self._partial_write = False
-        self._blocking = blocking
         self._handling_pause = False
         self._timeout = BSIM_IO_TIMEOUT_SECONDS
         self._io_deadline = 0.0
@@ -175,9 +129,29 @@ class PhyConnection:
         self._abort_us = NEVER
 
     @property
+    def prefix(self) -> Path:
+        return self._transport.prefix
+
+    @property
     def blocking(self) -> bool:
         """Whether asynchronous FIFO operations block the calling thread."""
-        return self._blocking
+        return self._transport.blocking
+
+    @property
+    def read_fd(self) -> int | None:
+        return self._transport.read_fd
+
+    @read_fd.setter
+    def read_fd(self, fd: int | None) -> None:
+        self._transport.read_fd = fd
+
+    @property
+    def write_fd(self) -> int | None:
+        return self._transport.write_fd
+
+    @write_fd.setter
+    def write_fd(self, fd: int | None) -> None:
+        self._transport.write_fd = fd
 
     def connect(
         self,
@@ -190,123 +164,18 @@ class PhyConnection:
         Raises TimeoutError if the PHY does not open the FIFOs within
         `timeout` wall-clock seconds, and InterruptedError once `stop` is set.
         """
-        if self.write_fd is not None:
-            return
-        deadline = time.monotonic() + timeout
-        try:
-            self._register()
-            while True:
-                try:
-                    if self.read_fd is None:
-                        self.read_fd = self._open_fifo('.ptd', os.O_RDONLY)
-                    self.write_fd = self._open_fifo('.dtp', os.O_WRONLY)
-                    return
-                except OSError as error:
-                    if error.errno not in (errno.ENOENT, errno.ENXIO):
-                        raise
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(
-                        f'BabbleSim device did not connect: {self.prefix}'
-                    )
-                if stop is None:
-                    time.sleep(BSIM_CONNECT_RETRY_SECONDS)
-                elif stop.wait(BSIM_CONNECT_RETRY_SECONDS):
-                    raise InterruptedError(
-                        f'BabbleSim device connection stopped: {self.prefix}'
-                    )
-        except BaseException:
-            self.close()
-            raise
+        self._transport.connect(timeout, stop=stop)
 
-    def _register(self) -> None:
-        self.prefix.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = self._lock_path
-        with lock_path.open('x') as lock:
-            self._resources.callback(lock_path.unlink, missing_ok=True)
-            start = (
-                Path('/proc/self/stat')
-                .read_text()
-                .rsplit(')', 1)[1]
-                .split()[BSIM_PROC_START_TIME_INDEX]
-            )
-            lock.write(f'{os.getpid()}\n{start}\n')
-
-    def _open_fifo(self, suffix: str, flags: int) -> int:
-        fd = os.open(f'{self.prefix}{suffix}', flags | os.O_NONBLOCK | os.O_CLOEXEC)
-        self._resources.callback(os.close, fd)
-        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
-            raise RuntimeError(
-                f'BabbleSim communication path is not a FIFO: {self.prefix}{suffix}'
-            )
-        return fd
-
-    def _write_steps(self, fd: int, packet: bytes):
-        """Write a whole packet, yielding once per blocked attempt."""
-        while packet:
-            try:
-                written = os.write(fd, packet)
-            except BlockingIOError:
-                yield
-                continue
-            if written == 0:
-                raise RuntimeError('BabbleSim request write made no progress')
-            packet = packet[written:]
-            self._partial_write = bool(packet)
-            if self._busy:
-                self._request_started = True
-
-    def _read_steps(self, fd: int, size: int, into: bytearray):
-        """Fill `into` with `size` bytes, yielding once per blocked attempt."""
-        while len(into) < size:
-            try:
-                chunk = os.read(fd, size - len(into))
-            except BlockingIOError:
-                yield
-                continue
-            if not chunk:
-                raise RuntimeError('BabbleSim PHY disconnected')
-            into.extend(chunk)
-
-    def _wait_ready(
-        self,
-        fd: int,
-        *,
-        write: bool,
-        deadline: float,
-        stop: threading.Event | None = None,
-    ) -> None:
-        """Block the thread until the FIFO is ready, or raise.
-
-        Raises TimeoutError once the monotonic `deadline` passes, and
-        InterruptedError once `stop` is set.
-        """
-        while True:
-            remaining = max(0.0, deadline - time.monotonic())
-            readable, writable, _ = select.select(
-                [] if write else [fd],
-                [fd] if write else [],
-                [],
-                remaining
-                if stop is None
-                else min(remaining, BSIM_CONNECT_RETRY_SECONDS),
-            )
-            if readable or writable:
-                return
-            if stop is not None and stop.is_set():
-                raise InterruptedError(f'BabbleSim wait stopped: {self.prefix}')
-            if time.monotonic() >= deadline:
-                raise TimeoutError('timed out waiting for BabbleSim PHY')
-
-    async def _ready(self, fd: int, *, write: bool = False) -> None:
-        deadline = (
+    def _current_deadline(self) -> float:
+        return (
             self._io_deadline
             if self._busy
             else time.monotonic() + BSIM_IO_TIMEOUT_SECONDS
         )
-        if self.blocking:
-            self._wait_ready(fd, write=write, deadline=deadline)
-        else:
-            await _wait_for_fifo(fd, write=write, deadline=deadline)
+
+    def _mark_request_started(self) -> None:
+        if self._busy:
+            self._request_started = True
 
     async def send(self, packet: bytes) -> None:
         """Write encoded command or payload bytes inside `request()`.
@@ -315,19 +184,15 @@ class PhyConnection:
         `response()` for the header of each reply and `receive()` for its
         body. They consume the complete reply before leaving the request block.
         """
-        if self.write_fd is None:
-            raise RuntimeError('BabbleSim device is not connected')
-        for _ in self._write_steps(self.write_fd, packet):
-            await self._ready(self.write_fd, write=True)
+        await self._transport.write(
+            packet,
+            deadline=self._current_deadline(),
+            on_progress=self._mark_request_started,
+        )
 
     async def receive(self, size: int) -> bytes:
         """Read exactly `size` bytes; raise RuntimeError if the PHY disconnects."""
-        if self.read_fd is None:
-            raise RuntimeError('BabbleSim device is not connected')
-        packet = bytearray()
-        for _ in self._read_steps(self.read_fd, size, packet):
-            await self._ready(self.read_fd)
-        return bytes(packet)
+        return await self._transport.read(size, deadline=self._current_deadline())
 
     async def response(self, expected: int) -> None:
         """Read one response header and check its message code.
@@ -376,19 +241,16 @@ class PhyConnection:
             raise RuntimeError('BabbleSim device is not connected')
         self._begin_request()
         deadline = time.monotonic() + timeout
-
-        def drive(steps, fd: int, *, write: bool) -> None:
-            for _ in steps:
-                self._wait_ready(fd, write=write, deadline=deadline, stop=stop)
-
         try:
             request = HEADER.pack(WAIT) + TIME.pack(target_us)
-            drive(self._write_steps(self.write_fd, request), self.write_fd, write=True)
-            response = bytearray()
-            drive(
-                self._read_steps(self.read_fd, HEADER.size, response),
-                self.read_fd,
-                write=False,
+            self._transport.write_sync(
+                request,
+                deadline=deadline,
+                stop=stop,
+                on_progress=self._mark_request_started,
+            )
+            response = self._transport.read_sync(
+                HEADER.size, deadline=deadline, stop=stop
             )
             header = HEADER.unpack(response)[0]
             if header == DISCONNECT:
@@ -514,7 +376,7 @@ class PhyConnection:
                     + ABORT.pack(abort_us, recheck_us)
                 )
             except BaseException as error:
-                if not self._partial_write:
+                if not self._transport.partial_write:
                     try:
                         self._abort_paused(now_us)
                     except Exception as cleanup_error:
@@ -536,8 +398,9 @@ class PhyConnection:
             return
         deadline = time.monotonic() + self._timeout
         answer = HEADER.pack(ABORT_REEVAL_RESPONSE) + ABORT.pack(now_us, NEVER)
-        for _ in self._write_steps(self.write_fd, answer):
-            self._wait_ready(self.write_fd, write=True, deadline=deadline)
+        self._transport.write_sync(
+            answer, deadline=deadline, on_progress=self._mark_request_started
+        )
 
     async def _expect(self, expected: int, abort_us: int) -> int:
         header, abort_us = await self._header(abort_us)
@@ -736,15 +599,7 @@ class PhyConnection:
         """Close the FIFOs and release the registration lock."""
         if self._handling_pause:
             raise RuntimeError('cannot close the PHY connection during reevaluation')
-        # With a partial message, EOF is safer than appending a header to its payload.
-        if self.write_fd is not None and not self._partial_write:
-            try:
-                os.write(self.write_fd, HEADER.pack(DISCONNECT))
-            except OSError:
-                pass
-        self.read_fd = self.write_fd = None
-        self._partial_write = False
-        self._resources.close()
+        self._transport.close(disconnect_packet=HEADER.pack(DISCONNECT))
 
 
 @dataclass(frozen=True)
