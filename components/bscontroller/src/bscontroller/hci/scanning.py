@@ -34,7 +34,6 @@ from bscontroller.hci.context import (
     UNSUPPORTED,
     LeControllerContext,
 )
-from bscontroller.hci.records import ScanDuplicateFilter
 from bscontroller.linklayer import PDU_ADV_ADDRESS_SIZE, PDU_ADV_ADI_SID_MAX
 from bscontroller.linklayer.api import (
     PeriodicSyncConfig,
@@ -238,19 +237,9 @@ class LeScanningCommands(LeControllerContext):
             period_us=period_us,
         )
         if status == SUCCESS:
-            reset_each_period = duplicates == HCI_LE_SCAN_DUPLICATES_RESET_EACH_PERIOD
-            if not enable or not duplicates:
-                self.duplicate_filter = None
-            elif (
-                self.duplicate_filter is None
-                or self.duplicate_filter.reset_each_period != reset_each_period
-            ):
-                self.duplicate_filter = ScanDuplicateFilter(
-                    capacity=self.controller.config.max_scan_duplicate_entries,
-                    reset_each_period=reset_each_period,
-                )
-            else:
-                self.duplicate_filter.on_scan_period()
+            self.scan_events.configure_duplicate_filter(
+                enable=bool(enable), duplicates=duplicates
+            )
         return hci.HCI_StatusReturnParameters(status)
 
     def on_hci_le_set_scan_enable_command(self, command):

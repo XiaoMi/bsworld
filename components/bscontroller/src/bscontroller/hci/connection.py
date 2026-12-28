@@ -639,7 +639,9 @@ class LeConnectionCommands(LeControllerContext):
         ):
             logger.warning('Invalid ACL handle or flags')
             return
-        if not self.acl_buffers.acquire(packet.connection_handle, len(packet.data)):
+        if not self.acl_events.acl_buffers.acquire(
+            packet.connection_handle, len(packet.data)
+        ):
             return
         self.ll.connections.send_acl(
             packet.connection_handle,
@@ -655,7 +657,9 @@ class LeConnectionCommands(LeControllerContext):
         '''
         if command.flow_control_enable > FLOW_CONTROL_MAX:
             return hci.HCI_StatusReturnParameters(INVALID)
-        self.host_flow.set_enabled(bool(command.flow_control_enable & FLOW_CONTROL_ACL))
+        self.acl_events.host_flow.set_enabled(
+            bool(command.flow_control_enable & FLOW_CONTROL_ACL)
+        )
         return hci.HCI_StatusReturnParameters(SUCCESS)
 
     def on_hci_host_buffer_size_command(self, command):
@@ -671,7 +675,7 @@ class LeConnectionCommands(LeControllerContext):
             )
         ):
             return hci.HCI_StatusReturnParameters(INVALID)
-        self.host_flow.set_buffer_size(
+        self.acl_events.host_flow.set_buffer_size(
             command.host_acl_data_packet_length,
             command.host_total_num_acl_data_packets,
         )
@@ -683,9 +687,9 @@ class LeConnectionCommands(LeControllerContext):
         Command. Only invalid parameters are answered.
         '''
         # Ignored while flow control is off (7.3.38) or without a connection.
-        if not self.host_flow.enabled or not self.controller.le_connections:
+        if not self.acl_events.host_flow.enabled or not self.controller.le_connections:
             return None
-        if not self.host_flow.complete(
+        if not self.acl_events.host_flow.complete(
             command.connection_handles, command.host_num_completed_packets
         ):
             return hci.HCI_StatusReturnParameters(INVALID)
