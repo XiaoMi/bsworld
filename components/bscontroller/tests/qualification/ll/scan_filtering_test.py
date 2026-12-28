@@ -1706,10 +1706,15 @@ async def privacy_directed_scanning_policies(tester):
             if kind == 'rpa':
                 expected_type = 2 + (own & 1) if resolving else 0xFE
                 assert report.direct_address_type == expected_type, number
-                assert report.direct_address in (
-                    target,
-                    random_own if own & 1 else IUT_ADDRESS,
-                )
+                if resolving:
+                    assert report.direct_address in (
+                        target,
+                        random_own if own & 1 else IUT_ADDRESS,
+                    )
+                else:
+                    assert report.direct_address == hci.Address(
+                        bytes(target), hci.AddressType.UNABLE_TO_RESOLVE
+                    ), number
             else:
                 assert report.direct_address_type == target.address_type
                 assert report.direct_address == target
