@@ -68,3 +68,30 @@ def test_hci_exports_expected_symbols_without_internal_leaks():
     for name in hci.__all__:
         value = getattr(hci, name)
         assert not inspect.ismodule(value), f'{name} leaked a module'
+
+
+def test_hci_packet_registries_and_dispatch_round_trip():
+    assert len(hci.HCI_Command.command_classes) > 0
+    for op_code, command_cls in hci.HCI_Command.command_classes.items():
+        assert command_cls.op_code == op_code
+
+    assert len(hci.HCI_Event.event_classes) > 0
+    for event_code, event_cls in hci.HCI_Event.event_classes.items():
+        assert event_cls.event_code == event_code
+
+    assert len(hci.HCI_LE_Meta_Event.subevent_classes) > 0
+    for subevent_code, event_cls in hci.HCI_LE_Meta_Event.subevent_classes.items():
+        assert event_cls.subevent_code == subevent_code
+
+    reset = hci.HCI_Packet.from_bytes(bytes(hci.HCI_Reset_Command()))
+    assert isinstance(reset, hci.HCI_Reset_Command)
+
+    vendor = hci.HCI_Packet.from_bytes(bytes(hci.HCI_Vendor_Event(data=b'\xaa\xbb')))
+    assert isinstance(vendor, hci.HCI_Vendor_Event)
+    assert vendor.data == b'\xaa\xbb'
+
+    acl = hci.HCI_Packet.from_bytes(
+        bytes(hci.HCI_AclDataPacket(0x0001, 0, 0, 2, b'\x01\x02'))
+    )
+    assert isinstance(acl, hci.HCI_AclDataPacket)
+    assert acl.data == b'\x01\x02'
