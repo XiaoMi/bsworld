@@ -212,6 +212,13 @@ class PhyConnection:
             raise RuntimeError('BabbleSim PHY disconnected')
         return header
 
+    @staticmethod
+    def _validate_wait_target(target_us: int) -> None:
+        if type(target_us) is not int:
+            raise TypeError('wait target must be an integer')
+        if not 0 <= target_us <= NEVER:
+            raise ValueError('wait target must be an unsigned 64-bit integer')
+
     async def wait(
         self, target_us: int, *, timeout: float = BSIM_IO_TIMEOUT_SECONDS
     ) -> None:
@@ -219,6 +226,7 @@ class PhyConnection:
 
         Call outside `request()`; this method makes its own request.
         """
+        self._validate_wait_target(target_us)
         async with self.request(timeout=timeout):
             await self.send(HEADER.pack(WAIT) + TIME.pack(target_us))
             await self.response(WAIT_END)
@@ -237,6 +245,7 @@ class PhyConnection:
         Any failure closes the connection, because a late reply could not be
         matched to a new request.
         """
+        self._validate_wait_target(target_us)
         if self.read_fd is None or self.write_fd is None:
             raise RuntimeError('BabbleSim device is not connected')
         self._begin_request()

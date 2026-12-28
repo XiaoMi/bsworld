@@ -882,3 +882,19 @@ def test_duplicate_registration_does_not_remove_other_device_lock(tmp_path):
     with pytest.raises(FileExistsError):
         connection.connect()
     assert lock.read_text() == 'existing device'
+
+
+def test_wait_sync_rejects_invalid_target_without_closing_connection(endpoints):
+    device, phy = endpoints
+    for invalid in (True, 1.0):
+        with pytest.raises(TypeError, match='integer'):
+            device.wait_sync(invalid)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match='unsigned 64-bit'):
+        device.wait_sync(-1)
+    assert device.read_fd is not None and device.write_fd is not None
+
+    os.write(phy.write_fd, HEADER.pack(WAIT_END))
+    device.wait_sync(42)
+    assert os.read(phy.read_fd, HEADER.size + TIME.size) == (
+        HEADER.pack(WAIT) + TIME.pack(42)
+    )
