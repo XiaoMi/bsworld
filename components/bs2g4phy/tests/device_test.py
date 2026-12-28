@@ -997,6 +997,12 @@ async def test_frame_operations_reject_other_task_while_wait_is_in_flight(endpoi
 
         # A different task must not inject frame ops or steal the WAIT_END reply.
         with pytest.raises(RuntimeError, match='task that entered request'):
+            await device.send(HEADER.pack(WAIT) + TIME.pack(200))
+        with pytest.raises(RuntimeError, match='task that entered request'):
+            await device.receive(HEADER.size)
+        with pytest.raises(RuntimeError, match='task that entered request'):
+            await device.response(WAIT_END)
+        with pytest.raises(RuntimeError, match='task that entered request'):
             await device.transmit_frame(
                 b'ab',
                 start_us=10,

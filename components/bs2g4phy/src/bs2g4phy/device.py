@@ -192,6 +192,8 @@ class PhyConnection:
         `response()` for the header of each reply and `receive()` for its
         body. They consume the complete reply before leaving the request block.
         """
+        if self._busy:
+            self._require_request()
         await self._transport.write(
             packet,
             deadline=self._current_deadline(),
@@ -200,6 +202,8 @@ class PhyConnection:
 
     async def receive(self, size: int) -> bytes:
         """Read exactly `size` bytes; raise RuntimeError if the PHY disconnects."""
+        if self._busy:
+            self._require_request()
         return await self._transport.read(size, deadline=self._current_deadline())
 
     async def response(self, expected: int) -> None:
@@ -433,9 +437,7 @@ class PhyConnection:
         if not self._busy or self._request_owner is None:
             raise RuntimeError('frame operations require an active request()')
         if asyncio.current_task() is not self._request_owner:
-            raise RuntimeError(
-                'frame operations must run in the task that entered request()'
-            )
+            raise RuntimeError('PHY I/O must run in the task that entered request()')
 
     async def transmit_frame(
         self,
