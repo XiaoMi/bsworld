@@ -228,3 +228,15 @@ class PhyProcess:
             if self._output is not None:
                 self._output.close()
             shutil.rmtree(self.state_dir, ignore_errors=True)
+
+
+__all__ = [
+    'PhyProcess',
+    'device_lock_paths',
+    'find_phy',
+    'missing_outputs',
+    'phy_binary',
+    'phy_command',
+    'phy_ready_path',
+    'simulation_results_directory',
+]
