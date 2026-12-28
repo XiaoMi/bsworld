@@ -240,28 +240,30 @@ class VhostUserBackend:
             self._connection = _Channel(connection)
 
         kicks = []
-        for channel in (self._connection, self._calls):
-            if channel is None:
-                continue
-            fd = channel.fileno()
-            if fd in writable:
-                channel.flush()
-            if fd not in readable:
-                continue
-            while (message := channel.receive()) is not None:
-                request, flags, payload, fds = message
-                try:
-                    if channel is self._connection:
-                        if (
-                            index := self._handle(request, flags, payload, fds)
-                        ) is not None:
-                            kicks.append(index)
-                    else:
-                        self._ack_call(request, flags, payload, fds)
-                finally:
-                    for fd in fds:
-                        os.close(fd)
-        self._refresh_fds()
+        try:
+            for channel in (self._connection, self._calls):
+                if channel is None:
+                    continue
+                fd = channel.fileno()
+                if fd in writable:
+                    channel.flush()
+                if fd not in readable:
+                    continue
+                while (message := channel.receive()) is not None:
+                    request, flags, payload, fds = message
+                    try:
+                        if channel is self._connection:
+                            if (
+                                index := self._handle(request, flags, payload, fds)
+                            ) is not None:
+                                kicks.append(index)
+                        else:
+                            self._ack_call(request, flags, payload, fds)
+                    finally:
+                        for fd in fds:
+                            os.close(fd)
+        finally:
+            self._refresh_fds()
         return tuple(kicks)
 
     def _ack_call(

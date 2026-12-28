@@ -628,7 +628,7 @@ def test_guest_must_yield_even_when_it_keeps_requesting_time(
     requests = [guest.send(_Op.GET) for _ in range(3)]
     guest.send(_Op.WAIT, _WAIT_FOREVER)
 
-    with pytest.raises(TimeoutError, match="did not yield within 2 s"):
+    with pytest.raises(TimeoutError, match="did not yield before deadline"):
         _connect(calendar, loop)
 
     assert guest.acks(2) == requests[:2]
@@ -690,3 +690,93 @@ def test_devices_are_serviced_while_the_guest_runs(
 
     assert not thread.is_alive()
     assert received == line * lines
+
+
+def test_resume_and_proceed_enforce_preconditions_and_error_reporting(
+    tmp_path, loop
+) -> None:
+    calendar = TimeTravelCalendar(tmp_path / "tt.sock")
+    with pytest.raises(RuntimeError, match="not connected"):
+        calendar.resume(1_000, time.monotonic() + 5)
+    with pytest.raises(RuntimeError, match="not connected"):
+        calendar.proceed(1_000, time.monotonic() + 5)
+
+    calendar.listen()
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    peer.connect(str(calendar.path))
+    peer.sendall(_MESSAGE.pack(_Op.WAIT, 1, _WAIT_FOREVER))
+    try:
+        _connect(calendar, loop)
+        with pytest.raises(RuntimeError, match="no pending run request"):
+            calendar.resume(1_000, time.monotonic() + 5)
+        with pytest.raises(RuntimeError, match="not held at an UPDATE"):
+            calendar.proceed(1_000, time.monotonic() + 5)
+    finally:
+        peer.close()
+        calendar.close()
+        calendar.close()
+
+
+def test_proceed_validates_free_until_and_raises_without_on_failure(
+    tmp_path, loop
+) -> None:
+    calendar = TimeTravelCalendar(tmp_path / "tt.sock")
+    calendar.listen()
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    peer.connect(str(calendar.path))
+    peer.sendall(
+        _MESSAGE.pack(_Op.REQUEST, 1, 2_000) + _MESSAGE.pack(_Op.WAIT, 2, _WAIT_FOREVER)
+    )
+    try:
+        _connect(calendar, loop)
+        peer.sendall(_MESSAGE.pack(_Op.UPDATE, 3, 2_500))
+        assert calendar.resume(3_000, time.monotonic() + 5) == 2_500
+
+        with pytest.raises(ValueError, match="precede guest time"):
+            calendar.proceed(2_499, time.monotonic() + 5)
+
+        # Equal boundary is allowed; simulate EOF before WAIT so sync call raises.
+        peer.shutdown(socket.SHUT_WR)
+        with pytest.raises(EOFError, match="closed its time-travel socket"):
+            calendar.proceed(2_500, time.monotonic() + 5)
+    finally:
+        peer.close()
+        calendar.close()
+
+
+def test_sync_failure_reports_once_when_on_failure_is_configured(
+    tmp_path, loop
+) -> None:
+    failures: list[Exception] = []
+    calendar = TimeTravelCalendar(tmp_path / "tt.sock", on_failure=failures.append)
+    calendar.listen()
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    peer.connect(str(calendar.path))
+    peer.sendall(
+        _MESSAGE.pack(_Op.REQUEST, 1, 2_000) + _MESSAGE.pack(_Op.WAIT, 2, _WAIT_FOREVER)
+    )
+    try:
+        _connect(calendar, loop)
+        peer.shutdown(socket.SHUT_WR)
+        assert calendar.resume(3_000, time.monotonic() + 5) is None
+        assert len(failures) == 1
+        assert isinstance(failures[0], EOFError)
+    finally:
+        peer.close()
+        calendar.close()
+
+
+def test_connect_handshake_failure_releases_resources_on_close(tmp_path, loop) -> None:
+    calendar = TimeTravelCalendar(tmp_path / "tt.sock")
+    calendar.listen()
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    peer.connect(str(calendar.path))
+    peer.shutdown(socket.SHUT_WR)
+    try:
+        with pytest.raises(EOFError, match="closed its time-travel socket"):
+            _connect(calendar, loop)
+    finally:
+        peer.close()
+        calendar.close()
+    assert calendar._conn is None
+    assert calendar._loop is None
