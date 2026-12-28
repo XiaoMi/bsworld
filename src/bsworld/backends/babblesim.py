@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bs2g4phy import PhySimulation, StaticAttenuation, TimedAttenuation
-from bscontroller import EllisysCapture, RadioSession
 
 from ..devices.bscontroller import BSController
 from ..env import Env
@@ -37,7 +36,7 @@ from ..interference import (
 from ..log import log
 
 if TYPE_CHECKING:
-    from bscontroller import ControllerConfig
+    from bscontroller import ControllerConfig, RadioSession
 
 
 @dataclass
@@ -117,6 +116,8 @@ class BabbleSimBackend:
     @contextmanager
     def open_session(self) -> Iterator[RadioSession]:
         """Translate the test scenario into a radio session and own its captures."""
+        from bscontroller import EllisysCapture, RadioSession
+
         if not self.controllers:
             raise RuntimeError("a simulation requires at least one BSController")
         simulation = PhySimulation(

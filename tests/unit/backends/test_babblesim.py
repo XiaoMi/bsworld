@@ -13,6 +13,9 @@
 # limitations under the License.
 #
 
+import subprocess
+import sys
+
 import pytest
 from bscontroller import RadioSession
 from tests.unit.helpers import make_env
@@ -91,3 +94,17 @@ def test_allocating_a_controller_assigns_its_capture_paths(tmp_path):
     assert first.rf_pcap_file == tmp_path / "controllers" / "radio0.pcapng"
     assert second.hci_snoop_file == tmp_path / "python" / "bumble" / "hci1.snoop"
     assert second.rf_pcap_file == tmp_path / "python" / "bumble" / "radio1.pcapng"
+
+
+def test_importing_topology_does_not_load_bscontroller():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, bsworld.topology; assert 'bscontroller' not in sys.modules",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
