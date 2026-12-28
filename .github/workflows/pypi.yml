@@ -22,6 +22,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Replace obsolete PR checks, but never cancel pushes to main or releases.
+  group: pypi-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 defaults:
   run:
     shell: bash
@@ -70,6 +75,41 @@ jobs:
       - name: Check the distributions
         run: python -m twine check --strict dist/*
 
+      - name: Verify distribution contents match source tree
+        run: |
+          python - <<'PY'
+          import os
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          pkg_path = Path(os.environ["PACKAGE_PATH"])
+          src_root = pkg_path / "src"
+          expected_py = {
+              p.relative_to(src_root).as_posix()
+              for p in src_root.rglob("*.py")
+          }
+          wheels = list(Path("dist").glob("*.whl"))
+          assert len(wheels) == 1, wheels
+          with zipfile.ZipFile(wheels[0]) as whl:
+              wheel_py = {
+                  name for name in whl.namelist()
+                  if name.endswith(".py") and ".dist-info/" not in name
+              }
+          assert wheel_py == expected_py, (
+              f"Wheel Python files differ from {src_root}: "
+              f"extra={sorted(wheel_py - expected_py)}, "
+              f"missing={sorted(expected_py - wheel_py)}"
+          )
+          sdists = list(Path("dist").glob("*.tar.gz"))
+          assert len(sdists) == 1, sdists
+          with tarfile.open(sdists[0]) as sdist:
+              names = sdist.getnames()
+          assert any(n.endswith("/docs/msc.md") for n in names), (
+              f"sdist missing docs/msc.md: {sdists[0]}"
+          )
+          PY
+
       - name: Check that the release tag matches the version
         if: github.event_name == 'release' && startsWith(github.event.release.tag_name, matrix.tag_prefix)
         env:
@@ -93,14 +133,18 @@ jobs:
           retention-days: 14
 
   install-wheels:
-    name: Install and import the component wheels together
+    name: Install and import the component wheels (Python ${{ matrix.python-version }})
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12']
     steps:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python-version }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
