@@ -9,12 +9,12 @@ from tests.unit.linklayer.llcp.harness import CENTRAL, PERIPHERAL, LlcpHarness
 
 
 @pytest.fixture
-def iut(controller):
+def iut(controller, backend):
     """Factory: ``iut(role)`` returns a fresh established connection harness."""
     harnesses = []
 
     def create(role):
-        harness = LlcpHarness(controller, role)
+        harness = LlcpHarness(controller, backend, role)
         harnesses.append(harness)
         return harness
 

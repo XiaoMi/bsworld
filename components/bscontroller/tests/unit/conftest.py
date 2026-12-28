@@ -18,11 +18,16 @@ from tests.unit.helpers import PARAMETERS, FakeRadio
 
 
 @pytest.fixture
-def controller():
+def backend():
+    return RadioBackend(FakeRadio())
+
+
+@pytest.fixture
+def controller(backend):
     async def create():
         return Controller(
             'test',
-            backend=RadioBackend(FakeRadio()),
+            backend=backend,
             public_address='F0:F1:F2:F3:F4:01',
         )
 
@@ -35,15 +40,15 @@ def controller():
 
 
 @pytest.fixture
-def connection(controller):
+def connection(controller, backend):
     result = Connection(
-        controller.backend.link,
+        backend.link,
         PARAMETERS,
         hci.Address('F0:F1:F2:F3:F4:02'),
         hci.Role.PERIPHERAL,
         0,
     )
-    controller.backend.link.connections[result.handle] = result
+    backend.link.connections[result.handle] = result
     return result
 
 

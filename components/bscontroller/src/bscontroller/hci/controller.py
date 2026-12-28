@@ -63,7 +63,6 @@ class Controller:
     ) -> None:
         self.name = name
         self.config = config or ControllerConfig()
-        self.backend = backend
         self._snoop = snoop
         self._command_events: list[hci.HCI_Packet] | None = None
         self.supported_commands = set(backend.supported_commands)

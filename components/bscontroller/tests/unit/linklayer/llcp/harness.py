@@ -195,9 +195,9 @@ class AirPdu:
 class LlcpHarness:
     """One IUT connection, a scripted peer (LT) and the Host (UT)."""
 
-    def __init__(self, controller, role: int):
+    def __init__(self, controller, backend, role: int):
         self.controller = controller
-        self.link = controller.backend.link
+        self.link = backend.link
         self.radio = self.link.radio
         self.loop = asyncio.new_event_loop()
         self.connection = Connection(self.link, PARAMETERS, PEER, role, 0)

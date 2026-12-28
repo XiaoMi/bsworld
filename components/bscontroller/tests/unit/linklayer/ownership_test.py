@@ -328,7 +328,7 @@ def test_ll_does_not_replace_an_existing_sync_acquisition(controller):
 
 
 # HCI / Link Layer service boundary
-def test_advertising_configuration_cannot_replace_runtime_state(controller):
+def test_advertising_configuration_cannot_replace_runtime_state(controller, backend):
     """Reconfiguring an advertising set updates config but keeps runtime state.
 
     Purpose: Verify that applying a new ``AdvertisingConfig`` to a set preserves
@@ -352,7 +352,7 @@ def test_advertising_configuration_cannot_replace_runtime_state(controller):
     service = controller.le_procedures.ll.advertising
     config = AdvertisingConfig(controller.public_address)
     assert service.configure(0, config) == hci.HCI_ErrorCode.SUCCESS
-    live = controller.backend.link.advertisers[0]
+    live = backend.link.advertisers[0]
     live.periodic_counter = 17
     live.periodic_aa = 0x12345678
     live.events = 9
@@ -362,7 +362,7 @@ def test_advertising_configuration_cannot_replace_runtime_state(controller):
         service.configure(0, replace(config, tx_power_dbm=-8))
         == hci.HCI_ErrorCode.SUCCESS
     )
-    updated = controller.backend.link.advertisers[0]
+    updated = backend.link.advertisers[0]
     assert (updated.periodic_counter, updated.periodic_aa) == (17, 0x12345678)
     assert (updated.events, updated.next_us) == (9, 5000)
     assert service.snapshot(0).data == b'payload'
@@ -409,7 +409,9 @@ def test_connection_queries_are_frozen_detached_values(connection):
 
 
 @pytest.mark.parametrize('operation', ['scan', 'public_address', 'advertising_address'])
-def test_ll_configuration_copies_mutable_input_addresses(controller, operation):
+def test_ll_configuration_copies_mutable_input_addresses(
+    controller, backend, operation
+):
     """LL configuration copies caller addresses so later mutation is isolated.
 
     Purpose: Verify scan, public address and advertising-address configuration each
@@ -443,7 +445,7 @@ def test_ll_configuration_copies_mutable_input_addresses(controller, operation):
     if operation in ('scan', 'public_address'):
         actual = service.discovery.scan_parameters.address
         service.discovery.enable_scanning(True)
-        assert controller.backend.link.scan.address == actual
+        assert backend.link.scan.address == actual
     else:
         snapshot = service.advertising.snapshot(0)
         actual = snapshot.random_address
@@ -453,7 +455,7 @@ def test_ll_configuration_copies_mutable_input_addresses(controller, operation):
 
 @pytest.mark.parametrize('periodic', [False, True])
 def test_filter_lists_copy_address_keys_before_the_caller_changes_them(
-    controller, periodic
+    controller, backend, periodic
 ):
     """Filter and periodic lists store copied address keys, not live references.
 
@@ -482,11 +484,11 @@ def test_filter_lists_copy_address_keys_before_the_caller_changes_them(
     supplied.address_type = hci.AddressType.PUBLIC_DEVICE
     if periodic:
         assert service.edit_periodic_list((expected, 3), False, 8) == 0
-        assert not controller.backend.link.periodic_advertiser_list
+        assert not backend.link.periodic_advertiser_list
     else:
-        assert expected in controller.backend.link.accept_list
+        assert expected in backend.link.accept_list
         assert service.edit_filter(expected, False, 8) == 0
-        assert not controller.backend.link.accept_list
+        assert not backend.link.accept_list
 
 
 def test_ll_callback_passes_a_snapshot_without_sharing_connection_state(
