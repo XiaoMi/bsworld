@@ -33,6 +33,11 @@ from ..log import log, warn
 
 SignalHandler = signal.Handlers | Callable[[int, FrameType | None], None]
 
+_HANDLED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+_signal_lock = RLock()
+_signal_stack: list[tuple[ProcessManager, SignalHandler]] = []
+_original_signal_handlers: dict[signal.Signals, SignalHandler] = {}
+
 
 @dataclass
 class Proc:
@@ -173,32 +178,53 @@ class ProcessManager:
                 return
 
     def install_signal_handlers(self) -> None:
-        if self._signals_installed:
-            return
-        self._signals_installed = True
+        with _signal_lock:
+            if self._signals_installed:
+                return
+            self._signals_installed = True
 
-        def _handler(signum, _frame):
-            log(f"caught signal {signum}; cleaning up")
-            try:
-                self.cleanup()
-            finally:
-                self.restore_signal_handlers()
-            raise SystemExit(128 + signum)
+            def _handler(signum, _frame):
+                log(f"caught signal {signum}; cleaning up")
+                try:
+                    self.cleanup()
+                finally:
+                    self.restore_signal_handlers()
+                raise SystemExit(128 + signum)
 
-        self._signal_handler = _handler
-        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            self._previous_signal_handlers[s] = signal.getsignal(s)
-            signal.signal(s, _handler)
+            self._signal_handler = _handler
+            if not _signal_stack:
+                for sig in _HANDLED_SIGNALS:
+                    _original_signal_handlers[sig] = signal.getsignal(sig)
+            _signal_stack.append((self, _handler))
+            for sig in _HANDLED_SIGNALS:
+                self._previous_signal_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _handler)
 
     def restore_signal_handlers(self) -> None:
-        if not self._signals_installed:
-            return
-        for sig, previous in self._previous_signal_handlers.items():
-            if signal.getsignal(sig) is self._signal_handler:
-                signal.signal(sig, previous)
-        self._previous_signal_handlers.clear()
-        self._signal_handler = None
-        self._signals_installed = False
+        with _signal_lock:
+            if not self._signals_installed:
+                return
+            handler = self._signal_handler
+            _signal_stack[:] = [
+                entry for entry in _signal_stack if entry[0] is not self
+            ]
+            replacement: SignalHandler | None = (
+                _signal_stack[-1][1] if _signal_stack else None
+            )
+            for sig in _HANDLED_SIGNALS:
+                if signal.getsignal(sig) is handler:
+                    target = (
+                        replacement
+                        if replacement is not None
+                        else _original_signal_handlers.get(sig)
+                    )
+                    if target is not None:
+                        signal.signal(sig, target)
+            if not _signal_stack:
+                _original_signal_handlers.clear()
+            self._previous_signal_handlers.clear()
+            self._signal_handler = None
+            self._signals_installed = False
 
 
 __all__ = ["Proc", "ProcessManager"]

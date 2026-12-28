@@ -71,6 +71,21 @@ def test_close_log_file_is_idempotent(tmp_path) -> None:
     log_mod.close_log_file()
 
 
+def test_close_log_file_with_different_owner_preserves_active_sink(tmp_path) -> None:
+    log_path = tmp_path / "bsworld.log"
+    owner_a, owner_b = object(), object()
+    log_mod.open_log_file(log_path, owner=owner_a)
+
+    log_mod.log("first")
+    log_mod.close_log_file(owner=owner_b)
+    log_mod.log("second")
+    log_mod.close_log_file(owner=owner_a)
+
+    text = log_path.read_text()
+    assert "first" in text
+    assert "second" in text
+
+
 def test_wrap_adds_ansi_only_when_enabled(monkeypatch) -> None:
     class Tty(io.StringIO):
         def isatty(self) -> bool:

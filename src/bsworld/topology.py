@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Lock, Thread
 from typing import TYPE_CHECKING, TypeVar
 
 from bsclock import AsyncioSimulationEventLoop
@@ -61,6 +61,9 @@ if TYPE_CHECKING:
 SIMULATION_MAX_IDLE_STEP_US = 100_000
 
 T = TypeVar("T")
+
+_active_topology_lock = Lock()
+_active_topology: BluetoothTopology | None = None
 
 
 @dataclass
@@ -253,6 +256,7 @@ class BluetoothTopology:
             raise RuntimeError("cannot run a stopped topology")
         if self._simulation_thread is not None:
             raise RuntimeError("a topology runs only once")
+        self._claim_process_resources()
         result: Future[T] = Future()
         self._simulation_thread = Thread(
             target=self._simulate,
@@ -260,7 +264,7 @@ class BluetoothTopology:
             name=f"simulation:{self.sim_id}",
         )
         try:
-            open_log_file(self.test_log_dir / "bsworld.log")
+            open_log_file(self.test_log_dir / "bsworld.log", owner=self)
             self.pm.install_signal_handlers()
             self._simulation_thread.start()
             return await asyncio.wrap_future(result)
@@ -273,6 +277,21 @@ class BluetoothTopology:
             except Exception as cleanup_error:
                 error.add_note(f"topology cleanup failed: {cleanup_error}")
             raise
+
+    def _claim_process_resources(self) -> None:
+        global _active_topology
+        with _active_topology_lock:
+            if _active_topology is not None and _active_topology is not self:
+                raise RuntimeError(
+                    "another BluetoothTopology is already running in this process"
+                )
+            _active_topology = self
+
+    def _release_process_resources(self) -> None:
+        global _active_topology
+        with _active_topology_lock:
+            if _active_topology is self:
+                _active_topology = None
 
     def _simulate(
         self,
@@ -359,7 +378,8 @@ class BluetoothTopology:
             self._cancel_simulation()
             await asyncio.to_thread(thread.join)
         with ExitStack() as cleanup:
-            cleanup.callback(close_log_file)
+            cleanup.callback(self._release_process_resources)
+            cleanup.callback(close_log_file, owner=self)
             cleanup.callback(self._runtime_dir.cleanup)
             cleanup.callback(self.pm.restore_signal_handlers)
             await asyncio.to_thread(self.pm.cleanup)
