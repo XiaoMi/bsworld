@@ -3,11 +3,14 @@
 
 """The BabbleSim clock's contract with its PHY connection, without a PHY."""
 
+import os
+import select
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from bs2g4phy import NEVER
+from bs2g4phy import NEVER, PhyConnection
+from bs2g4phy.protocol import HEADER, TIME, WAIT, WAIT_END
 
 from bsclock import BabbleSimClock
 
@@ -42,3 +45,29 @@ def test_clock_time_changes_only_after_each_grant():
     assert len(waits) == 3
     clock.close()
     connection.close.assert_called_once()
+
+
+def test_advance_to_us_rejects_non_int_before_io_and_preserves_large_ints(tmp_path):
+    read_req, write_req = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    read_rsp, write_rsp = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    conn = PhyConnection(tmp_path, 0)
+    conn.read_fd, conn.write_fd = read_rsp, write_req
+    clock = BabbleSimClock(SimpleNamespace(dev_id=0, connection=lambda: conn))
+    try:
+        for invalid in (True, False, 1.0, '10'):
+            with pytest.raises(TypeError, match='integer'):
+                clock.advance_to_us(invalid)  # type: ignore[arg-type]
+        assert clock.now_us == 0
+        assert not select.select([read_req], [], [], 0)[0]
+
+        for target in (10, (1 << 53) + 1):
+            os.write(write_rsp, HEADER.pack(WAIT_END))
+            assert clock.advance_to_us(target) == target
+            assert clock.now_us == target
+            assert os.read(read_req, HEADER.size + TIME.size) == (
+                HEADER.pack(WAIT) + TIME.pack(target)
+            )
+    finally:
+        conn.close()
+        for fd in (read_req, write_req, read_rsp, write_rsp):
+            os.close(fd)

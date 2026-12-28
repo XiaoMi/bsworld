@@ -19,7 +19,10 @@ class SimulationClock(Protocol):
     def advance_to_us(self, target_us: int) -> int:
         """Advance to `target_us`, update `now_us`, and return the granted time.
 
-        The result must be greater than the time before the call, or the loop
-        raises RuntimeError. Implementations may block while waiting.
+        ``SimulationEventLoop.idle()`` calls this only for positive steps and
+        raises RuntimeError unless the returned time is strictly greater than
+        the time before the call. Direct callers may also request a grant at
+        the current time when supported by the clock implementation.
+        Implementations may block while waiting.
         """
         ...
