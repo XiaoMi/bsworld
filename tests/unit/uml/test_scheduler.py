@@ -12,24 +12,38 @@ from __future__ import annotations
 import asyncio
 import select
 import socket
+import struct
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import ExitStack
+from enum import IntEnum
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from bscontroller.runtime.event_loop import ControllerEventLoop
-from bsuml import timetravel
-from bsuml.timetravel import TimeTravelCalendar, _Op
+from bsuml.timetravel import TimeTravelCalendar
 from tests.unit.helpers import FakeClock
 
 from bsworld.uml import scheduler as scheduler_module
 from bsworld.uml.scheduler import TimeTravelScheduler
 
-_MESSAGE = timetravel._MESSAGE
+# Linux UML external time-travel wire format: op, seq, time_ns (native endian).
+_MESSAGE = struct.Struct("=IIQ")
 _WAIT_FOREVER = 2**64 - 1
+
+
+class _Op(IntEnum):
+    ACK = 0
+    START = 1
+    REQUEST = 2
+    WAIT = 3
+    GET = 4
+    UPDATE = 5
+    RUN = 6
+    FREE_UNTIL = 7
+    GET_TOD = 8
 
 
 class _Timer:

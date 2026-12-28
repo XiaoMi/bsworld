@@ -6,17 +6,37 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Protocol
 
 from bsuml.timetravel import UML_TIMEOUT
 
 if TYPE_CHECKING:
     import asyncio
 
-    from bscontroller.runtime.event_loop import ControllerEventLoop
     from bsuml.timetravel import TimeTravelCalendar
 
 _NS_PER_US = 1_000
+
+
+class SchedulerLoop(Protocol):
+    """Minimal simulation-loop surface required by ``TimeTravelScheduler``."""
+
+    @property
+    def now_us(self) -> int: ...
+
+    def call_at_us(
+        self,
+        when_us: int,
+        callback: Callable[..., Any],
+        *args: Any,
+    ) -> asyncio.Handle: ...
+
+    def when_idle(self) -> asyncio.Future[None]: ...
+
+    def next_work_us(self) -> int: ...
+
+    def is_closed(self) -> bool: ...
 
 
 class TimeTravelScheduler:
@@ -44,7 +64,7 @@ class TimeTravelScheduler:
     scheduled on its own.
     """
 
-    def __init__(self, loop: ControllerEventLoop, calendar: TimeTravelCalendar) -> None:
+    def __init__(self, loop: SchedulerLoop, calendar: TimeTravelCalendar) -> None:
         self.loop = loop
         self.calendar = calendar
         self._turn_handle: asyncio.Handle | asyncio.Future[None] | None = None
@@ -129,4 +149,4 @@ class TimeTravelScheduler:
         self._arm(immediate=self.calendar.has_guest_input)
 
 
-__all__ = ["TimeTravelScheduler"]
+__all__ = ["SchedulerLoop", "TimeTravelScheduler"]
