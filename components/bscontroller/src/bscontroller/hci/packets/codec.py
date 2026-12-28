@@ -981,3 +981,24 @@ class HCI_Vendor_Event(HCI_Event):
     '''
 
     data: bytes = field(metadata=metadata("*"))
+
+
+__all__ = [
+    'HCI_AsyncCommand',
+    'HCI_Command',
+    'HCI_CustomPacket',
+    'HCI_Dataclass_Object',
+    'HCI_Event',
+    'HCI_Extended_Event',
+    'HCI_GenericReturnParameters',
+    'HCI_GenericStatusReturnParameters',
+    'HCI_LE_Meta_Event',
+    'HCI_Object',
+    'HCI_Packet',
+    'HCI_ReturnParameters',
+    'HCI_StatusAndConnectionHandleReturnParameters',
+    'HCI_StatusReturnParameters',
+    'HCI_SyncCommand',
+    'HCI_Vendor_Event',
+    'InvalidIsoDataError',
+]

@@ -208,3 +208,8 @@ class HCI_IsoDataPacket(HCI_Packet):
 
 HCI_Packet.packet_classes[HCI_ACL_DATA_PACKET] = HCI_AclDataPacket
 HCI_Packet.packet_classes[HCI_ISO_DATA_PACKET] = HCI_IsoDataPacket
+
+__all__ = [
+    'HCI_AclDataPacket',
+    'HCI_IsoDataPacket',
+]
