@@ -150,8 +150,8 @@ class TimeTravelCalendar:
         # The guest may have run up to, but not including, this time unseen.
         self._free_until_ns: int | None = None
         self._seq = 0
-        # The sequence number of the UPDATE the guest is held at.
-        self._update_seq = 0
+        # The sequence number of the UPDATE the guest is held at, or None.
+        self._update_seq: int | None = None
 
     def listen(self) -> None:
         """Open the socket the guest connects to while it boots."""
@@ -184,6 +184,9 @@ class TimeTravelCalendar:
         when the caller delivers guest input.
         Simulation time stands still until the guest waits, so it starts at
         the instant its process was launched, however long the boot takes.
+        If `connect()` raises after the guest connects, stop the guest process
+        before calling `close()`, as closing the socket while UML runs causes
+        a guest kernel panic.
         """
         if self._server is None:
             raise RuntimeError("time-travel calendar is not listening")
@@ -223,6 +226,7 @@ class TimeTravelCalendar:
         self._devices = None
         self._waiting = False
         self._request_ns = None
+        self._update_seq = None
         if self._conn is not None:
             self._conn.close()
             self._conn = None
@@ -302,7 +306,7 @@ class TimeTravelCalendar:
             )
             devices.service(readable, writable)
         except Exception as exc:
-            self._fail(exc)
+            self._fail_sync(exc)
 
     def deliver_guest_input(self, deadline: float) -> None:
         """Publish input to a waiting guest and settle any interrupts due now."""
@@ -319,7 +323,7 @@ class TimeTravelCalendar:
                 self._settle_notifications(deadline)
             self._watch_devices()
         except Exception as exc:
-            self._fail(exc)
+            self._fail_sync(exc)
 
     def _settle_notifications(self, deadline: float) -> None:
         """Let the waiting guest register the interrupt before time advances."""
@@ -405,13 +409,19 @@ class TimeTravelCalendar:
         Returns None once the guest waits. At an UPDATE, it returns the time
         the guest reports, and the guest stays there until `proceed()`.
         """
+        if self._conn is None:
+            raise RuntimeError("time-travel calendar is not connected")
+        if self._update_seq is not None:
+            raise RuntimeError("UML guest is held at an UPDATE; call proceed()")
+        if self._request_ns is None:
+            raise RuntimeError("UML guest has no pending run request")
         try:
             self._waiting = False
             self._watch(set(), set())
             self._run(free_until_ns)
             return self._serve(deadline, hold=True)
         except Exception as exc:
-            self._fail(exc)
+            self._fail_sync(exc)
             return None
 
     def proceed(self, free_until_ns: int, deadline: float) -> int | None:
@@ -419,9 +429,15 @@ class TimeTravelCalendar:
 
         Returns like `resume()`.
         """
+        if self._conn is None:
+            raise RuntimeError("time-travel calendar is not connected")
+        if self._update_seq is None:
+            raise RuntimeError("UML guest is not held at an UPDATE")
+        if free_until_ns < self._guest_ns:
+            raise ValueError("free_until_ns must not precede guest time")
+        update_seq, self._update_seq = self._update_seq, None
         try:
-            assert self._conn is not None
-            messages = _MESSAGE.pack(_Op.ACK, self._update_seq, 0)
+            messages = _MESSAGE.pack(_Op.ACK, update_seq, 0)
             if free_until_ns != self._free_until_ns:
                 # The guest applies the new limit before the ACK releases it.
                 self._free_until_ns = free_until_ns
@@ -432,7 +448,7 @@ class TimeTravelCalendar:
             self._conn.sendall(messages)
             return self._serve(deadline, hold=True)
         except Exception as exc:
-            self._fail(exc)
+            self._fail_sync(exc)
             return None
 
     def _on_readable(self) -> None:
@@ -458,6 +474,11 @@ class TimeTravelCalendar:
         if self._on_failure is not None:
             self._on_failure(exc)
 
+    def _fail_sync(self, exc: Exception) -> None:
+        self._fail(exc)
+        if self._on_failure is None:
+            raise exc
+
     def _poll(self, deadline: float, *, notifications_only: bool = False) -> bool:
         """Service the guest's backend while waiting for a time-travel frame."""
         assert self._conn is not None
@@ -475,7 +496,7 @@ class TimeTravelCalendar:
                 watched.extend(devices.transport_read_fds)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError(f"UML guest did not yield within {UML_TIMEOUT:g} s")
+            raise TimeoutError("UML guest did not yield before deadline")
         readable, writable, _ = select.select(watched, write_fds, [], remaining)
         if devices is not None:
             device_readable = [ready_fd for ready_fd in readable if ready_fd != fd]
