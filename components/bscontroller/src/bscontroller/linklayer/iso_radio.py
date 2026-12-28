@@ -19,7 +19,8 @@ from bscontroller.linklayer.channel_selection import isochronous_channels
 from bscontroller.linklayer.isoal import IsoPdu
 
 if TYPE_CHECKING:
-    from bscontroller.linklayer.broadcast import Big, BroadcastManager
+    from bscontroller.linklayer.big_state import Big
+    from bscontroller.linklayer.broadcast import BroadcastManager
 
 
 async def run_big_event(manager: BroadcastManager, group: Big) -> None:

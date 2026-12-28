@@ -16,12 +16,13 @@ from bscontroller.linklayer.advertising_event import (
 )
 from bscontroller.linklayer.api import BigConfig
 from bscontroller.linklayer.big_parameters import big_parameters, isoal_parameters
+from bscontroller.linklayer.big_state import Big, BigControl
 from bscontroller.linklayer.isoal import IsoPdu
 from bscontroller.linklayer.scheduler import first_radio_gap
 from bscontroller.radio.base import RADIO_SWITCH_TIME_US, Phy, wait_until_us
 
 if TYPE_CHECKING:
-    from bscontroller.linklayer.broadcast import Big, BroadcastManager
+    from bscontroller.linklayer.broadcast import BroadcastManager
 
 SUCCESS = ErrorCode.SUCCESS
 INVALID = ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR
@@ -54,8 +55,6 @@ class BigBroadcaster:
 
     def create(self, config: BigConfig) -> int:
         """Validate and publish atomically; completion follows on the dispatcher."""
-        from bscontroller.linklayer.broadcast import Big
-
         manager = self._manager
         range_error = UNSUPPORTED if config.test is not None else INVALID
         if not 0 <= config.handle <= 0xEF or not 0 <= config.advertising_handle <= 0xEF:
@@ -196,8 +195,6 @@ class BigBroadcaster:
         ).encode()
 
     def terminate(self, handle: int, reason: int) -> int:
-        from bscontroller.linklayer.broadcast import BigControl
-
         group = self._manager.groups.get(handle)
         if group is None:
             return UNKNOWN_ADV
@@ -221,8 +218,6 @@ class BigBroadcaster:
         return SUCCESS
 
     def update_channel_map(self, channel_map: int) -> None:
-        from bscontroller.linklayer.broadcast import BigControl
-
         for group in self._manager.groups.values():
             info = group.info
             if (

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from bscontroller.errors import ErrorCode
 from bscontroller.linklayer.api import BigSyncConfig
 from bscontroller.linklayer.big_parameters import isoal_parameters
+from bscontroller.linklayer.big_state import Big, BigControl, BisRxQuality
 from bscontroller.linklayer.bis import BIG_INFO_AD_TYPE, BigInfo
 from bscontroller.linklayer.isoal import IsoPdu
 from bscontroller.linklayer.parameters import valid_channel_map
@@ -17,7 +18,7 @@ from bscontroller.linklayer.pawr import acad_structures
 from bscontroller.linklayer.timing import LL_INSTANT_PAST_THRESHOLD, counter_distance
 
 if TYPE_CHECKING:
-    from bscontroller.linklayer.broadcast import Big, BroadcastManager
+    from bscontroller.linklayer.broadcast import BroadcastManager
     from bscontroller.linklayer.discovery import PeriodicSync
 
 SUCCESS = ErrorCode.SUCCESS
@@ -60,8 +61,6 @@ class BigReceiver:
         return UNKNOWN, (0,) * 7
 
     def synchronize(self, config: BigSyncConfig) -> int:
-        from bscontroller.linklayer.broadcast import Big
-
         manager = self._manager
         if config.handle in manager.groups:
             return DISALLOWED
@@ -129,8 +128,6 @@ class BigReceiver:
 
     async def acquire(self, group: Big) -> None:
         """Start receiving the BIG that the received BIGInfo describes."""
-        from bscontroller.linklayer.broadcast import BisRxQuality
-
         manager = self._manager
         config = group.sync_config
         sync = group.sync
@@ -242,8 +239,6 @@ class BigReceiver:
         group.rx_quality[number].crc_errors += 1
 
     def control_received(self, group: Big, payload: bytes, cssn: int) -> None:
-        from bscontroller.linklayer.broadcast import BigControl
-
         if not payload or cssn == group.received_cssn:
             return
         opcode = payload[0]
