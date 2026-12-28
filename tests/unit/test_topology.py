@@ -339,3 +339,64 @@ async def test_unstarted_topology_stop_does_not_close_active_log_and_rejects_ove
     log_text = (first.test_log_dir / "bsworld.log").read_text()
     assert "before-unstarted-stop" in log_text
     assert "after-unstarted-stop" in log_text
+
+
+async def test_sequential_topologies_run_without_waiting_for_first_stop(
+    tmp_path, monkeypatch
+) -> None:
+    from bsworld import log as log_mod
+
+    first = BluetoothTopology(make_env(tmp_path), "seq1", tmp_path / "seq1")
+    second = BluetoothTopology(make_env(tmp_path), "seq2", tmp_path / "seq2")
+    first.add_controller()
+    second.add_controller()
+    monkeypatch.setattr(first.bsim, "open_session", lambda: nullcontext(FakeSession()))
+    monkeypatch.setattr(second.bsim, "open_session", lambda: nullcontext(FakeSession()))
+
+    async def run_first():
+        log_mod.log("first-run")
+        return 1
+
+    async def run_second():
+        log_mod.log("second-run")
+        return 2
+
+    try:
+        assert await first.run(run_first) == 1
+        # Process-level log, signals, and active slot are already released.
+        assert await second.run(run_second) == 2
+    finally:
+        await first.stop()
+        await second.stop()
+
+    assert "first-run" in (first.test_log_dir / "bsworld.log").read_text()
+    assert "second-run" not in (first.test_log_dir / "bsworld.log").read_text()
+    assert "second-run" in (second.test_log_dir / "bsworld.log").read_text()
+
+
+async def test_second_topology_runs_after_cancelled_first_is_stopped(
+    tmp_path, monkeypatch
+) -> None:
+    first = BluetoothTopology(make_env(tmp_path), "can1", tmp_path / "can1")
+    second = BluetoothTopology(make_env(tmp_path), "can2", tmp_path / "can2")
+    first.add_controller()
+    second.add_controller()
+    running = threading.Event()
+    monkeypatch.setattr(first.bsim, "open_session", lambda: nullcontext(FakeSession()))
+    monkeypatch.setattr(second.bsim, "open_session", lambda: nullcontext(FakeSession()))
+
+    async def wait_forever():
+        running.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(first.run(wait_forever))
+    try:
+        assert await asyncio.to_thread(running.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await first.stop()
+        assert await second.run(lambda: asyncio.sleep(0, result="ok")) == "ok"
+    finally:
+        await first.stop()
+        await second.stop()
