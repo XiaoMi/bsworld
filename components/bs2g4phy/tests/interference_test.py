@@ -163,3 +163,16 @@ def test_interference_argv_builders_cover_burst_wlan_and_playback(tmp_path) -> N
     assert "-ConfigSet=VideoConf" in wlan
     assert "-rs=9" in wlan
     assert playback[-2:] == ["-rxoff", "-ccaoff"]
+
+
+def test_interference_windows_preserve_large_ints_and_isolate_caller_list():
+    start = (1 << 53) + 1
+    end = start + 1
+    windows = [(start, end)]
+
+    burst = BurstInterference(center_freq_mhz=2402.0, windows=windows)
+    windows.clear()
+    assert burst.windows == [(start, end)]
+
+    with pytest.raises(ValueError, match="finite number"):
+        BurstInterference(center_freq_mhz=2402.0, windows=[(True, 10)])

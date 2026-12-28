@@ -121,3 +121,24 @@ def test_write_attenuation_matrix_accepts_typed_paths(
     curve = tmp_path / "attenuation" / "timed_att_1_0_0.txt"
     assert matrix.read_text() == f'0 1 : 50.0\n1 0 : "{curve}"\n'
     assert curve.read_text() == "0    40.0\n10    60.0\n"
+
+
+def test_timed_attenuation_preserves_large_ints_and_isolates_caller_lists():
+    large = (1 << 53) + 1
+    times = [0, 10.0, large]
+    attenuation = [40.0, 50.0, 60.0]
+
+    path = TimedAttenuation(0, 1, times, attenuation)
+    assert path.times_us == [0, 10, large]
+    assert times == [0, 10.0, large]
+
+    times.append(large + 1)
+    attenuation.clear()
+    assert path.times_us == [0, 10, large]
+    assert path.attenuation_db == [40.0, 50.0, 60.0]
+
+    bad_times = [0.0, -1]
+    with pytest.raises(ValueError, match=">= 0 us"):
+        TimedAttenuation(0, 1, bad_times, [40.0, 60.0])
+    assert bad_times == [0.0, -1]
+    assert type(bad_times[0]) is float

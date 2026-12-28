@@ -58,14 +58,18 @@ class TimedAttenuation(Generic[_Endpoint]):
             )
         if len(self.times_us) < 2:
             raise ValueError("TimedAttenuation: at least 2 time points required")
-        for index, time_us in enumerate(self.times_us):
-            self.times_us[index] = _integer_time_us(
-                f"TimedAttenuation.times_us[{index}]", time_us
-            )
-        if any(b <= a for a, b in zip(self.times_us, self.times_us[1:])):
+        times_us = [
+            _integer_time_us(f"TimedAttenuation.times_us[{index}]", time_us)
+            for index, time_us in enumerate(self.times_us)
+        ]
+        if any(b <= a for a, b in zip(times_us, times_us[1:])):
             raise ValueError("TimedAttenuation: times_us must be strictly ascending")
-        for index, attenuation_db in enumerate(self.attenuation_db):
-            _finite_real(f"TimedAttenuation.attenuation_db[{index}]", attenuation_db)
+        attenuation_db = [
+            _finite_real(f"TimedAttenuation.attenuation_db[{index}]", db)
+            for index, db in enumerate(self.attenuation_db)
+        ]
+        self.times_us = times_us
+        self.attenuation_db = attenuation_db
 
 
 @dataclass
