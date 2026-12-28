@@ -26,12 +26,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
 from types import FrameType
-from typing import IO
+from typing import IO, Any
 
 from ..errors import BSWorldSetupError
 from ..log import log, warn
 
-SignalHandler = signal.Handlers | Callable[[int, FrameType | None], None]
+SignalHandler = Callable[[int, FrameType | None], Any] | int | None
 
 _HANDLED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 _signal_lock = RLock()

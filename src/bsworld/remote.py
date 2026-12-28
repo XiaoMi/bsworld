@@ -34,7 +34,7 @@ class Channel:
     def __init__(
         self,
         inbox: asyncio.Queue[Any],
-        post: Callable[..., None],
+        post: Callable[..., Any],
         peer_inbox: asyncio.Queue[Any],
     ):
         self._inbox = inbox

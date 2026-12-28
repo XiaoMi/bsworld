@@ -23,13 +23,13 @@ from collections.abc import Sequence
 from contextlib import ExitStack, suppress
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from bsuml.timetravel import TimeTravelCalendar
 
 from bsworld.runtime.pipe import LogCapture
 
-from .scheduler import TimeTravelScheduler
+from .scheduler import SchedulerLoop, TimeTravelScheduler
 from .virtio import GuestVirtio
 
 if TYPE_CHECKING:
@@ -212,11 +212,11 @@ class GuestRuntime:
         try:
             self.boot(await self.controller.host_port())
             channel.send(None)
-            error = await channel.receive()
+            stop_error = await channel.receive()
         except BaseException as error:
             self.close(error)
             raise
-        self.close(error)
+        self.close(stop_error)
 
     def boot(self, port: HostPort) -> None:
         """Boot the guest on the Controller's loop, with ``port`` as its HCI."""
@@ -260,7 +260,9 @@ class GuestRuntime:
                 log_fh=pipe.log_fh,
                 env=env,
             )
-            self._scheduler = scheduler = TimeTravelScheduler(loop, calendar)
+            self._scheduler = scheduler = TimeTravelScheduler(
+                cast(SchedulerLoop, loop), calendar
+            )
             calendar.connect(
                 loop,
                 now_ns=scheduler.now_ns,
