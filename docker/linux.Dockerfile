@@ -1,3 +1,6 @@
+# Copyright 2026 Xiaomi Corporation
+# SPDX-License-Identifier: Apache-2.0
+
 # AMD64 test runner and 32-bit UML guests.
 
 # Keep project dependencies out of the common firmware build environment.
