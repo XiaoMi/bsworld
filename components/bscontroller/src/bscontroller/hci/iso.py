@@ -289,6 +289,3 @@ class LeIsoCommands(CommandHandlerGroup):
             counters.missed,
             counters.failed,
         )
-
-    def on_iso_packet(self, packet):
-        self.iso_events.on_iso_packet(packet)
