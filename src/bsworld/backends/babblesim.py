@@ -44,7 +44,6 @@ if TYPE_CHECKING:
 class BabbleSimBackend:
     env: Env
     sim_id: str
-    socket_dir: Path
     log_dir: Path
     controllers: list[BSController] = field(default_factory=list, init=False)
     channel_attenuation: ChannelAttenuation[PathEndpoint] | None = None
