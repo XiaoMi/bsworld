@@ -24,9 +24,7 @@ from bsworld.topology import BluetoothTopology
 
 
 def _backend(tmp_path):
-    return BabbleSimBackend(
-        make_env(tmp_path), "sim", socket_dir=tmp_path, log_dir=tmp_path / "log"
-    )
+    return BabbleSimBackend(make_env(tmp_path), "sim", log_dir=tmp_path / "log")
 
 
 def test_open_session_reports_missing_phy_as_setup_error(tmp_path):

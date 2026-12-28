@@ -62,8 +62,8 @@ def test_add_controller_allocates_bscontroller_with_its_configuration(tmp_path) 
     assert ctl.public_address == "C0:FF:EE:00:00:03"
     assert ctl.config is config
     assert ctl.inbox_poll_us == 250
-    assert topo.bsim.socket_dir.parent == Path("/tmp")
-    assert topo.bsim.socket_dir != simulation_directory("sim0")
+    assert topo.socket_dir.parent == Path("/tmp")
+    assert topo.socket_dir != simulation_directory("sim0")
 
 
 def test_add_wlan_interference_exposes_full_wlan_parameters(tmp_path) -> None:
@@ -135,7 +135,7 @@ async def test_run_cleans_up_when_session_fails_to_open(tmp_path, monkeypatch) -
         await topo.run(lambda: asyncio.sleep(0))
 
     assert (topo.test_log_dir / "babblesim" / "ellisys.bttrp").is_file()
-    assert not topo.bsim.socket_dir.exists()
+    assert not topo.socket_dir.exists()
     with pytest.raises(RuntimeError, match="not started"):
         controller.post(print)
 
@@ -185,13 +185,13 @@ async def test_stop_waits_for_session_startup_when_run_is_cancelled(
         stopping = asyncio.create_task(topo.stop())
         await asyncio.sleep(0)
         assert not stopping.done()
-        assert topo.bsim.socket_dir.is_dir()
+        assert topo.socket_dir.is_dir()
     finally:
         release.set()
         await topo.stop()
     await stopping
     assert events == ["session closed"]
-    assert not topo.bsim.socket_dir.exists()
+    assert not topo.socket_dir.exists()
 
 
 async def test_run_stops_guests_left_open_and_reports_their_failure(

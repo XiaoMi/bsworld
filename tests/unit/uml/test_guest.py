@@ -306,12 +306,12 @@ async def test_failed_launch_releases_guest_resources(
 ) -> None:
     topo = BluetoothTopology(unit_env, "sim", tmp_path / "log")
     controller = topo.add_controller()
-    socket_dir = topo.bsim.socket_dir
+    socket_dir = topo.socket_dir
     run_on_test_loop(monkeypatch)
 
     guest = GuestRuntime(
         controller,
-        state_dir=topo.bsim.socket_dir,
+        state_dir=topo.socket_dir,
         log_dir=topo.test_log_dir,
         processes=topo.pm,
         kernel=tmp_path / "linux",

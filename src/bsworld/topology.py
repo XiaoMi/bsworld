@@ -91,9 +91,13 @@ class BluetoothTopology:
         self.bsim = BabbleSimBackend(
             self.env,
             self.sim_id,
-            socket_dir=Path(self._runtime_dir.name),
             log_dir=self.test_log_dir,
         )
+
+    @property
+    def socket_dir(self) -> Path:
+        """Short runtime directory for Host and Guest Unix sockets."""
+        return Path(self._runtime_dir.name)
 
     # ------------- controller registration -------------
 

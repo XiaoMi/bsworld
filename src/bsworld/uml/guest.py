@@ -80,7 +80,7 @@ class UmlGuest:
         self._lifetime: RemoteTask[None] | None = None
         self._runtime = GuestRuntime(
             controller,
-            state_dir=topo.bsim.socket_dir,
+            state_dir=topo.socket_dir,
             log_dir=topo.test_log_dir,
             processes=topo.pm,
             kernel=kernel,
