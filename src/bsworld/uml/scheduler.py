@@ -27,8 +27,9 @@ class SchedulerLoop(Protocol):
 
     def call_at_us(
         self,
-        when_us: int,
+        deadline_us: int,
         callback: Callable[..., Any],
+        /,
         *args: Any,
     ) -> asyncio.Handle: ...
 
