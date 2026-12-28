@@ -492,6 +492,7 @@ async def test_receive_frame_exchanges_wire_messages(
     assert (result.size, result.address_us, result.rssi_dbm) == (5, 45, -42.0)
     assert addresses == ([47] if version == 1 else [])
     if reject:
+        assert isinstance(result.status, RxStatus)
         assert (result.packet, result.status, result.last_us) == (
             b'',
             RxStatus.IN_PROGRESS,
@@ -503,6 +504,7 @@ async def test_receive_frame_exchanges_wire_messages(
             await phy.send(pack('=I', 0x81))
         assert follow_up.done()
     else:
+        assert isinstance(result.status, RxStatus)
         assert (result.packet, result.status, result.last_us) == (
             payload,
             RxStatus.OK,
@@ -898,3 +900,90 @@ def test_wait_sync_rejects_invalid_target_without_closing_connection(endpoints):
     assert os.read(phy.read_fd, HEADER.size + TIME.size) == (
         HEADER.pack(WAIT) + TIME.pack(42)
     )
+
+
+async def test_frame_operations_require_active_request(endpoints):
+    device, _ = endpoints
+    with pytest.raises(RuntimeError, match='active request'):
+        await device.transmit_frame(
+            b'ab',
+            start_us=10,
+            end_us=20,
+            address=0x8E89BED6,
+            modulation=Modulation.LE_1M,
+            frequency_mhz=2402,
+            power_dbm=0,
+        )
+    with pytest.raises(RuntimeError, match='active request'):
+        await device.receive_frame(
+            start_us=10,
+            until_us=20,
+            deadline_us=20,
+            address=0x8E89BED6,
+            modulation=Modulation.LE_1M,
+            frequency_mhz=2402,
+            sync_us=40,
+            header_us=16,
+            bitrate=1_000_000,
+            packet_size=(2, 5),
+            on_address=lambda _: None,
+        )
+    with pytest.raises(RuntimeError, match='active request'):
+        await device.receive_frame_v2(
+            start_us=10,
+            until_us=20,
+            deadline_us=20,
+            address=0x8E89BED6,
+            modulation=Modulation.LE_CODED,
+            frequency_mhz=2402,
+            sync_us=40,
+            header_us=16,
+            bitrate=125_000,
+            coding=8,
+            prelocked=False,
+            max_packet_size=5,
+        )
+    assert device.read_fd is not None and device.write_fd is not None
+
+
+@pytest.mark.parametrize('version', [1, 2])
+async def test_receive_frame_preserves_unknown_status_code(endpoints, version):
+    device, phy = endpoints
+    if version == 1:
+        os.write(phy.write_fd, pack('=IHHQQi', 0x103, 99, 0, 0, 80, 0))
+    else:
+        os.write(phy.write_fd, pack('=IQQQHiHH', 0x113, 0, 80, 0, 0, 0, 99, 0))
+    async with asyncio.timeout(1), device.request():
+        if version == 1:
+            result = await device.receive_frame(
+                start_us=11,
+                until_us=200,
+                deadline_us=170,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_1M,
+                frequency_mhz=2402,
+                sync_us=40,
+                header_us=16,
+                bitrate=1_000_000,
+                packet_size=(2, 5),
+                on_address=lambda _: None,
+            )
+        else:
+            result = await device.receive_frame_v2(
+                start_us=11,
+                until_us=200,
+                deadline_us=170,
+                address=0x8E89BED6,
+                modulation=Modulation.LE_CODED,
+                frequency_mhz=2402,
+                sync_us=40,
+                header_us=16,
+                bitrate=125_000,
+                coding=8,
+                prelocked=False,
+                max_packet_size=5,
+            )
+    assert result.status == 99
+    assert type(result.status) is int
+    assert not result.has_frame
+    assert not result.crc_ok

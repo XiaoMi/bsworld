@@ -67,6 +67,13 @@ The PHY pauses at the request's recheck time and keeps simulation time at
 """
 
 
+def _rx_status(code: int) -> RxStatus | int:
+    try:
+        return RxStatus(code)
+    except ValueError:
+        return code
+
+
 class Reception(NamedTuple):
     """PHY response and any frame bytes delivered during address detection.
 
@@ -77,7 +84,7 @@ class Reception(NamedTuple):
 
     packet: bytes
     size: int
-    status: int
+    status: RxStatus | int
     address_us: int
     last_us: int
     rssi_dbm: float
@@ -419,6 +426,10 @@ class PhyConnection:
             )
         return abort_us
 
+    def _require_request(self) -> None:
+        if not self._busy:
+            raise RuntimeError('frame operations require an active request()')
+
     async def transmit_frame(
         self,
         packet: bytes,
@@ -432,6 +443,7 @@ class PhyConnection:
         coding: int | None = None,
     ) -> int:
         """Send a frame within `request()` and return its last PHY tick."""
+        self._require_request()
         frequency = frequency_offset(frequency_mhz)
         power = round(power_dbm * BSIM_POWER_SCALE)
         last_us = end_us - 1
@@ -492,6 +504,7 @@ class PhyConnection:
         the connection ready. `on_address` is called synchronously with the
         address timestamp when the address matches.
         """
+        self._require_request()
         deadline_us = self._abort_from(start_us, deadline_us)
         request = RX.pack(
             start_us,
@@ -529,7 +542,12 @@ class PhyConnection:
                 packet = b''
         status, size, address_us, last_us, rssi = RX_DONE.unpack(response)
         return Reception(
-            packet, size, status, address_us, last_us, rssi / BSIM_RSSI_SCALE
+            packet,
+            size,
+            _rx_status(status),
+            address_us,
+            last_us,
+            rssi / BSIM_RSSI_SCALE,
         )
 
     async def receive_frame_v2(
@@ -555,6 +573,7 @@ class PhyConnection:
         `prelocked`, the PHY continues with the transmitter locked by the
         previous reception and ignores `address` and `until_us`.
         """
+        self._require_request()
         deadline_us = self._abort_from(start_us, deadline_us)
         request = RX_V2.pack(
             start_us,
@@ -601,7 +620,12 @@ class PhyConnection:
                 packet = b''
         address_us, last_us, _, _, rssi, status, size = RX_V2_DONE.unpack(response)
         return Reception(
-            packet, size, status, address_us, last_us, rssi / BSIM_RSSI_SCALE
+            packet,
+            size,
+            _rx_status(status),
+            address_us,
+            last_us,
+            rssi / BSIM_RSSI_SCALE,
         )
 
     def close(self) -> None:

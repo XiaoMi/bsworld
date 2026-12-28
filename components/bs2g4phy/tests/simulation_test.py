@@ -172,3 +172,32 @@ def test_phy_exit_during_device_registration_is_reported(simulation, monkeypatch
             simulation.synchronize()
 
     assert not simulation.state_dir.exists()
+
+
+def test_preflight_validation_failure_does_not_freeze_simulation(
+    simulation, native_build, monkeypatch
+):
+    # Entering with no devices fails pre-flight without freezing the layout.
+    with pytest.raises(ValueError, match='device'):
+        with simulation:
+            pytest.fail('should fail before starting')
+
+    simulation.add_device()
+    # Invalid channel endpoint also fails pre-flight and allows correction.
+    simulation.configure_channel(
+        ChannelAttenuation(static_paths=[StaticAttenuation(0, 1, 50)])
+    )
+    with pytest.raises(ValueError, match='attenuation endpoint'):
+        with simulation:
+            pytest.fail('should fail on out-of-range endpoint')
+
+    simulation.add_device()
+    process = Mock(returncode=0, **{'poll.return_value': 0})
+
+    def spawn(*args, **kwargs):
+        (simulation.state_dir / '2G4.phy.lock').touch()
+        return process
+
+    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
+    with simulation:
+        assert simulation.results_dir == native_build / 'results' / 'sim'
