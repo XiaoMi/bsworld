@@ -3,9 +3,9 @@
 
 """Run the Zephyr native_sim shell in a UML guest with a Bumble peer.
 
-Each fixture configures and starts the topology on wall time, then returns a
-``ZephyrScenario``. ``await zephyr.run(main)`` opens the guest and the Bumble
-peers in the simulation thread and runs ``main(peer)`` there.
+Each fixture configures the topology and returns a ``ZephyrScenario``.
+``await zephyr.run(main)`` starts the topology, opens the guest and the Bumble
+peers in the simulation thread, and runs ``main(peer)`` there.
 """
 
 from __future__ import annotations

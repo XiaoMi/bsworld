@@ -147,7 +147,7 @@ sequenceDiagram
         alt Address acquired
             PHY-->>Conn: Address response with candidate bytes
             opt v1 receive
-                Conn->>App: on_address(address timestamp)
+                Conn->>App: on_address(RX_ADDRESS end_time)
             end
             Conn->>Conn: Read candidate bytes
             alt Candidate packet size within limits

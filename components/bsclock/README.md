@@ -81,9 +81,9 @@ Construct `SimulationEventLoop(clock, max_idle_step_us=DEFAULT_MAX_IDLE_STEP_US)
 | --- | --- |
 | `call_at_us(deadline_us, callback, *args)` | Schedule a callback and return a `SimulationTimer`. Call `cancel()` on the timer to remove it. |
 | `next_deadline_us()` | Return the earliest pending deadline, or `None`. |
-| `run_due()` | Run callbacks due at the current tick in deadline order, with registration order breaking ties. |
-| `idle_step_us(timeout_us=None)` | Compute the next step. The pending deadline, `max_idle_step_us` and an optional integer timeout bound the step. |
-| `idle(timeout_us=None)` | Request one bounded step from the clock. Call `run_due()` to dispatch callbacks at the granted tick. |
+| `run_due(now_us=None)` | Run callbacks due at `now_us` (default `clock.now_us`) in deadline order, with registration order breaking ties. |
+| `idle_step_us(timeout_us=None, now_us=None)` | Compute the next step from `now_us` (default `clock.now_us`). The pending deadline, `max_idle_step_us` and an optional integer timeout bound the step. |
+| `idle(timeout_us=None, now_us=None)` | Request one bounded step from the clock starting at `now_us` (default `clock.now_us`). Call `run_due()` to dispatch callbacks at the granted tick. |
 | `clear()` | Discard all pending callbacks. |
 
 ### AsyncioSimulationEventLoop
@@ -169,6 +169,12 @@ Install the package and its test tools from `components/bsclock` in the reposito
 
 ```sh
 python -m pip install -e '.[test]'
+```
+
+The command above installs a published `bs2g4phy` from PyPI. To test against the sibling checkout in this repository instead, install it editable first (or alongside):
+
+```sh
+python -m pip install -e ../bs2g4phy -e '.[test]'
 ```
 
 Run the tests and build the distributions.

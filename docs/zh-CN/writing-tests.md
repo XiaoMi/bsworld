@@ -195,7 +195,7 @@ topo.set_channel_attenuation(
 ```
 
 - `windows` 是 `(start_us, end_us)` 对的列表。不设置时，干扰源在整个运行期间都处于活动状态。
-- 路径端点可以是 Controller、干扰源或 PHY 设备编号。每条路径只有一个方向，从 `tx` 到 `rx`。
+- 路径端点可以是 Controller、干扰源或整数 PHY 设备编号。建议优先直接传入 Controller 或干扰源引用；若使用整数编号，当前分配顺序为：`N` 个 Controller 占用 `0..N-1`，`RadioSession` 为仿真时钟保留 `N`，干扰源随后按注册顺序从 `N+1` 起分配。每条路径只有一个方向，从 `tx` 到 `rx`。
 - `timed_paths` 接受 `TimedAttenuation` 值，用于随时间变化的衰减。`extra_db` 给所有路径叠加损耗，`matrix_file` 则改为传入原生衰减矩阵。
 - `topo.add_wlan_interference()` 模拟 WLAN 流量，`topo.add_playback_interference()` 回放录制内容。
 
