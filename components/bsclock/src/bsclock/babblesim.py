@@ -48,8 +48,10 @@ class BabbleSimClock:
     def advance_to_us(self, target_us: int) -> int:
         """Block for a grant at ``target_us``, update ``now_us``, and return it.
 
-        The target must be nondecreasing and below NEVER.
+        The target must be an integer that is nondecreasing and below NEVER.
         """
+        if type(target_us) is not int:
+            raise TypeError('clock target must be an integer')
         if not self.now_us <= target_us < NEVER:
             raise ValueError('clock target must be a finite, nondecreasing uint64 time')
         self.connection.wait_sync(target_us, self.step_timeout_seconds)
