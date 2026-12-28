@@ -228,7 +228,7 @@ async def air_iut(tmp_path, request, controller_log):
 
 @pytest.fixture
 def controller_log(tmp_path):
-    logger = logging.getLogger('bscontroller.le_controller')
+    logger = logging.getLogger('bscontroller')
     previous_level = logger.level
     handler = logging.FileHandler(tmp_path / 'controller.log')
     handler.setFormatter(logging.Formatter('%(message)s'))

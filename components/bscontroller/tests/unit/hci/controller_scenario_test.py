@@ -428,6 +428,38 @@ def test_read_supported_commands_matches_dispatch(host):
     assert not mask & unsupported
 
 
+def test_qualification_controller_log_captures_debug_without_cross_write(tmp_path):
+    from tests.qualification.conftest import controller_log
+
+    first_dir, second_dir = tmp_path / 'first', tmp_path / 'second'
+    first_dir.mkdir()
+    second_dir.mkdir()
+
+    def run_once(directory, command):
+        gen = controller_log.__wrapped__(directory)
+        next(gen)
+        harness = HciHarness(unmask=False)
+        try:
+            harness.cmd(command)
+        finally:
+            harness.close()
+            try:
+                next(gen)
+            except StopIteration:
+                pass
+        return (directory / 'controller.log').read_text()
+
+    first_log = run_once(first_dir, hci.HCI_Reset_Command())
+    second_log = run_once(second_dir, hci.HCI_Read_Local_Version_Information_Command())
+
+    assert 'HCI_RESET_COMMAND' in first_log
+    assert 'HCI_READ_LOCAL_VERSION_INFORMATION_COMMAND' not in first_log
+    assert 'HCI_READ_LOCAL_VERSION_INFORMATION_COMMAND' in second_log
+    assert 'HCI_RESET_COMMAND' not in second_log
+    assert second_log.count('HOST -> CONTROLLER') == 1
+    assert second_log.count('CONTROLLER -> HOST') == 1
+
+
 def test_le_features_advertise_their_required_commands(host):
     """Implemented LE features advertise their commands (Vol 4, Part E, 3 and 6.27).
 
