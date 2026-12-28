@@ -55,20 +55,21 @@ class HciHarness:
     def __init__(self, *, unmask=True, address=IUT_ADDRESS, config=None, le_mask=None):
         self.loop = asyncio.new_event_loop()
         self.radio = ScriptedRadio()
+        self.backend = RadioBackend(self.radio)
         self.host = HostSink()
 
         async def create():
             controller = Controller(
                 'iut',
                 public_address=address,
-                backend=RadioBackend(self.radio),
+                backend=self.backend,
                 config=config,
             )
             controller.set_packet_sink(self.host)
             return controller
 
         self.controller = self.loop.run_until_complete(create())
-        self.link = self.controller.backend.link
+        self.link = self.backend.link
         self.ll = self.controller.le_procedures.ll
         self.events: list[hci.HCI_Packet] = []
         if unmask:

@@ -324,11 +324,10 @@ class AirHarness:
     def __init__(self, address=IUT_ADDRESS):
         self.loop = asyncio.new_event_loop()
         self.radio = ScriptedRadio()
+        self.backend = RadioBackend(self.radio)
 
         async def create():
-            return Controller(
-                'iut', backend=RadioBackend(self.radio), public_address=address
-            )
+            return Controller('iut', backend=self.backend, public_address=address)
 
         self.controller = self.loop.run_until_complete(create())
         self.events: list = []
@@ -336,7 +335,7 @@ class AirHarness:
         self.controller.event_mask = (1 << 64) - 1
         self.controller.le_event_mask = LE_EVENT_MASK_V1
         self.controller.event_mask_page_2 = (1 << 64) - 1
-        self.link = self.controller.backend.link
+        self.link = self.backend.link
         self.ll = self.controller.le_procedures.ll
         self._cursor = 0
 

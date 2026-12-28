@@ -373,9 +373,9 @@ def transmit_control(connection):
     return packet
 
 
-def test_authenticated_payload_timeout_waits_behind_cis_creation(controller):
+def test_authenticated_payload_timeout_waits_behind_cis_creation(controller, backend):
     """Keep LE Ping behind the Central's active CIS Creation (Core 6.B.5, 5.4)."""
-    central = LlcpHarness(controller, Role.CENTRAL)
+    central = LlcpHarness(controller, backend, Role.CENTRAL)
     central.enable_encryption()
     manager, _ = start_cis_creation(central.connection)
     central.lt_rx(ControlOpcode.LL_CIS_REQ)
