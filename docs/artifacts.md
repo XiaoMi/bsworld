@@ -42,7 +42,7 @@ Each test writes to `log/<test file path without .py>/<test name>/` in the run d
 | `babblesim/att_matrix.txt`, `timed_att_*.txt` | Attenuation matrix and time-varying path curves passed to the PHY. Written only when the test sets static or timed paths. |
 | `<log_subdir>/hci<N>.snoop` | BTSnoop capture of the H4 traffic between a Host and Controller `<N>`. `<log_subdir>` defaults to `controllers/hci<N>`. |
 | `<log_subdir>/radio<N>.pcapng` | Packets Controller `<N>` transmitted and received. |
-| `uml/<label>/<label>.log` | Console output of a UML Guest. |
+| `<log_subdir>/<label>.log` | Console output of a UML Guest. `<log_subdir>` defaults to `uml/<label>` (so the default path is `uml/<label>/<label>.log`). |
 
 BSWorld chooses one wall-clock start for BTSnoop, PCAPNG and the system time in UML Guests. It defaults to the Unix epoch (1970-01-01 00:00 UTC, or 08:00 in UTC+8). Set `BSWORLD_START_TIME` before running pytest to override it with an ISO 8601 datetime that includes a UTC offset, such as `2026-12-12T09:30:00+08:00`. The Ellisys trace records elapsed simulation time in nanoseconds, and kernel uptime timestamps count from the Guest's boot. For capture formats and how to open them, see [BSController](../components/bscontroller/README.md#hci-and-radio-captures).
 

@@ -16,7 +16,7 @@
 
 不加 `--require-integration` 时，缺少内核、根文件系统或 Host 程序的 UML 用例会被跳过。加上后，任何集成用例被跳过都会让本次运行失败。
 
-BSWorld 的 Guest 适配层、Virtio Bluetooth 和控制台设备，以及它在 BabbleSim 时钟上的调度位于 [src/bsworld/uml](../../src/bsworld/uml)；time-travel 日历和 vhost-user 后端位于 [BSUML](../../components/bsuml/README.md)。它们的单元测试无需内核即可运行：`pytest tests/unit/uml`，以及在 `components/bsuml` 中运行 `pytest`。
+BSWorld 的 Guest 适配层、Virtio Bluetooth 和控制台设备，以及它在 BabbleSim 时钟上的调度位于 [src/bsworld/uml](../../src/bsworld/uml)；time-travel 日历和 vhost-user 后端位于 [BSUML](../../components/bsuml/README.md)。它们的单元测试无需内核即可运行：`pytest tests/unit/uml`（包含用设备替身测试 `GuestRuntime`，以及对 `GuestVirtio` 和 `TimeTravelScheduler` 的直接测试），以及在 `components/bsuml` 中运行 `pytest`（直接测试 `TimeTravelCalendar` 和 `VhostUserBackend`）。
 
 统计单元测试对 `src/bsworld` 的覆盖率，包括分支覆盖率：
 
@@ -64,17 +64,17 @@ ruff format .
 
 ## CI
 
-针对 `main` 的 Pull Request 和向 `main` 的推送会运行以下工作流。
+针对 `main` 的 Pull Request 和向 `main` 的推送会运行汇总工作流 `CI`（汇总 `Checks`、`BS2G4PHY`、`BSClock`、`BSController`、`BSUML`、`BSWorld` 六项）以及独立的 `PyPI` 打包检查工作流。
 
 | 工作流 | 运行内容 |
 |---|---|
 | `Checks` | 对整个仓库运行 Ruff 的 lint 和格式检查 |
 | `BS2G4PHY` | BS2G4PHY 的单元测试，然后是基于 BabbleSim 的集成测试。将报告上传为 `bs2g4phy-results-<run-id>-<attempt>`，保留 14 天。 |
 | `BSClock` | BSClock 的单元测试，然后是基于 BabbleSim 的集成测试。将报告上传为 `bsclock-results-<run-id>-<attempt>`，保留 14 天。 |
-| `BSController` | BSController 的 lint 和单元测试、基于 BabbleSim 的 HCI 和链路层测试，以及 Bumble 示例 |
+| `BSController` | BSController 的 lint 和单元测试、基于 BabbleSim 的 HCI 和链路层测试，以及 Bumble 示例。将报告上传为 `bscontroller-results-<run-id>-<attempt>`，保留 14 天。 |
 | `BSUML` | BSUML 的单元测试，然后在 runner 的根文件系统上运行示例；UML 内核由工作流从固定的 Linux 版本编译 |
 | `BSWorld` | `tests/unit`，然后构建 Docker 镜像并在其中运行 `tests/integration`。将报告、日志和抓包上传为 `bsworld-results-<run-id>-<attempt>`，保留 14 天。 |
-| `PyPI` | 构建各组件的发行包并运行 `twine check --strict`，然后把所有 wheel 安装到同一个干净环境中，运行 `pip check` 并导入每个包 |
+| `PyPI`（独立工作流） | 构建各组件的发行包并运行 `twine check --strict`，然后把所有 wheel 安装到同一个干净环境中，运行 `pip check` 并导入每个包 |
 
 需要 BabbleSim 的工作流通过 `.github/actions/babblesim` 构建它，并按 `components/babblesim.xml` 缓存构建结果。
 

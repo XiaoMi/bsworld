@@ -195,7 +195,7 @@ topo.set_channel_attenuation(
 ```
 
 - `windows` lists `(start_us, end_us)` pairs. Without it, the source is active for the whole run.
-- A path endpoint is a Controller, an interference source or a PHY device ID. Each path has one direction, from `tx` to `rx`.
+- A path endpoint is a Controller, an interference source or an integer PHY device ID. Prefer passing the Controller or interference reference directly; if you use integer IDs, `N` Controllers take `0..N-1`, `RadioSession` reserves `N` for the simulation clock, and interference sources follow from `N+1` in registration order. Each path has one direction, from `tx` to `rx`.
 - `timed_paths` takes `TimedAttenuation` values for attenuation that changes over time. `extra_db` adds loss to every path, and `matrix_file` passes a native attenuation matrix instead.
 - `topo.add_wlan_interference()` models WLAN traffic, and `topo.add_playback_interference()` replays a recording.
 

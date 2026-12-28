@@ -16,7 +16,7 @@ Set up the checkout and BabbleSim as in the [README](../README.md#install), and 
 
 Without `--require-integration`, a UML test whose kernel, root filesystem or Host program is missing is skipped. With it, any skipped integration test fails the run.
 
-BSWorld's Guest adapter, its Virtio Bluetooth and console devices, and its scheduling on the BabbleSim clock are in [src/bsworld/uml](../src/bsworld/uml). The time-travel calendar and the vhost-user backend are in [BSUML](../components/bsuml/README.md). Their unit tests run without a kernel: `pytest tests/unit/uml`, and `pytest` in `components/bsuml`.
+BSWorld's Guest adapter, its Virtio Bluetooth and console devices, and its scheduling on the BabbleSim clock are in [src/bsworld/uml](../src/bsworld/uml). The time-travel calendar and the vhost-user backend are in [BSUML](../components/bsuml/README.md). Their unit tests run without a kernel: `pytest tests/unit/uml` (covering `GuestRuntime` with device doubles as well as direct tests for `GuestVirtio` and `TimeTravelScheduler`), and `pytest` in `components/bsuml` (testing `TimeTravelCalendar` and `VhostUserBackend`).
 
 Measure unit-test coverage of `src/bsworld` with branch coverage:
 
@@ -64,17 +64,17 @@ Read [Simulation architecture](architecture.md) when changing scheduling or reso
 
 ## CI
 
-Pull requests to `main` and pushes to `main` run these workflows.
+Pull requests to `main` and pushes to `main` run the aggregated `CI` workflow (`Checks`, `BS2G4PHY`, `BSClock`, `BSController`, `BSUML`, `BSWorld`) plus the standalone `PyPI` packaging workflow.
 
 | Workflow | Runs |
 |---|---|
 | `Checks` | Ruff lint and format checks over the repository |
 | `BS2G4PHY` | BS2G4PHY unit tests, then its integration tests on BabbleSim. Uploads the reports as `bs2g4phy-results-<run-id>-<attempt>` for 14 days. |
 | `BSClock` | BSClock unit tests, then its integration tests on BabbleSim. Uploads the reports as `bsclock-results-<run-id>-<attempt>` for 14 days. |
-| `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, and its Bumble samples |
+| `BSController` | BSController lint and unit tests, its HCI and Link Layer tests on BabbleSim, and its Bumble samples. Uploads the reports as `bscontroller-results-<run-id>-<attempt>` for 14 days. |
 | `BSUML` | BSUML unit tests, then the sample on the runner's root filesystem, with a UML kernel the workflow builds from a pinned Linux revision |
 | `BSWorld` | `tests/unit`, then builds the Docker image and runs `tests/integration` in it. Uploads the reports, logs and captures as `bsworld-results-<run-id>-<attempt>` for 14 days. |
-| `PyPI` | Builds the component distributions and runs `twine check --strict`, then installs all the wheels into one clean environment, runs `pip check` and imports each package |
+| `PyPI` *(standalone)* | Builds the component distributions and runs `twine check --strict`, then installs all the wheels into one clean environment, runs `pip check` and imports each package |
 
 The workflows that run on BabbleSim build it with `.github/actions/babblesim`, which caches the build for each `components/babblesim.xml`.
 

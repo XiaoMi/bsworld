@@ -502,7 +502,9 @@ class PhyConnection:
         `packet_size` is an inclusive (minimum, maximum) byte range. A frame
         outside it returns status IN_PROGRESS with an empty `packet` and leaves
         the connection ready. `on_address` is called synchronously with the
-        address timestamp when the address matches.
+        `RX_ADDRESS` response's `end_time` (`address_end_us`) when the address
+        matches, which is distinct from `Reception.address_us` (start of the
+        address field) and the final `Reception.last_us`.
         """
         self._require_request()
         deadline_us = self._abort_from(start_us, deadline_us)

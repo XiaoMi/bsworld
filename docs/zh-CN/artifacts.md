@@ -42,7 +42,7 @@ pytest 在会话开始时打印本次运行的目录。
 | `babblesim/att_matrix.txt`、`timed_att_*.txt` | 传给 PHY 的衰减矩阵和时变路径曲线。仅在用例设置了静态或时变路径时生成。 |
 | `<log_subdir>/hci<N>.snoop` | Host 与 Controller `<N>` 之间 H4 流量的 BTSnoop 抓包。`<log_subdir>` 默认为 `controllers/hci<N>`。 |
 | `<log_subdir>/radio<N>.pcapng` | Controller `<N>` 发送和接收的报文。 |
-| `uml/<label>/<label>.log` | UML Guest 的控制台输出。 |
+| `<log_subdir>/<label>.log` | UML Guest 的控制台输出。`<log_subdir>` 默认为 `uml/<label>`（即默认路径为 `uml/<label>/<label>.log`）。 |
 
 BSWorld 为 BTSnoop、PCAPNG 和 UML Guest 的系统时间设置同一个日期零点，默认为 Unix 纪元（1970-01-01 00:00 UTC，即 UTC+8 的 08:00）。如需更改，在运行 pytest 前将 `BSWORLD_START_TIME` 设为带 UTC 偏移的 ISO 8601 日期时间，例如 `2026-12-12T09:30:00+08:00`。Ellisys 抓包以纳秒记录从仿真零点开始的经过时间，内核运行时长从 Guest 启动起算。各格式及打开方式见 [BSController](../../components/bscontroller/README.md#hci-and-radio-captures)。
 
