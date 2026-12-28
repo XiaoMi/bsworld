@@ -95,3 +95,40 @@ def test_hci_packet_registries_and_dispatch_round_trip():
     )
     assert isinstance(acl, hci.HCI_AclDataPacket)
     assert acl.data == b'\x01\x02'
+
+
+def test_unhandled_async_and_sync_commands_keep_reply_event_types(controller):
+    async_opcodes = (
+        hci.HCI_LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES_COMMAND,
+        hci.HCI_LE_CS_SECURITY_ENABLE_COMMAND,
+        hci.HCI_LE_CS_READ_REMOTE_FAE_TABLE_COMMAND,
+        hci.HCI_LE_CS_CREATE_CONFIG_COMMAND,
+        hci.HCI_LE_CS_REMOVE_CONFIG_COMMAND,
+        hci.HCI_LE_CS_PROCEDURE_ENABLE_COMMAND,
+        hci.HCI_LE_CS_TEST_END_COMMAND,
+    )
+    for opcode in async_opcodes:
+        controller.events.clear()
+        controller.on_packet(bytes(hci.HCI_Command(op_code=opcode)))
+        assert len(controller.events) == 1
+        event = controller.events[0]
+        assert isinstance(event, hci.HCI_Command_Status_Event)
+        assert event.command_opcode == opcode
+        assert event.status == hci.HCI_ErrorCode.UNKNOWN_HCI_COMMAND_ERROR
+
+    sync_opcodes = (
+        hci.HCI_CONFIGURE_DATA_PATH_COMMAND,
+        hci.HCI_READ_LOCAL_SUPPORTED_CODECS_V2_COMMAND,
+        hci.HCI_LE_READ_TRANSMIT_POWER_COMMAND,
+        hci.HCI_LE_CS_READ_LOCAL_SUPPORTED_CAPABILITIES_COMMAND,
+    )
+    for opcode in sync_opcodes:
+        controller.events.clear()
+        controller.on_packet(bytes(hci.HCI_Command(op_code=opcode)))
+        assert len(controller.events) == 1
+        event = controller.events[0]
+        assert isinstance(event, hci.HCI_Command_Complete_Event)
+        assert event.command_opcode == opcode
+        assert event.return_parameters.status == (
+            hci.HCI_ErrorCode.UNKNOWN_HCI_COMMAND_ERROR
+        )

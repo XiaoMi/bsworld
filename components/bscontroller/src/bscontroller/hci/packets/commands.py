@@ -47,11 +47,8 @@ from .codec import (
     HCI_SyncCommand,
 )
 from .constants import (
-    CS_ROLE_MASK_SPEC,
     CS_ROLE_SPEC,
-    CS_SNR_SPEC,
     CS_SYNC_PHY_SPEC,
-    CS_SYNC_PHY_SUPPORTED_SPEC,
     HCI_LE_EXTENDED_CREATE_CONNECTION_COMMAND,
     HCI_LE_EXTENDED_CREATE_CONNECTION_V2_COMMAND,
     HCI_LE_GENERATE_DHKEY_V2_COMMAND,
@@ -60,7 +57,6 @@ from .constants import (
     HCI_LE_SET_EXTENDED_SCAN_PARAMETERS_COMMAND,
     RTT_TYPE_SPEC,
     STATUS_SPEC,
-    CodecID,
     CodingFormat,
     CteType,
     Phy,
@@ -289,23 +285,6 @@ class HCI_Write_Authenticated_Payload_Timeout_Command(
 
 
 # -----------------------------------------------------------------------------
-@HCI_SyncCommand.sync_command(HCI_StatusReturnParameters)
-@dataclasses.dataclass
-class HCI_Configure_Data_Path_Command(HCI_SyncCommand[HCI_StatusReturnParameters]):
-    '''
-    See Bluetooth spec @ 7.3.101 Configure Data Path Command
-    '''
-
-    class DataPathDirection(SpecableEnum):
-        INPUT = 0x00
-        OUTPUT = 0x01
-
-    data_path_direction: DataPathDirection = field(metadata=metadata(1))
-    data_path_id: int = field(metadata=metadata(1))
-    vendor_specific_config: bytes = field(metadata=metadata('*'))
-
-
-# -----------------------------------------------------------------------------
 @dataclasses.dataclass
 class HCI_Read_Local_Version_Information_ReturnParameters(HCI_StatusReturnParameters):
     hci_version: int = field(metadata=SpecificationVersion.type_metadata(1))
@@ -368,39 +347,6 @@ class HCI_Read_BD_ADDR_ReturnParameters(HCI_StatusReturnParameters):
 class HCI_Read_BD_ADDR_Command(HCI_SyncCommand[HCI_Read_BD_ADDR_ReturnParameters]):
     '''
     See Bluetooth spec @ 7.4.6 Read BD_ADDR Command
-    '''
-
-
-# -----------------------------------------------------------------------------
-@dataclasses.dataclass
-class HCI_Read_Local_Supported_Codecs_V2_ReturnParameters(HCI_StatusReturnParameters):
-    class Transport(SpecableFlag):
-        BR_EDR_ACL = 1 << 0
-        BR_EDR_SCO = 1 << 1
-        LE_CIS = 1 << 2
-        LE_BIS = 1 << 3
-
-    standard_codec_ids: Sequence[CodecID] = field(
-        metadata=CodecID.type_metadata(1, list_begin=True)
-    )
-    standard_codec_transports: Sequence[Transport] = field(
-        metadata=Transport.type_metadata(1, list_end=True)
-    )
-    vendor_specific_codec_ids: Sequence[int] = field(
-        metadata=metadata(4, list_begin=True)
-    )
-    vendor_specific_codec_transports: Sequence[Transport] = field(
-        metadata=Transport.type_metadata(1, list_end=True)
-    )
-
-
-@HCI_SyncCommand.sync_command(HCI_Read_Local_Supported_Codecs_V2_ReturnParameters)
-@dataclasses.dataclass
-class HCI_Read_Local_Supported_Codecs_V2_Command(
-    HCI_SyncCommand[HCI_Read_Local_Supported_Codecs_V2_ReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.4.8 Read Local Supported Codecs Command
     '''
 
 
@@ -2123,23 +2069,6 @@ class HCI_LE_Read_Periodic_Advertiser_List_Size_Command(
 
 # -----------------------------------------------------------------------------
 @dataclasses.dataclass
-class HCI_LE_Read_Transmit_Power_ReturnParameters(HCI_StatusReturnParameters):
-    min_tx_power: int = field(metadata=metadata(1))
-    max_tx_power: int = field(metadata=metadata(1))
-
-
-@HCI_SyncCommand.sync_command(HCI_LE_Read_Transmit_Power_ReturnParameters)
-@dataclasses.dataclass
-class HCI_LE_Read_Transmit_Power_Command(
-    HCI_SyncCommand[HCI_LE_Read_Transmit_Power_ReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.8.74 LE Read Transmit Power command
-    '''
-
-
-# -----------------------------------------------------------------------------
-@dataclasses.dataclass
 class HCI_LE_Read_RF_Path_Compensation_ReturnParameters(HCI_StatusReturnParameters):
     rf_tx_path_compensation_value: int = field(metadata=metadata(-2))
     rf_rx_path_compensation_value: int = field(metadata=metadata(-2))
@@ -2929,94 +2858,10 @@ class HCI_LE_Read_All_Remote_Features_Command(HCI_AsyncCommand):
 
 
 # -----------------------------------------------------------------------------
-@dataclasses.dataclass
-class HCI_LE_CS_Read_Local_Supported_Capabilities_ReturnParameters(
-    HCI_StatusReturnParameters
-):
-    num_config_supported: int = field(metadata=metadata(1))
-    max_consecutive_procedures_supported: int = field(metadata=metadata(2))
-    num_antennas_supported: int = field(metadata=metadata(1))
-    max_antenna_paths_supported: int = field(metadata=metadata(1))
-    roles_supported: int = field(metadata=metadata(1))
-    modes_supported: int = field(metadata=metadata(1))
-    rtt_capability: int = field(metadata=metadata(1))
-    rtt_aa_only_n: int = field(metadata=metadata(1))
-    rtt_sounding_n: int = field(metadata=metadata(1))
-    rtt_random_sequence_n: int = field(metadata=metadata(1))
-    nadm_sounding_capability: int = field(metadata=metadata(2))
-    nadm_random_capability: int = field(metadata=metadata(2))
-    cs_sync_phys_supported: int = field(metadata=metadata(CS_SYNC_PHY_SUPPORTED_SPEC))
-    subfeatures_supported: int = field(metadata=metadata(2))
-    t_ip1_times_supported: int = field(metadata=metadata(2))
-    t_ip2_times_supported: int = field(metadata=metadata(2))
-    t_fcs_times_supported: int = field(metadata=metadata(2))
-    t_pm_times_supported: int = field(metadata=metadata(2))
-    t_sw_time_supported: int = field(metadata=metadata(1))
-    tx_snr_capability: int = field(metadata=metadata(CS_SNR_SPEC))
-
-
-@HCI_SyncCommand.sync_command(
-    HCI_LE_CS_Read_Local_Supported_Capabilities_ReturnParameters
-)
-@dataclasses.dataclass
-class HCI_LE_CS_Read_Local_Supported_Capabilities_Command(
-    HCI_SyncCommand[HCI_LE_CS_Read_Local_Supported_Capabilities_ReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.8.130 LE CS Read Local Supported Capabilities command
-    '''
-
-
-# -----------------------------------------------------------------------------
 # Bluetooth 6.3 LE Extended Feature Set — CS Enhancements (V2 variant).
 # Adds the Inline PCT (IPT) timings and the 2M RTT sequence lengths after
 # tx_snr_capability. Opcode 0x20A5. See Bluetooth spec @ 7.8.130 for the
 # parameter list.
-# -----------------------------------------------------------------------------
-@dataclasses.dataclass
-class HCI_LE_CS_Read_Local_Supported_Capabilities_V2_ReturnParameters(
-    HCI_StatusReturnParameters
-):
-    num_config_supported: int = field(metadata=metadata(1))
-    max_consecutive_procedures_supported: int = field(metadata=metadata(2))
-    num_antennas_supported: int = field(metadata=metadata(1))
-    max_antenna_paths_supported: int = field(metadata=metadata(1))
-    roles_supported: int = field(metadata=metadata(1))
-    modes_supported: int = field(metadata=metadata(1))
-    rtt_capability: int = field(metadata=metadata(1))
-    rtt_aa_only_n: int = field(metadata=metadata(1))
-    rtt_sounding_n: int = field(metadata=metadata(1))
-    rtt_random_sequence_n: int = field(metadata=metadata(1))
-    nadm_sounding_capability: int = field(metadata=metadata(2))
-    nadm_random_capability: int = field(metadata=metadata(2))
-    cs_sync_phys_supported: int = field(metadata=metadata(CS_SYNC_PHY_SUPPORTED_SPEC))
-    subfeatures_supported: int = field(metadata=metadata(2))
-    t_ip1_times_supported: int = field(metadata=metadata(2))
-    t_ip2_times_supported: int = field(metadata=metadata(2))
-    t_fcs_times_supported: int = field(metadata=metadata(2))
-    t_pm_times_supported: int = field(metadata=metadata(2))
-    t_sw_time_supported: int = field(metadata=metadata(1))
-    tx_snr_capability: int = field(metadata=metadata(CS_SNR_SPEC))
-    # V2 tail.
-    t_ip2_ipt_times_supported: int = field(metadata=metadata(2))
-    t_sw_ipt_times_supported: int = field(metadata=metadata(1))
-    rtt_2m_aa_only_n: int = field(metadata=metadata(1))
-    rtt_2m_sounding_n: int = field(metadata=metadata(1))
-    rtt_2m_random_sequence_n: int = field(metadata=metadata(1))
-
-
-@HCI_SyncCommand.sync_command(
-    HCI_LE_CS_Read_Local_Supported_Capabilities_V2_ReturnParameters
-)
-@dataclasses.dataclass
-class HCI_LE_CS_Read_Local_Supported_Capabilities_V2_Command(
-    HCI_SyncCommand[HCI_LE_CS_Read_Local_Supported_Capabilities_V2_ReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.8.130 LE CS Read Local Supported Capabilities
-    command [v2] (opcode 0x20A5). Introduced with LE Extended Feature Set /
-    CS Enhancements to report Inline PCT (IPT) timing capabilities.
-    '''
 
 
 # -----------------------------------------------------------------------------
@@ -3031,40 +2876,6 @@ class HCI_LE_CS_Read_Remote_Supported_Capabilities_Command(HCI_AsyncCommand):
 
 
 # -----------------------------------------------------------------------------
-@HCI_SyncCommand.sync_command(HCI_StatusAndConnectionHandleReturnParameters)
-@dataclasses.dataclass
-class HCI_LE_CS_Write_Cached_Remote_Supported_Capabilities_Command(
-    HCI_SyncCommand[HCI_StatusAndConnectionHandleReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.8.132 LE CS Write Cached Remote Supported Capabilities
-    command
-    '''
-
-    connection_handle: int = field(metadata=metadata(2))
-    num_config_supported: int = field(metadata=metadata(1))
-    max_consecutive_procedures_supported: int = field(metadata=metadata(2))
-    num_antennas_supported: int = field(metadata=metadata(1))
-    max_antenna_paths_supported: int = field(metadata=metadata(1))
-    roles_supported: int = field(metadata=metadata(1))
-    modes_supported: int = field(metadata=metadata(1))
-    rtt_capability: int = field(metadata=metadata(1))
-    rtt_aa_only_n: int = field(metadata=metadata(1))
-    rtt_sounding_n: int = field(metadata=metadata(1))
-    rtt_random_sequence_n: int = field(metadata=metadata(1))
-    nadm_sounding_capability: int = field(metadata=metadata(2))
-    nadm_random_capability: int = field(metadata=metadata(2))
-    cs_sync_phys_supported: int = field(metadata=metadata(CS_SYNC_PHY_SUPPORTED_SPEC))
-    subfeatures_supported: int = field(metadata=metadata(2))
-    t_ip1_times_supported: int = field(metadata=metadata(2))
-    t_ip2_times_supported: int = field(metadata=metadata(2))
-    t_fcs_times_supported: int = field(metadata=metadata(2))
-    t_pm_times_supported: int = field(metadata=metadata(2))
-    t_sw_time_supported: int = field(metadata=metadata(1))
-    tx_snr_capability: int = field(metadata=metadata(CS_SNR_SPEC))
-
-
-# -----------------------------------------------------------------------------
 @HCI_Command.command
 @dataclasses.dataclass
 class HCI_LE_CS_Security_Enable_Command(HCI_AsyncCommand):
@@ -3076,22 +2887,6 @@ class HCI_LE_CS_Security_Enable_Command(HCI_AsyncCommand):
 
 
 # -----------------------------------------------------------------------------
-@HCI_SyncCommand.sync_command(HCI_StatusAndConnectionHandleReturnParameters)
-@dataclasses.dataclass
-class HCI_LE_CS_Set_Default_Settings_Command(
-    HCI_SyncCommand[HCI_StatusAndConnectionHandleReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.8.134 LE CS Security Enable command
-    '''
-
-    connection_handle: int = field(metadata=metadata(2))
-    role_enable: int = field(metadata=metadata(CS_ROLE_MASK_SPEC))
-    cs_sync_antenna_selection: int = field(metadata=metadata(1))
-    max_tx_power: int = field(metadata=metadata(1))
-
-
-# -----------------------------------------------------------------------------
 @HCI_Command.command
 @dataclasses.dataclass
 class HCI_LE_CS_Read_Remote_FAE_Table_Command(HCI_AsyncCommand):
@@ -3100,20 +2895,6 @@ class HCI_LE_CS_Read_Remote_FAE_Table_Command(HCI_AsyncCommand):
     '''
 
     connection_handle: int = field(metadata=metadata(2))
-
-
-# -----------------------------------------------------------------------------
-@HCI_SyncCommand.sync_command(HCI_StatusAndConnectionHandleReturnParameters)
-@dataclasses.dataclass
-class HCI_LE_CS_Write_Cached_Remote_FAE_Table_Command(
-    HCI_SyncCommand[HCI_StatusAndConnectionHandleReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.8.136  LE CS Write Cached Remote FAE Table command
-    '''
-
-    connection_handle: int = field(metadata=metadata(2))
-    remote_fae_table: bytes = field(metadata=metadata(72))
 
 
 # -----------------------------------------------------------------------------
@@ -3167,45 +2948,6 @@ class HCI_LE_CS_Remove_Config_Command(HCI_AsyncCommand):
 
 
 # -----------------------------------------------------------------------------
-@HCI_SyncCommand.sync_command(HCI_StatusReturnParameters)
-@dataclasses.dataclass
-class HCI_LE_CS_Set_Channel_Classification_Command(
-    HCI_SyncCommand[HCI_StatusReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.8.139 LE CS Set Channel Classification command
-    '''
-
-    channel_classification: bytes = field(metadata=metadata(10))
-
-
-# -----------------------------------------------------------------------------
-@HCI_SyncCommand.sync_command(HCI_StatusAndConnectionHandleReturnParameters)
-@dataclasses.dataclass
-class HCI_LE_CS_Set_Procedure_Parameters_Command(
-    HCI_SyncCommand[HCI_StatusAndConnectionHandleReturnParameters]
-):
-    '''
-    See Bluetooth spec @ 7.8.140 LE CS Set Procedure Parameters command
-    '''
-
-    connection_handle: int = field(metadata=metadata(2))
-    config_id: int = field(metadata=metadata(1))
-    max_procedure_len: int = field(metadata=metadata(2))
-    min_procedure_interval: int = field(metadata=metadata(2))
-    max_procedure_interval: int = field(metadata=metadata(2))
-    max_procedure_count: int = field(metadata=metadata(2))
-    min_subevent_len: int = field(metadata=metadata(3))
-    max_subevent_len: int = field(metadata=metadata(3))
-    tone_antenna_config_selection: int = field(metadata=metadata(1))
-    phy: int = field(metadata=metadata(1))
-    tx_power_delta: int = field(metadata=metadata(1))
-    preferred_peer_antenna: int = field(metadata=metadata(1))
-    snr_control_initiator: int = field(metadata=metadata(CS_SNR_SPEC))
-    snr_control_reflector: int = field(metadata=metadata(CS_SNR_SPEC))
-
-
-# -----------------------------------------------------------------------------
 @HCI_Command.command
 @dataclasses.dataclass
 class HCI_LE_CS_Procedure_Enable_Command(HCI_AsyncCommand):
@@ -3216,41 +2958,6 @@ class HCI_LE_CS_Procedure_Enable_Command(HCI_AsyncCommand):
     connection_handle: int = field(metadata=metadata(2))
     config_id: int = field(metadata=metadata(1))
     enable: int = field(metadata=metadata(1))
-
-
-# -----------------------------------------------------------------------------
-@HCI_SyncCommand.sync_command(HCI_StatusReturnParameters)
-@dataclasses.dataclass
-class HCI_LE_CS_Test_Command(HCI_SyncCommand[HCI_StatusReturnParameters]):
-    '''
-    See Bluetooth spec @ 7.8.142 LE CS Test command
-    '''
-
-    main_mode_type: int = field(metadata=metadata(1))
-    sub_mode_type: int = field(metadata=metadata(1))
-    main_mode_repetition: int = field(metadata=metadata(1))
-    mode_0_steps: int = field(metadata=metadata(1))
-    role: int = field(metadata=metadata(CS_ROLE_SPEC))
-    rtt_type: int = field(metadata=metadata(RTT_TYPE_SPEC))
-    cs_sync_phy: int = field(metadata=metadata(CS_SYNC_PHY_SPEC))
-    cs_sync_antenna_selection: int = field(metadata=metadata(1))
-    subevent_len: int = field(metadata=metadata(3))
-    subevent_interval: int = field(metadata=metadata(2))
-    max_num_subevents: int = field(metadata=metadata(1))
-    transmit_power_level: int = field(metadata=metadata(1))
-    t_ip1_time: int = field(metadata=metadata(1))
-    t_ip2_time: int = field(metadata=metadata(1))
-    t_fcs_time: int = field(metadata=metadata(1))
-    t_pm_time: int = field(metadata=metadata(1))
-    t_sw_time: int = field(metadata=metadata(1))
-    tone_antenna_config_selection: int = field(metadata=metadata(1))
-    reserved: int = field(metadata=metadata(1))
-    snr_control_initiator: int = field(metadata=metadata(CS_SNR_SPEC))
-    snr_control_reflector: int = field(metadata=metadata(CS_SNR_SPEC))
-    drbg_nonce: int = field(metadata=metadata(2))
-    channel_map_repetition: int = field(metadata=metadata(1))
-    override_config: int = field(metadata=metadata(2))
-    override_parameters_data: bytes = field(metadata=metadata("v"))
 
 
 # -----------------------------------------------------------------------------
