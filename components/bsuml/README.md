@@ -83,7 +83,7 @@ The guest reports its time with UPDATE before it notifies a device, so the world
 | `bsuml.timetravel.GuestDevices` | The protocol described above. |
 | `bsuml.timetravel.UML_TIMEOUT` | Wall-clock seconds a guest may take to connect or yield, 60 by default. |
 | `bsuml.vhost.VhostUserBackend(path, *, config=None)` | A vhost-user device backend with split virtqueues. `config` is the device's configuration space. |
-| `bsuml.vhost.VhostBuffer` | A popped virtqueue descriptor chain with `read()`, `write()`, `writable` and `capacity`. |
+| `bsuml.vhost.VhostBuffer` | A popped virtqueue descriptor chain with `read()`, `write()` and `capacity`. |
 
 ## Develop from source
 

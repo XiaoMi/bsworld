@@ -180,7 +180,7 @@ sequenceDiagram
 
 The command and event registries select classes by opcode, event code or subevent code. Unsupported commands and malformed parameters follow HCI error paths, including Command Status for asynchronous commands. The normal Host Number Of Completed Packets command has no success response. Event masks determine which optional notifications the Host sees. `HCI_Reset_Command` drops active Link Layer procedures and restores Host-facing state before its Command Complete. [HCI dispatch](../src/bscontroller/hci/controller.py) · [Reset handler](../src/bscontroller/hci/le.py)
 
-`HCI_Packet.from_bytes()` dispatches to command, event, ACL or ISO decoders. `HCI_Command`, `HCI_Event` and `HCI_Extended_Event` register schemas. `HCI_Object` and `HCI_Dataclass_Object` encode their fields, including `Address` values and feature masks. [HCI packet schemas](../src/bscontroller/hci/packets.py) · [Field encodings](../src/bscontroller/serialization.py) · [Address](../src/bscontroller/address.py)
+`HCI_Packet.from_bytes()` dispatches to command, event, ACL or ISO decoders. `HCI_Command`, `HCI_Event` and `HCI_Extended_Event` register schemas. `HCI_Object` and `HCI_Dataclass_Object` encode their fields, including `Address` values and feature masks. [HCI packet schemas](../src/bscontroller/hci/packets/) · [Field encodings](../src/bscontroller/serialization.py) · [Address](../src/bscontroller/address.py)
 
 `RadioBackend.supported_commands` lists implemented opcodes. `HCI_Command.command_classes` can also contain a codec for an opcode outside that allow-list. Use both to look up the packet class for a supported command. [Command support declaration](../src/bscontroller/hci/backend.py)
 
