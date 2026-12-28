@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import ast
 import inspect
+from pathlib import Path
 
 from bscontroller import hci
+from bscontroller.hci import packets
 
 
 def test_hci_exports_expected_symbols_without_internal_leaks():
@@ -68,6 +71,24 @@ def test_hci_exports_expected_symbols_without_internal_leaks():
     for name in hci.__all__:
         value = getattr(hci, name)
         assert not inspect.ismodule(value), f'{name} leaked a module'
+
+
+def test_hci_packet_submodules_define_static_all():
+    packets_dir = Path(packets.__file__).parent
+    for name in ('__init__', 'constants', 'codec', 'data', 'commands', 'events'):
+        tree = ast.parse((packets_dir / f'{name}.py').read_text())
+        all_nodes = [
+            node.value
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == '__all__'
+                for target in node.targets
+            )
+        ]
+        assert len(all_nodes) == 1, f'{name}.py must define a static __all__'
+        exported = ast.literal_eval(all_nodes[0])
+        assert isinstance(exported, list) and exported
 
 
 def test_hci_packet_registries_and_dispatch_round_trip():
