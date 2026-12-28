@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+import struct
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -287,7 +288,8 @@ async def test_guest_reports_a_calendar_socket_failure_once(
                 if value.startswith(prefix)
             )
             peer.connect(str(cwd / path))
-            peer.sendall(timetravel._MESSAGE.pack(timetravel._Op.WAIT, 1, 0))
+            # UML time-travel wire frame: op=WAIT(3), seq=1, time_ns=0.
+            peer.sendall(struct.pack("=IIQ", 3, 1, 0))
             return spawn(name, command, cwd=cwd, **options)
 
         monkeypatch.setattr(guest.processes, "spawn", connect_peer)

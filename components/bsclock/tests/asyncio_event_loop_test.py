@@ -781,3 +781,51 @@ def test_cross_thread_callback_waits_for_clock_advance():
             released.set()
             thread.join(5)
             assert not thread.is_alive()
+
+
+def test_dispatch_idle_work_subclass_contract():
+    """Subclasses override ``_dispatch_idle_work`` after delegating to super().
+
+    Purpose: Pin the cross-package extension contract used by downstream
+    subclasses (such as BSController): base idle waiters run before subclass
+    idle work, and returning True keeps simulation time at the current tick
+    without calling ``idle()``.
+    """
+    clock = Clock()
+    events = []
+
+    class SubclassLoop(AsyncioSimulationEventLoop):
+        def __init__(self):
+            super().__init__(clock, max_idle_step_us=1_000)
+            self.extra_work = []
+            self.idle_calls = []
+
+        def _dispatch_idle_work(self) -> bool:
+            if super()._dispatch_idle_work():
+                return True
+            if self.extra_work:
+                fn = self.extra_work.pop(0)
+                self.call_soon(fn)
+                return True
+            return False
+
+        def idle(self, timeout_us: int | None) -> None:
+            self.idle_calls.append((self.now_us, timeout_us))
+            super().idle(timeout_us)
+
+    with asyncio.Runner(loop_factory=SubclassLoop) as runner:
+        loop = runner.get_loop()
+
+        async def exercise():
+            waiter = loop.when_idle()
+            waiter.add_done_callback(lambda _: events.append(('waiter', loop.now_us)))
+            loop.extra_work.append(lambda: events.append(('subclass', loop.now_us)))
+            done = loop.create_future()
+            loop.call_at_us(500, lambda: done.set_result(loop.now_us))
+            assert await done == 500
+
+        runner.run(exercise())
+
+    assert events == [('waiter', 0), ('subclass', 0)]
+    assert loop.idle_calls == [(0, 500)]
+    assert clock.targets == [500]
