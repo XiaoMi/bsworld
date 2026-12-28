@@ -94,6 +94,7 @@ class TimeTravelScheduler:
     def _arm(self, *, immediate: bool = False) -> None:
         if self._turn_active or self._stopped or self.loop.is_closed():
             return
+        due_us: int | None
         if immediate:
             due_us = self.loop.now_us
         else:

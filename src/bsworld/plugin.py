@@ -26,6 +26,10 @@ import pytest_asyncio
 from .env import Env, resolve_run_identity
 from .topology import BluetoothTopology
 
+_OUT_DIR_KEY = pytest.StashKey[str]()
+_NOW_TAG_KEY = pytest.StashKey[str]()
+_RUN_UID_KEY = pytest.StashKey[str]()
+
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     import argparse
@@ -57,16 +61,16 @@ def pytest_configure(config: pytest.Config) -> None:
         base_dir, now_tag, uid = resolve_run_identity(
             out_dir=config.getoption("--out-dir", default=None)
         )
-    config._bsworld_out_dir = base_dir
-    config._bsworld_now_tag = now_tag
-    config._bsworld_run_uid = uid
+    config.stash[_OUT_DIR_KEY] = base_dir
+    config.stash[_NOW_TAG_KEY] = now_tag
+    config.stash[_RUN_UID_KEY] = uid
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node) -> None:  # xdist controller hook
-    node.workerinput["bsworld_out_dir"] = node.config._bsworld_out_dir
-    node.workerinput["bsworld_now_tag"] = node.config._bsworld_now_tag
-    node.workerinput["bsworld_run_uid"] = node.config._bsworld_run_uid
+    node.workerinput["bsworld_out_dir"] = node.config.stash[_OUT_DIR_KEY]
+    node.workerinput["bsworld_now_tag"] = node.config.stash[_NOW_TAG_KEY]
+    node.workerinput["bsworld_run_uid"] = node.config.stash[_RUN_UID_KEY]
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
@@ -74,9 +78,9 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         return
 
     out_dir = (
-        Path(session.config._bsworld_out_dir)
-        / session.config._bsworld_now_tag
-        / session.config._bsworld_run_uid
+        Path(session.config.stash[_OUT_DIR_KEY])
+        / session.config.stash[_NOW_TAG_KEY]
+        / session.config.stash[_RUN_UID_KEY]
     )
     tr = session.config.pluginmanager.get_plugin("terminalreporter")
     if tr is not None:
@@ -92,9 +96,9 @@ def bsworld_env(request: pytest.FixtureRequest) -> Env:
     """
     cfg = request.config
     return Env.detect(
-        out_dir=cfg._bsworld_out_dir,
-        now_tag=cfg._bsworld_now_tag,
-        run_uid=cfg._bsworld_run_uid,
+        out_dir=cfg.stash[_OUT_DIR_KEY],
+        now_tag=cfg.stash[_NOW_TAG_KEY],
+        run_uid=cfg.stash[_RUN_UID_KEY],
     )
 
 
