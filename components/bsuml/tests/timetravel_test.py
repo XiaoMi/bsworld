@@ -780,3 +780,49 @@ def test_connect_handshake_failure_releases_resources_on_close(tmp_path, loop) -
         calendar.close()
     assert calendar._conn is None
     assert calendar._loop is None
+
+
+def test_invalid_free_until_preserves_request_and_update_for_retry(
+    calendar, loop, guest, failures
+) -> None:
+    guest.send(_Op.REQUEST, 2_000)
+    guest.send(_Op.WAIT, _WAIT_FOREVER)
+    _connect(calendar, loop)
+    guest.acks(2)
+
+    for bad, exc_type in (
+        (1 << 64, ValueError),
+        (-1, ValueError),
+        (True, TypeError),
+        (3000.5, TypeError),
+    ):
+        with pytest.raises(exc_type):
+            calendar.resume(bad, _deadline())  # type: ignore[arg-type]
+    assert failures == []
+    assert not select.select([guest.sock], [], [], 0)[0]
+    assert calendar.request_ns == 2_000
+
+    # Valid retry on the preserved REQUEST succeeds and pauses at UPDATE 2_500.
+    guest.send(_Op.ACK)
+    guest.send(_Op.ACK)
+    update = guest.send(_Op.UPDATE, 2_500)
+    assert calendar.resume(3_000, _deadline()) == 2_500
+    assert guest.receive() == (_Op.FREE_UNTIL, 1, 3_000)
+    assert guest.receive() == (_Op.RUN, 2, 2_000)
+
+    for bad, exc_type in (
+        (1 << 64, ValueError),
+        (2_499, ValueError),
+        (True, TypeError),
+        (3000.5, TypeError),
+    ):
+        with pytest.raises(exc_type):
+            calendar.proceed(bad, _deadline())  # type: ignore[arg-type]
+    assert failures == []
+    assert not select.select([guest.sock], [], [], 0)[0]
+
+    # Valid retry on the preserved UPDATE succeeds.
+    wait = guest.send(_Op.WAIT, _WAIT_FOREVER)
+    assert calendar.proceed(3_000, _deadline()) is None
+    assert guest.acks(2) == [update, wait]
+    assert failures == []
