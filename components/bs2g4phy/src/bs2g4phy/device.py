@@ -125,6 +125,7 @@ class PhyConnection:
     def __init__(self, sim_dir: Path, dev_id: int, *, blocking: bool = False):
         self._transport = FifoTransport(sim_dir, dev_id, blocking=blocking)
         self._busy = False
+        self._request_owner: asyncio.Task[object] | None = None
         self._request_started = False
         self._handling_pause = False
         self._timeout = BSIM_IO_TIMEOUT_SECONDS
@@ -313,6 +314,7 @@ class PhyConnection:
         ):
             raise RuntimeError('nonblocking BabbleSim FIFO I/O needs a wall-clock loop')
         self._begin_request()
+        self._request_owner = asyncio.current_task()
         self._reevaluate = reevaluate
         self._recheck_us = recheck_us
         self._abort_us = NEVER
@@ -332,6 +334,7 @@ class PhyConnection:
             raise
         finally:
             self._busy = False
+            self._request_owner = None
             self._reevaluate = None
             self._recheck_us = NEVER
             self._abort_us = NEVER
@@ -427,8 +430,12 @@ class PhyConnection:
         return abort_us
 
     def _require_request(self) -> None:
-        if not self._busy:
+        if not self._busy or self._request_owner is None:
             raise RuntimeError('frame operations require an active request()')
+        if asyncio.current_task() is not self._request_owner:
+            raise RuntimeError(
+                'frame operations must run in the task that entered request()'
+            )
 
     async def transmit_frame(
         self,
