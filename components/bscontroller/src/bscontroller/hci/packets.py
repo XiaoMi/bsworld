@@ -6641,3 +6641,30 @@ class HCI_IsoDataPacket(HCI_Packet):
 
 
 # -----------------------------------------------------------------------------
+_PUBLIC_TYPES = (
+    'Address',
+    'AddressType',
+    'CodecID',
+    'CodingFormat',
+    'CsRole',
+    'CsRoleMask',
+    'CsSnr',
+    'CsSyncPhy',
+    'CsSyncPhySupported',
+    'CteType',
+    'InvalidIsoDataError',
+    'InvalidPacketError',
+    'LmpFeature',
+    'LmpFeatureMask',
+    'OwnAddressType',
+    'Phy',
+    'PhyBit',
+    'Role',
+    'RttType',
+    'SpecificationVersion',
+    'hci_command_op_code',
+)
+
+__all__ = sorted(
+    (*_PUBLIC_TYPES, *(name for name in globals() if name.startswith('HCI_')))
+)
