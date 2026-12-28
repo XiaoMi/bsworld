@@ -30,6 +30,7 @@ from bscontroller.linklayer.cis_parameters import (
     UnsupportedCisParameters,
     event_anchor,
 )
+from bscontroller.linklayer.cis_state import Cis, Setup
 from bscontroller.linklayer.features import LeFeatureMask
 from bscontroller.linklayer.frame_space import REQUEST as FRAME_SPACE_REQUEST
 from bscontroller.linklayer.procedure import (
@@ -42,7 +43,7 @@ from bscontroller.linklayer.procedure import (
 from bscontroller.linklayer.state import Role
 
 if TYPE_CHECKING:
-    from bscontroller.linklayer.cig import CigManager, Cis
+    from bscontroller.linklayer.cig import CigManager
     from bscontroller.linklayer.connection import Connection
 
 SUCCESS = ErrorCode.SUCCESS
@@ -63,8 +64,6 @@ class CisSetupProcedure:
         self._manager = manager
 
     def create_cis(self, pairs: tuple[tuple[int, int], ...]) -> int:
-        from bscontroller.linklayer.cig import Setup
-
         manager = self._manager
         if not manager.host_supports_cis():
             return DISALLOWED
@@ -104,8 +103,6 @@ class CisSetupProcedure:
         return SUCCESS
 
     def accept_cis(self, handle: int) -> int:
-        from bscontroller.linklayer.cig import Setup
-
         manager = self._manager
         stream = manager.streams.get(handle)
         if stream is None:
@@ -117,8 +114,6 @@ class CisSetupProcedure:
         return SUCCESS
 
     def reject_cis(self, handle: int, reason: int) -> int:
-        from bscontroller.linklayer.cig import Setup
-
         manager = self._manager
         stream = manager.streams.get(handle)
         if stream is None:
@@ -130,8 +125,6 @@ class CisSetupProcedure:
         return SUCCESS
 
     def disconnect(self, handle: int, reason: int) -> int:
-        from bscontroller.linklayer.cig import Setup
-
         stream = self._manager.streams.get(handle)
         if stream is None:
             return UNKNOWN
@@ -164,8 +157,6 @@ class CisSetupProcedure:
         return SUCCESS
 
     def _queue_termination(self, stream: Cis, payload: bytes) -> None:
-        from bscontroller.linklayer.cig import Setup
-
         # A deferred request must still own this incarnation of the CIS.
         if stream.termination is not payload or stream.stage != Setup.ACTIVE:
             return
@@ -197,8 +188,6 @@ class CisSetupProcedure:
         )
 
     def busy(self, connection: Connection) -> bool:
-        from bscontroller.linklayer.cig import Setup
-
         return any(
             stream.connection is connection
             and (stream.setup_pending or stream.stage == Setup.TERMINATING)
@@ -206,8 +195,6 @@ class CisSetupProcedure:
         )
 
     def _schedule_creation(self, stream: Cis, procedure: ProcedureContext) -> None:
-        from bscontroller.linklayer.cig import Setup
-
         manager = self._manager
         connection = stream.connection
 
@@ -264,8 +251,6 @@ class CisSetupProcedure:
         )
 
     def _respond(self, stream: Cis) -> None:
-        from bscontroller.linklayer.cig import Setup
-
         connection = stream.connection
         try:
             stream.window = future_window(stream, stream.window)
@@ -282,8 +267,6 @@ class CisSetupProcedure:
         )
 
     def _request(self, connection: Connection, payload: bytes) -> None:
-        from bscontroller.linklayer.cig import Cis, Setup
-
         manager = self._manager
         if not manager.host_supports_cis():
             connection.controls.reject(Opcode.LL_CIS_REQ, REMOTE_UNSUPPORTED)
@@ -362,8 +345,6 @@ class CisSetupProcedure:
             )
 
     def _response(self, stream: Cis, payload: bytes) -> None:
-        from bscontroller.linklayer.cig import Setup
-
         manager = self._manager
         connection, params = stream.connection, stream.parameters
         if stream.cancellation:
@@ -436,8 +417,6 @@ class CisSetupProcedure:
         manager.activate(stream)
 
     def control(self, connection: Connection, payload: bytes) -> bool:
-        from bscontroller.linklayer.cig import Setup
-
         manager = self._manager
         opcode = payload[0]
         if (
@@ -489,8 +468,6 @@ class CisSetupProcedure:
         return self._receive_setup(stream, payload)
 
     def _receive_setup(self, stream: Cis, payload: bytes) -> bool:
-        from bscontroller.linklayer.cig import Setup
-
         opcode = payload[0]
         if (
             opcode == Opcode.LL_CIS_RSP
@@ -524,8 +501,6 @@ class CisSetupProcedure:
 
     def _frame_space_collides(self, connection: Connection) -> bool:
         """Central wins a collision with a Peripheral Frame Space Update (5.3)."""
-        from bscontroller.linklayer.cig import Setup
-
         for stream in self._manager.streams.values():
             if stream.connection is not connection or stream.reported:
                 continue
@@ -542,15 +517,11 @@ class CisSetupProcedure:
         return False
 
     def _setup_sent(self, stream: Cis, payload: bytes) -> None:
-        from bscontroller.linklayer.cig import Setup
-
         if payload[0] == Opcode.LL_CIS_IND and stream.stage == Setup.INDICATION:
             # The Central creates the CIS on transmission (Core 6.B.5.1.15).
             self._manager.activate(stream)
 
     def _setup_acknowledged(self, stream: Cis, payload: bytes) -> None:
-        from bscontroller.linklayer.cig import Setup
-
         if payload[0] == Opcode.LL_CIS_IND and stream.stage == Setup.ACTIVE:
             stream.event.start_supervision()
             if stream.reported:
@@ -564,8 +535,6 @@ class CisSetupProcedure:
 
     @staticmethod
     def cancel_before_send(stream: Cis) -> bool:
-        from bscontroller.linklayer.cig import Setup
-
         if stream.stage == Setup.QUEUED:
             return True
         if stream.stage != Setup.REQUEST:

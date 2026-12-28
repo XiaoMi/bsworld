@@ -22,8 +22,8 @@ from bscontroller.linklayer.scheduler import RadioReservation, first_radio_gap
 from bscontroller.linklayer.timing import fixed_time, split_fixed_time
 
 if TYPE_CHECKING:
-    from bscontroller.linklayer.cig import Cig, Cis
     from bscontroller.linklayer.cis import CisEventParameters
+    from bscontroller.linklayer.cis_state import Cig, Cis
     from bscontroller.linklayer.connection import Connection
 
 

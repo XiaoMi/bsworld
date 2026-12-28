@@ -9,25 +9,23 @@ termination exchanges live in ``CisSetupProcedure``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
-from enum import Enum, auto
+from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
 
 from bscontroller.errors import ErrorCode
 from bscontroller.linklayer import ControlOpcode as Opcode
 from bscontroller.linklayer.api import CigConfig, CisEstablished
-from bscontroller.linklayer.cis import CisEvent, CisEventParameters
+from bscontroller.linklayer.cis import CisEvent
 from bscontroller.linklayer.cis_parameters import (
     ISO_INTERVAL_UNIT_US,
-    CisIndication,
-    CisWindow,
     UnsupportedCisParameters,
     event_distance,
     plan_cig,
     valid_cis_supervision_timeout,
 )
 from bscontroller.linklayer.cis_setup import CisSetupProcedure
+from bscontroller.linklayer.cis_state import Cig, Cis, Setup
 from bscontroller.linklayer.resource import PendingOperation
 from bscontroller.linklayer.scheduler import RadioPriority, RadioReservation
 from bscontroller.radio.base import wait_until_us
@@ -36,10 +34,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from bscontroller.linklayer.connection import Connection
-    from bscontroller.linklayer.connection_event import Outbound
     from bscontroller.linklayer.iso import IsoDataPaths
     from bscontroller.linklayer.listener import ConnectedIsoListener
-    from bscontroller.linklayer.procedure import ProcedureContext
     from bscontroller.radio.base import Radio
 
 SUCCESS = ErrorCode.SUCCESS
@@ -52,79 +48,6 @@ CANCELLED = ErrorCode.OPERATION_CANCELLED_BY_HOST_ERROR
 LOCAL_TERMINATED = ErrorCode.CONNECTION_TERMINATED_BY_LOCAL_HOST_ERROR
 
 MAX_CIS_PER_CIG = 31
-
-
-class Setup(Enum):
-    CONFIGURED = auto()
-    QUEUED = auto()
-    REQUEST = auto()
-    HOST = auto()
-    RESPONSE = auto()
-    INDICATION = auto()
-    ACTIVE = auto()
-    TERMINATING = auto()
-
-
-@dataclass
-class Cis:
-    handle: int
-    cig_id: int
-    cis_id: int
-    parameters: CisEventParameters
-    connection: Connection | None = None
-    central: bool = True
-    stage: Setup = Setup.CONFIGURED
-    window: CisWindow | None = None
-    event: CisEvent | None = None
-    setup_deadline_us: int | None = None
-    procedure: ProcedureContext | None = None
-    reported: bool = False
-    cancellation: bool = False
-    termination: bytes | None = None
-    failure: int | None = None
-    indication: CisIndication | None = None
-    queued_setup: Outbound | None = None
-    queued_termination: Outbound | None = None
-
-    @property
-    def setup_pending(self) -> bool:
-        if self.stage == Setup.ACTIVE:
-            # The initiator waits for establishment before starting another LLCP
-            # (6.B.5.1.15). A Peripheral that received LL_CIS_IND can already
-            # route the next ACL setup exchange to a different CIS.
-            return self.central and (
-                not self.reported or self.event.awaiting_indication_ack
-            )
-        return self.stage in (
-            Setup.REQUEST,
-            Setup.HOST,
-            Setup.RESPONSE,
-            Setup.INDICATION,
-        )
-
-
-@dataclass
-class Cig:
-    config: CigConfig
-    streams: dict[int, Cis] = field(default_factory=dict)
-    started: bool = False
-
-    @property
-    def reference_event(self) -> CisEvent | None:
-        return next(
-            (
-                stream.event
-                for stream in self.streams.values()
-                if stream.event is not None
-            ),
-            None,
-        )
-
-    @property
-    def spans_acls(self) -> bool:
-        connections = {stream.connection for stream in self.streams.values()}
-        connections.discard(None)
-        return len(connections) > 1
 
 
 class CigManager:
