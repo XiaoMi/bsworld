@@ -239,7 +239,7 @@ class RadioBackend:
         if self._link is not None:
             raise ValueError('a backend belongs to one Controller')
         procedures = LeControllerProcedures(controller)
-        notifications = NotificationAdapter(procedures)
+        notifications = NotificationAdapter(procedures.events)
         link = RadioLink(
             self.radio,
             notifications,

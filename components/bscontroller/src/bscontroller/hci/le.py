@@ -4,6 +4,11 @@
 
 """LE HCI entry point and reset/command-family boundaries."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
 from bscontroller import hci
 from bscontroller.hci import (
     HCI_EVENT_MASK_DEFAULT,
@@ -11,12 +16,20 @@ from bscontroller.hci import (
 )
 from bscontroller.hci.advertising import LeAdvertisingCommands
 from bscontroller.hci.connection import LeConnectionCommands
-from bscontroller.hci.context import SUCCESS
+from bscontroller.hci.context import SUCCESS, LeControllerContext
+from bscontroller.hci.events import LeControllerEvents
 from bscontroller.hci.iso import LeIsoCommands
 from bscontroller.hci.power_control import LePowerControlCommands
 from bscontroller.hci.privacy import LePrivacyCommands
 from bscontroller.hci.records import LegacyAdvertiser
 from bscontroller.hci.scanning import LeScanningCommands
+
+if TYPE_CHECKING:
+    from bscontroller.hci.acl_events import AclEventReporter
+    from bscontroller.hci.controller import Controller
+    from bscontroller.hci.iso_events import IsoEventReporter
+    from bscontroller.hci.scan_events import ScanEventReporter
+    from bscontroller.linklayer.service import LinkLayerService
 
 # Core Vol 4, Part E, 3.1.1: one advertising command family per reset.
 LEGACY_ADVERTISING_COMMANDS = frozenset(
@@ -69,15 +82,58 @@ EXTENDED_ADVERTISING_COMMANDS = frozenset(
 )
 
 
-class LeControllerProcedures(
-    LeAdvertisingCommands,
-    LeScanningCommands,
-    LeConnectionCommands,
-    LePrivacyCommands,
-    LeIsoCommands,
-    LePowerControlCommands,
-):
-    """One command endpoint, grouped by the LE procedures each command configures."""
+class LeControllerProcedures:
+    """Compose LE command handler groups and Link Layer event reporting."""
+
+    def __init__(self, controller: Controller):
+        self.controller = controller
+        self.context = LeControllerContext(controller)
+        self.events = LeControllerEvents(self.context)
+        self.advertising = LeAdvertisingCommands(self.context)
+        self.scanning = LeScanningCommands(self.context)
+        self.connection = LeConnectionCommands(self.context)
+        self.privacy = LePrivacyCommands(self.context)
+        self.iso = LeIsoCommands(self.context)
+        self.power_control = LePowerControlCommands(self.context)
+        self.extended_commands: bool | None = None
+        self._handlers: dict[str, Callable] = {}
+        for group in (
+            self,
+            self.advertising,
+            self.scanning,
+            self.connection,
+            self.privacy,
+            self.iso,
+            self.power_control,
+        ):
+            for name in dir(group):
+                if name.startswith('on_hci_') and name.endswith('_command'):
+                    if name in self._handlers:
+                        raise RuntimeError(f'duplicate HCI command handler {name}')
+                    self._handlers[name] = getattr(group, name)
+
+    @property
+    def ll(self) -> LinkLayerService:
+        return self.context.ll
+
+    @ll.setter
+    def ll(self, service: LinkLayerService) -> None:
+        self.context.ll = service
+
+    @property
+    def acl_events(self) -> AclEventReporter:
+        return self.context.acl_events
+
+    @property
+    def scan_events(self) -> ScanEventReporter:
+        return self.context.scan_events
+
+    @property
+    def iso_events(self) -> IsoEventReporter:
+        return self.context.iso_events
+
+    def command_handler(self, name: str) -> Callable | None:
+        return self._handlers.get(name)
 
     def command_allowed(self, opcode: int) -> bool:
         if opcode in LEGACY_ADVERTISING_COMMANDS:
@@ -90,6 +146,12 @@ class LeControllerProcedures(
             self.extended_commands = extended
         return self.extended_commands == extended
 
+    def on_hci_acl_data_packet(self, packet: hci.HCI_AclDataPacket) -> None:
+        self.connection.on_hci_acl_data_packet(packet)
+
+    def on_iso_packet(self, packet: hci.HCI_IsoDataPacket) -> None:
+        self.iso_events.on_iso_packet(packet)
+
     def on_hci_reset_command(self, command):
         '''
         See Bluetooth spec Vol 4, Part E - 7.3.2 Reset Command
@@ -100,15 +162,15 @@ class LeControllerProcedures(
         self.acl_events.reset()
         self.iso_events.reset()
         self.scan_events.reset()
+        self.advertising.reset()
+        self.connection.reset()
         self.controller.advertising_sets.clear()
-        self.fragments.clear()
         # Recreate the record to restore parameters as well as payload/enabled state.
         self.controller.le_legacy_advertiser = LegacyAdvertiser(self.controller)
         self.controller.event_mask = HCI_EVENT_MASK_DEFAULT
         self.controller.event_mask_page_2 = 0
         self.controller.le_event_mask = HCI_LE_EVENT_MASK_DEFAULT
         self.extended_commands = None
-        self._p256_private_key = None
         return hci.HCI_StatusReturnParameters(SUCCESS)
 
     def on_hci_le_set_random_address_command(self, command):

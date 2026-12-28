@@ -187,7 +187,7 @@ def test_hci_scan_configuration_is_a_detached_view(controller):
     """
     commands = controller.le_procedures
     commands.ll.discovery.enable_scanning(True)
-    view = commands.scan_parameters
+    view = commands.scanning.scan_parameters
     with pytest.raises(FrozenInstanceError):
         view.start_us = 123456
     with pytest.raises(FrozenInstanceError):

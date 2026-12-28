@@ -8,10 +8,10 @@ exclusion and private-address clocks belong to the LL service.
 """
 
 from bscontroller import hci
-from bscontroller.hci.context import INVALID, LeControllerContext
+from bscontroller.hci.context import INVALID, CommandHandlerGroup
 
 
-class LePrivacyCommands(LeControllerContext):
+class LePrivacyCommands(CommandHandlerGroup):
     def _identity(self, command):
         """Decode the identity address/type used as the LL resolving-list key."""
         return hci.Address(

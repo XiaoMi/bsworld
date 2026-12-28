@@ -32,7 +32,7 @@ from bscontroller.hci.context import (
     INVALID,
     SUCCESS,
     UNSUPPORTED,
-    LeControllerContext,
+    CommandHandlerGroup,
 )
 from bscontroller.linklayer import PDU_ADV_ADDRESS_SIZE, PDU_ADV_ADI_SID_MAX
 from bscontroller.linklayer.api import (
@@ -84,7 +84,7 @@ class TransferMode(enum.IntEnum):
     DUPLICATES_FILTERED = 0x03
 
 
-class LeScanningCommands(LeControllerContext):
+class LeScanningCommands(CommandHandlerGroup):
     def on_hci_le_set_decision_instructions_command(self, command):
         """Set reception decision tests (Core Vol 4, Part E, 7.8.145).
 
@@ -482,7 +482,7 @@ class LeScanningCommands(LeControllerContext):
         sync = self.ll.discovery.cancel_synchronizing()
         if sync is None:
             return hci.HCI_StatusReturnParameters(DISALLOWED)
-        self.on_sync_established(
+        self.scan_events.on_sync_established(
             sync,
             hci.HCI_ErrorCode.OPERATION_CANCELLED_BY_HOST_ERROR,
         )

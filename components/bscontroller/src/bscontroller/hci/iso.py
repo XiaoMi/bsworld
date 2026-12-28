@@ -4,7 +4,7 @@
 """CIG, BIG and ISO commands and Host data input (Core Vol 4, Part E)."""
 
 from bscontroller import hci
-from bscontroller.hci.context import SUCCESS, LeControllerContext
+from bscontroller.hci.context import SUCCESS, CommandHandlerGroup
 from bscontroller.linklayer.api import (
     BigConfig,
     BigSyncConfig,
@@ -14,7 +14,7 @@ from bscontroller.linklayer.api import (
 )
 
 
-class LeIsoCommands(LeControllerContext):
+class LeIsoCommands(CommandHandlerGroup):
     def on_hci_le_read_buffer_size_v2_command(self, command):
         config = self.controller.config
         return hci.HCI_LE_Read_Buffer_Size_V2_ReturnParameters(

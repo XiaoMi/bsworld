@@ -169,8 +169,8 @@ class Controller:
 
     def on_hci_command_packet(self, command: hci.HCI_Command) -> None:
         handler_name = f'on_{command.name.lower()}'
-        handler = getattr(
-            self.le_procedures, handler_name, getattr(self, handler_name, None)
+        handler = self.le_procedures.command_handler(handler_name) or getattr(
+            self, handler_name, None
         )
         asynchronous = isinstance(command, hci.HCI_AsyncCommand)
         events = []

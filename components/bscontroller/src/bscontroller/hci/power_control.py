@@ -4,10 +4,10 @@
 """HCI commands for LE transmit power and path loss reporting."""
 
 from bscontroller import hci
-from bscontroller.hci.context import SUCCESS, LeControllerContext
+from bscontroller.hci.context import SUCCESS, CommandHandlerGroup
 
 
-class LePowerControlCommands(LeControllerContext):
+class LePowerControlCommands(CommandHandlerGroup):
     def on_hci_le_read_rf_path_compensation_command(self, _command):
         """Read antenna path gains in 0.1 dB (Core Vol 4, Part E, 7.8.75)."""
         tx, rx = self.ll.read_rf_path_compensation()
