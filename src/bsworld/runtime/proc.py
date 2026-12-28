@@ -35,8 +35,7 @@ SignalHandler = Callable[[int, FrameType | None], Any] | int | None
 
 _HANDLED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 _signal_lock = RLock()
-_signal_stack: list[tuple[ProcessManager, SignalHandler]] = []
-_original_signal_handlers: dict[signal.Signals, SignalHandler] = {}
+_signal_managers: list[ProcessManager] = []
 
 
 @dataclass
@@ -192,10 +191,7 @@ class ProcessManager:
                 raise SystemExit(128 + signum)
 
             self._signal_handler = _handler
-            if not _signal_stack:
-                for sig in _HANDLED_SIGNALS:
-                    _original_signal_handlers[sig] = signal.getsignal(sig)
-            _signal_stack.append((self, _handler))
+            _signal_managers.append(self)
             for sig in _HANDLED_SIGNALS:
                 self._previous_signal_handlers[sig] = signal.getsignal(sig)
                 signal.signal(sig, _handler)
@@ -205,23 +201,16 @@ class ProcessManager:
             if not self._signals_installed:
                 return
             handler = self._signal_handler
-            _signal_stack[:] = [
-                entry for entry in _signal_stack if entry[0] is not self
-            ]
-            replacement: SignalHandler | None = (
-                _signal_stack[-1][1] if _signal_stack else None
-            )
+            _signal_managers[:] = [m for m in _signal_managers if m is not self]
             for sig in _HANDLED_SIGNALS:
+                prev = self._previous_signal_handlers.get(sig)
                 if signal.getsignal(sig) is handler:
-                    target = (
-                        replacement
-                        if replacement is not None
-                        else _original_signal_handlers.get(sig)
-                    )
-                    if target is not None:
-                        signal.signal(sig, target)
-            if not _signal_stack:
-                _original_signal_handlers.clear()
+                    if prev is not None:
+                        signal.signal(sig, prev)
+                else:
+                    for manager in _signal_managers:
+                        if manager._previous_signal_handlers.get(sig) is handler:
+                            manager._previous_signal_handlers[sig] = prev
             self._previous_signal_handlers.clear()
             self._signal_handler = None
             self._signals_installed = False
