@@ -778,3 +778,15 @@ def simulation_directory(sim_id: str, *, root: Path | None = None) -> Path:
     if not sim_id or Path(sim_id).name != sim_id or sim_id in ('.', '..'):
         raise ValueError('simulation id must be a nonempty path component')
     return (simulation_root() if root is None else root) / sim_id
+
+
+__all__ = [
+    'AbortReevaluation',
+    'PhyConnection',
+    'PhyEndpoint',
+    'Reception',
+    'device_lock_path',
+    'frequency_offset',
+    'simulation_directory',
+    'simulation_root',
+]

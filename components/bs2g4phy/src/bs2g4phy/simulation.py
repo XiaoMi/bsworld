@@ -201,3 +201,6 @@ class PhySimulation:
     def __exit__(self, exc_type, exc, traceback) -> None:
         self._phy = None
         self._resources.__exit__(exc_type, exc, traceback)
+
+
+__all__ = ['PhySimulation']
