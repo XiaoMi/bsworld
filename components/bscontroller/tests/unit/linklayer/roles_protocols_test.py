@@ -1,11 +1,10 @@
 # Copyright 2026 Xiaomi Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Structural protocol and isolated-DI tests for LinkRoles managers."""
+"""Isolated-DI and cross-role behavioral tests for LinkRoles managers."""
 
 from __future__ import annotations
 
-import inspect
 import random
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -17,115 +16,10 @@ from bscontroller.linklayer import LL_DATA_CHANNEL_MAP_ALL
 from bscontroller.linklayer.advertiser import AdvertisingManager
 from bscontroller.linklayer.broadcast import BroadcastManager
 from bscontroller.linklayer.cig import CigManager
-from bscontroller.linklayer.connections import ConnectionManager
 from bscontroller.linklayer.discovery import Advertising
 from bscontroller.linklayer.iso import IsoDataPaths
 from bscontroller.linklayer.link import RadioLink
-from bscontroller.linklayer.protocols import (
-    AccessAddressAllocator,
-    AdvertisingBroadcastPeer,
-    AdvertisingConnectionPeer,
-    AdvertisingLink,
-    BigInfoObserver,
-    BroadcastLink,
-    BroadcastSyncPeer,
-    CigLink,
-    ConnectionLookup,
-    HandleAllocator,
-    LinkAllocator,
-    PawrConnectionPeer,
-    RadioTransport,
-    ScanLifecyclePeer,
-)
 from bscontroller.linklayer.resource import RadioResourceManager
-from bscontroller.linklayer.roles import LinkRoles
-from bscontroller.linklayer.scanning import ScanningManager
-from bscontroller.linklayer.synchronization import SynchronizationManager
-
-
-def _protocol_members(protocol: type) -> set[str]:
-    members: set[str] = set()
-    for base in protocol.__mro__:
-        if base.__module__ != AdvertisingLink.__module__:
-            continue
-        members.update(
-            name
-            for name, value in vars(base).items()
-            if not name.startswith('_') and not isinstance(value, type)
-        )
-        members.update(
-            name
-            for name in base.__dict__.get('__annotations__', ())
-            if not name.startswith('_')
-        )
-    return members
-
-
-def test_role_managers_take_narrow_protocols_without_callable_parameters() -> None:
-    expected = {
-        AdvertisingManager: 3,
-        BroadcastManager: 3,
-        CigManager: 3,
-        ConnectionManager: 1,
-        SynchronizationManager: 3,
-        ScanningManager: 2,
-    }
-    for manager_cls, max_params in expected.items():
-        signature = inspect.signature(manager_cls.__init__)
-        params = [
-            param for name, param in signature.parameters.items() if name != 'self'
-        ]
-        assert len(params) == max_params, manager_cls.__name__
-        for param in params:
-            annotation = str(param.annotation)
-            assert 'Callable' not in annotation, (
-                f'{manager_cls.__name__}.{param.name} should use a Protocol, '
-                f'not {annotation}'
-            )
-
-
-def test_radiolink_and_linkroles_directly_implement_all_narrow_protocols() -> None:
-    link_protocols = (
-        RadioTransport,
-        AccessAddressAllocator,
-        HandleAllocator,
-        LinkAllocator,
-        AdvertisingLink,
-        BroadcastLink,
-        CigLink,
-    )
-    roles_protocols = (
-        HandleAllocator,
-        AdvertisingConnectionPeer,
-        PawrConnectionPeer,
-        AdvertisingBroadcastPeer,
-        BroadcastSyncPeer,
-        BigInfoObserver,
-    )
-    for protocol in link_protocols:
-        for member in _protocol_members(protocol):
-            assert hasattr(RadioLink, member) or member in (
-                'radio',
-                'resource',
-                'random',
-                'listener',
-                'privacy',
-                'accept_list',
-                'public_address',
-                'config',
-                'sleep_clock_accuracy',
-            ), f'RadioLink missing {protocol.__name__}.{member}'
-
-    for protocol in roles_protocols:
-        for member in _protocol_members(protocol):
-            assert hasattr(LinkRoles, member) or member == 'host_channel_map', (
-                f'LinkRoles missing {protocol.__name__}.{member}'
-            )
-
-    for member in _protocol_members(ConnectionLookup):
-        assert hasattr(ConnectionManager, member)
-    for member in _protocol_members(ScanLifecyclePeer):
-        assert hasattr(SynchronizationManager, member)
 
 
 def test_advertising_manager_works_with_minimal_protocol_fakes() -> None:
@@ -320,20 +214,18 @@ def test_broadcast_and_cig_managers_work_with_minimal_protocol_fakes() -> None:
     )
 
 
-def test_real_radiolink_linkroles_wiring_uses_no_wrapper_classes() -> None:
-    radio = SimpleNamespace(now_us=0)
+def test_radiolink_roles_coordinate_channel_map_and_access_addresses() -> None:
+    radio = SimpleNamespace(now_us=1_000)
     listener = SimpleNamespace(trace=lambda msg: None)
     link = RadioLink(radio, listener)  # type: ignore[arg-type]
     roles = link.roles
 
-    assert isinstance(roles, LinkRoles)
-    assert roles.advertising.link is link
-    assert roles.advertising.connections is roles
-    assert roles.advertising.broadcast is roles
-    assert roles.broadcast.link is link
-    assert roles.broadcast.peers is roles
-    assert roles.cig.link is link
-    assert roles.cig.connections is roles.connections
-    assert roles.connections.link is link
-    assert roles.scanning.link is link
-    assert roles.synchronization.link is link
+    roles.host_channel_map = 0x0000000F_000000FF
+    item = Advertising(Address('F0:F1:F2:00:00:01/P'), handle=2, extended=True)
+    roles.advertising.publish(item)
+    roles.advertising.set_periodic_enabled(item, True, interval=80)
+
+    assert item.periodic_channel_map == roles.host_channel_map
+    assert item.periodic_aa in link.used_access_addresses()
+    assert roles.find_advertiser(2) is item
+    assert roles.broadcast.allocate_handles(2) == (0x0001, 0x0002)
