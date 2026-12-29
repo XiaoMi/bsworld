@@ -18,10 +18,6 @@ from .interference import InterferenceSource, interference_binary, interference_
 from .process import PhyProcess, device_lock_paths, missing_outputs, phy_ready_path
 from .protocol import BSIM_CONNECT_RETRY_SECONDS, BSIM_CONNECT_TIMEOUT_SECONDS
 
-# Grace window to confirm the PHY moved past a zero-exit interference process
-# rather than leaving its registration FIFOs open and blocked.
-_CLEAN_EXIT_CONFIRM_SECONDS = 0.05
-
 
 class PhySimulation:
     """Allocate device IDs in registration order and own the native processes.
@@ -164,62 +160,33 @@ class PhySimulation:
         """Block until every participant has registered with the PHY.
 
         Start your participants first, from other threads if they connect
-        concurrently: the PHY opens their FIFOs in device ID order. Raises
-        RuntimeError if the PHY or an interference process exits before
-        registration is confirmed.
+        concurrently: the PHY opens their FIFOs in device ID order. A short
+        native interference run may finish and release its lock before this
+        call. Report a failed process even if its lock was already observed.
         """
-        locks = device_lock_paths(self.state_dir, self._device_count)
+        pending = dict(enumerate(device_lock_paths(self.state_dir, self._device_count)))
         deadline = time.monotonic() + BSIM_CONNECT_TIMEOUT_SECONDS
-        registered: set[int] = set()
-        exited_clean_since: dict[int, float] = {}
         while True:
             self._require_phy('device registration')
-            now = time.monotonic()
-            for dev_id in range(self._device_count):
-                if dev_id in registered:
-                    continue
-                proc_info = self._interference_processes.get(dev_id)
-                rc = proc_info[0].poll() if proc_info is not None else None
-                if rc is not None and rc != 0:
-                    assert proc_info is not None
-                    raise RuntimeError(
-                        f'BabbleSim interference device {dev_id} exited with '
-                        f'status {rc} before device registration. See {proc_info[1]}'
-                    )
-                if locks[dev_id].exists():
-                    registered.add(dev_id)
-                    exited_clean_since.pop(dev_id, None)
-                    continue
+            for dev_id, (child, log_path) in self._interference_processes.items():
+                rc = child.poll()
                 if rc is None:
                     continue
-                assert proc_info is not None
-                if self._device_fifos_exist(dev_id):
+                # The supported native sources connect before normal completion
+                # and remove their FIFOs on disconnect. Other IDs can publish
+                # their locks and FIFOs before the PHY reaches this device.
+                if rc != 0 or self._device_fifos_exist(dev_id):
                     raise RuntimeError(
                         f'BabbleSim interference device {dev_id} exited with '
-                        f'status 0 before device registration. See {proc_info[1]}'
+                        f'status {rc} during device registration. See {log_path}'
                     )
-                # The PHY opens FIFOs in ascending ID order: any later device
-                # showing a lock or FIFO proves the PHY already moved past dev_id.
-                if any(
-                    locks[later].exists() or self._device_fifos_exist(later)
-                    for later in range(dev_id + 1, self._device_count)
-                ):
-                    registered.add(dev_id)
-                    continue
-                first_seen = exited_clean_since.setdefault(dev_id, now)
-                if (
-                    all(prev in registered for prev in range(dev_id))
-                    and now - first_seen >= _CLEAN_EXIT_CONFIRM_SECONDS
-                ):
-                    registered.add(dev_id)
-            if len(registered) == self._device_count:
+                pending.pop(dev_id, None)
+
+            pending = {i: lock for i, lock in pending.items() if not lock.exists()}
+            if not pending:
                 return
-            if now >= deadline:
-                missing = [
-                    locks[dev_id]
-                    for dev_id in range(self._device_count)
-                    if dev_id not in registered
-                ]
+            if time.monotonic() >= deadline:
+                missing = list(pending.values())
                 raise TimeoutError(
                     f'timed out waiting for device registration: {missing}'
                 )
