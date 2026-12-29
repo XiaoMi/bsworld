@@ -65,7 +65,7 @@ The calendar never runs the guest on its own: your code decides when it runs, wh
 | `deliver_guest_input(deadline)` | Publish input to the waiting guest, settle due interrupts and rearm device watches. |
 | `has_guest_input` | The guest is waiting and a device has input queued for it. |
 | `devices_changed()` | Notify `on_ready` of newly queued input when the guest is waiting. |
-| `close()` | Disconnect the guest. Afterwards it is never due. |
+| `close()` | Disconnect the guest. Afterwards it is never due; a `TimeTravelCalendar` is single-use, so create a new instance for another guest session. |
 
 `on_ready` reports device work. Call `service_guest_output()` while the guest waits, then let handlers process that output. Call `deliver_guest_input()` to publish any input they queued and rearm device watches. While the calendar waits for interrupt acknowledgments, it services the notification descriptors and answers time-travel messages on the clock socket. Use the resulting `request_ns` to decide whether to `resume()` the guest at the current time. Use `next_ns` to schedule guest requests and interrupts due later.
 

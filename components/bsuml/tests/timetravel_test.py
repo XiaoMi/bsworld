@@ -826,3 +826,28 @@ def test_invalid_free_until_preserves_request_and_update_for_retry(
     assert calendar.proceed(3_000, _deadline()) is None
     assert guest.acks(2) == [update, wait]
     assert failures == []
+
+
+def test_calendar_is_single_use_and_clears_partial_frame_on_close(
+    tmp_path, loop
+) -> None:
+    calendar = TimeTravelCalendar(tmp_path / "tt.sock")
+    calendar.listen()
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    peer.connect(str(calendar.path))
+    # Send only the first 4 bytes of a REQUEST frame, then close to leave a
+    # partial frame in the buffer.
+    peer.sendall(_MESSAGE.pack(_Op.REQUEST, 1, 2_000)[:4])
+    peer.shutdown(socket.SHUT_WR)
+    try:
+        with pytest.raises(EOFError, match="closed its time-travel socket"):
+            _connect(calendar, loop)
+    finally:
+        peer.close()
+        calendar.close()
+
+    assert calendar._frame == bytearray()
+    with pytest.raises(RuntimeError, match="single-use"):
+        calendar.listen()
+    with pytest.raises(RuntimeError, match="single-use"):
+        _connect(calendar, loop)

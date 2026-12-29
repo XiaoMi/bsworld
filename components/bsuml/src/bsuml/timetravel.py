@@ -144,6 +144,8 @@ class TimeTravelCalendar:
         self._readers: set[int] = set()
         self._writers: set[int] = set()
         self._frame = bytearray()
+        self._used = False
+        self._closed = False
         # Last time granted by the calendar, in nanoseconds.
         self._guest_ns = 0
         self._request_ns: int | None = None
@@ -154,7 +156,15 @@ class TimeTravelCalendar:
         self._update_seq: int | None = None
 
     def listen(self) -> None:
-        """Open the socket the guest connects to while it boots."""
+        """Open the socket the guest connects to while it boots.
+
+        Each ``TimeTravelCalendar`` is single-use; create a new instance for
+        another guest session.
+        """
+        if self._used or self._closed:
+            raise RuntimeError("time-travel calendar is single-use")
+        if self._server is not None:
+            raise RuntimeError("time-travel calendar is already listening")
         self.path.unlink(missing_ok=True)
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
@@ -188,8 +198,11 @@ class TimeTravelCalendar:
         before calling `close()`, as closing the socket while UML runs causes
         a guest kernel panic.
         """
+        if self._used or self._closed:
+            raise RuntimeError("time-travel calendar is single-use")
         if self._server is None:
             raise RuntimeError("time-travel calendar is not listening")
+        self._used = True
         self._loop = loop
         self._now_ns = now_ns
         self._on_ready = on_ready
@@ -211,6 +224,7 @@ class TimeTravelCalendar:
 
     def close(self) -> None:
         """Disconnect the guest. Afterwards it has no request and is never due."""
+        self._closed = True
         loop = self._loop
         if loop is not None:
             if not loop.is_closed():
@@ -226,7 +240,9 @@ class TimeTravelCalendar:
         self._devices = None
         self._waiting = False
         self._request_ns = None
+        self._free_until_ns = None
         self._update_seq = None
+        self._frame.clear()
         if self._conn is not None:
             self._conn.close()
             self._conn = None
