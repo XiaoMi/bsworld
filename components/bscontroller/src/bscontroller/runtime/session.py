@@ -57,16 +57,17 @@ class RadioSession:
         reserved = tuple(controller_endpoints or ())
         if clock_endpoint is not None:
             reserved += (clock_endpoint,)
-        owns_endpoint = getattr(simulation, 'owns_endpoint', None)
-        if any(
-            not owns_endpoint(endpoint)
-            if owns_endpoint is not None
-            else endpoint.state_dir != simulation.state_dir
-            for endpoint in reserved
-        ):
-            raise ValueError('all endpoints must belong to the simulation')
-        if len({endpoint.dev_id for endpoint in reserved}) != len(reserved):
-            raise ValueError('each participant requires a distinct endpoint')
+        if reserved:
+            owns_endpoint = getattr(simulation, 'owns_endpoint', None)
+            if owns_endpoint is None:
+                raise RuntimeError(
+                    'passing reserved endpoints requires bs2g4phy with '
+                    'PhySimulation.owns_endpoint()'
+                )
+            if any(not owns_endpoint(endpoint) for endpoint in reserved):
+                raise ValueError('all endpoints must belong to the simulation')
+            if len({endpoint.dev_id for endpoint in reserved}) != len(reserved):
+                raise ValueError('each participant requires a distinct endpoint')
 
         self.simulation = simulation
         if controller_endpoints is None:
