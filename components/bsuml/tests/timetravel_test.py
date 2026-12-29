@@ -766,22 +766,6 @@ def test_sync_failure_reports_once_when_on_failure_is_configured(
         calendar.close()
 
 
-def test_connect_handshake_failure_releases_resources_on_close(tmp_path, loop) -> None:
-    calendar = TimeTravelCalendar(tmp_path / "tt.sock")
-    calendar.listen()
-    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    peer.connect(str(calendar.path))
-    peer.shutdown(socket.SHUT_WR)
-    try:
-        with pytest.raises(EOFError, match="closed its time-travel socket"):
-            _connect(calendar, loop)
-    finally:
-        peer.close()
-        calendar.close()
-    assert calendar._conn is None
-    assert calendar._loop is None
-
-
 def test_invalid_free_until_preserves_request_and_update_for_retry(
     calendar, loop, guest, failures
 ) -> None:
@@ -828,25 +812,22 @@ def test_invalid_free_until_preserves_request_and_update_for_retry(
     assert failures == []
 
 
-def test_calendar_is_single_use_and_clears_partial_frame_on_close(
-    tmp_path, loop
-) -> None:
+@pytest.mark.parametrize("prefix", [b"", _MESSAGE.pack(_Op.REQUEST, 1, 2_000)[:4]])
+def test_failed_handshake_closes_single_use_calendar(tmp_path, loop, prefix) -> None:
     calendar = TimeTravelCalendar(tmp_path / "tt.sock")
     calendar.listen()
-    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    peer.connect(str(calendar.path))
-    # Send only the first 4 bytes of a REQUEST frame, then close to leave a
-    # partial frame in the buffer.
-    peer.sendall(_MESSAGE.pack(_Op.REQUEST, 1, 2_000)[:4])
-    peer.shutdown(socket.SHUT_WR)
-    try:
-        with pytest.raises(EOFError, match="closed its time-travel socket"):
-            _connect(calendar, loop)
-    finally:
-        peer.close()
-        calendar.close()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(5)
+        peer.connect(str(calendar.path))
+        peer.sendall(prefix)
+        peer.shutdown(socket.SHUT_WR)
+        try:
+            with pytest.raises(EOFError, match="closed its time-travel socket"):
+                _connect(calendar, loop)
+        finally:
+            calendar.close()
+        assert peer.recv(1) == b""
 
-    assert calendar._frame == bytearray()
     with pytest.raises(RuntimeError, match="single-use"):
         calendar.listen()
     with pytest.raises(RuntimeError, match="single-use"):

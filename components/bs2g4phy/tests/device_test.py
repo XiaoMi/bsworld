@@ -902,9 +902,36 @@ def test_wait_sync_rejects_invalid_target_without_closing_connection(endpoints):
     )
 
 
-async def test_frame_operations_require_active_request(endpoints):
-    device, _ = endpoints
-    with pytest.raises(RuntimeError, match='active request'):
+async def _receive(device, version):
+    common = dict(
+        start_us=11,
+        until_us=200,
+        deadline_us=170,
+        address=0x8E89BED6,
+        frequency_mhz=2402,
+        sync_us=40,
+        header_us=16,
+    )
+    if version == 1:
+        return await device.receive_frame(
+            **common,
+            modulation=Modulation.LE_1M,
+            bitrate=1_000_000,
+            packet_size=(2, 5),
+            on_address=lambda _: None,
+        )
+    return await device.receive_frame_v2(
+        **common,
+        modulation=Modulation.LE_CODED,
+        bitrate=125_000,
+        coding=8,
+        prelocked=False,
+        max_packet_size=5,
+    )
+
+
+async def _assert_frames_rejected(device, reason):
+    with pytest.raises(RuntimeError, match=reason):
         await device.transmit_frame(
             b'ab',
             start_us=10,
@@ -914,35 +941,14 @@ async def test_frame_operations_require_active_request(endpoints):
             frequency_mhz=2402,
             power_dbm=0,
         )
-    with pytest.raises(RuntimeError, match='active request'):
-        await device.receive_frame(
-            start_us=10,
-            until_us=20,
-            deadline_us=20,
-            address=0x8E89BED6,
-            modulation=Modulation.LE_1M,
-            frequency_mhz=2402,
-            sync_us=40,
-            header_us=16,
-            bitrate=1_000_000,
-            packet_size=(2, 5),
-            on_address=lambda _: None,
-        )
-    with pytest.raises(RuntimeError, match='active request'):
-        await device.receive_frame_v2(
-            start_us=10,
-            until_us=20,
-            deadline_us=20,
-            address=0x8E89BED6,
-            modulation=Modulation.LE_CODED,
-            frequency_mhz=2402,
-            sync_us=40,
-            header_us=16,
-            bitrate=125_000,
-            coding=8,
-            prelocked=False,
-            max_packet_size=5,
-        )
+    for version in (1, 2):
+        with pytest.raises(RuntimeError, match=reason):
+            await _receive(device, version)
+
+
+async def test_frame_operations_require_active_request(endpoints):
+    device, _ = endpoints
+    await _assert_frames_rejected(device, 'active request')
     assert device.read_fd is not None and device.write_fd is not None
 
 
@@ -954,35 +960,7 @@ async def test_receive_frame_preserves_unknown_status_code(endpoints, version):
     else:
         os.write(phy.write_fd, pack('=IQQQHiHH', 0x113, 0, 80, 0, 0, 0, 99, 0))
     async with asyncio.timeout(1), device.request():
-        if version == 1:
-            result = await device.receive_frame(
-                start_us=11,
-                until_us=200,
-                deadline_us=170,
-                address=0x8E89BED6,
-                modulation=Modulation.LE_1M,
-                frequency_mhz=2402,
-                sync_us=40,
-                header_us=16,
-                bitrate=1_000_000,
-                packet_size=(2, 5),
-                on_address=lambda _: None,
-            )
-        else:
-            result = await device.receive_frame_v2(
-                start_us=11,
-                until_us=200,
-                deadline_us=170,
-                address=0x8E89BED6,
-                modulation=Modulation.LE_CODED,
-                frequency_mhz=2402,
-                sync_us=40,
-                header_us=16,
-                bitrate=125_000,
-                coding=8,
-                prelocked=False,
-                max_packet_size=5,
-            )
+        result = await _receive(device, version)
     assert result.status == 99
     assert type(result.status) is int
     assert not result.has_frame
@@ -1002,45 +980,7 @@ async def test_frame_operations_reject_other_task_while_wait_is_in_flight(endpoi
             await device.receive(HEADER.size)
         with pytest.raises(RuntimeError, match='task that entered request'):
             await device.response(WAIT_END)
-        with pytest.raises(RuntimeError, match='task that entered request'):
-            await device.transmit_frame(
-                b'ab',
-                start_us=10,
-                end_us=20,
-                address=0x8E89BED6,
-                modulation=Modulation.LE_1M,
-                frequency_mhz=2402,
-                power_dbm=0,
-            )
-        with pytest.raises(RuntimeError, match='task that entered request'):
-            await device.receive_frame(
-                start_us=10,
-                until_us=20,
-                deadline_us=20,
-                address=0x8E89BED6,
-                modulation=Modulation.LE_1M,
-                frequency_mhz=2402,
-                sync_us=40,
-                header_us=16,
-                bitrate=1_000_000,
-                packet_size=(2, 5),
-                on_address=lambda _: None,
-            )
-        with pytest.raises(RuntimeError, match='task that entered request'):
-            await device.receive_frame_v2(
-                start_us=10,
-                until_us=20,
-                deadline_us=20,
-                address=0x8E89BED6,
-                modulation=Modulation.LE_CODED,
-                frequency_mhz=2402,
-                sync_us=40,
-                header_us=16,
-                bitrate=125_000,
-                coding=8,
-                prelocked=False,
-                max_packet_size=5,
-            )
+        await _assert_frames_rejected(device, 'task that entered request')
 
         # Peer saw nothing beyond the original WAIT; complete WAIT and reuse link.
         await phy.send(HEADER.pack(WAIT_END))
