@@ -675,7 +675,7 @@ class LeAdvertisingCommands(CommandHandlerGroup):
             or (command.enable and not handles)
         ):
             return hci.HCI_StatusReturnParameters(INVALID)
-        if any(self.ll.advertising.snapshot(handle) is None for handle in handles):
+        if any(not self.ll.advertising.contains(handle) for handle in handles):
             return hci.HCI_StatusReturnParameters(UNKNOWN_ADV)
         if command.enable and any(
             (handle, payload) in self.fragments

@@ -34,17 +34,25 @@ class CompatibleIntFlag(enum.IntFlag):
     """Named base for the HCI feature masks, kept as their shared supertype."""
 
 
-class SpecableEnum(OpenIntEnum):
+def _enum_type_spec(
+    cls: type[enum.Enum], size: int, byteorder: Literal['little', 'big'] = 'little'
+) -> dict[str, Callable[..., Any]]:
+    return {
+        'serializer': lambda x: x.to_bytes(size, byteorder),
+        'parser': lambda data, offset: (
+            offset + size,
+            cls(int.from_bytes(data[offset : offset + size], byteorder)),
+        ),
+        'mapper': lambda x: cls(x).name,
+    }
+
+
+class _SpecableMixin:
     @classmethod
-    def type_spec(cls, size: int, byteorder: Literal['little', 'big'] = 'little'):
-        return {
-            'serializer': lambda x: x.to_bytes(size, byteorder),
-            'parser': lambda data, offset: (
-                offset + size,
-                cls(int.from_bytes(data[offset : offset + size], byteorder)),
-            ),
-            'mapper': lambda x: cls(x).name,
-        }
+    def type_spec(
+        cls: type[Any], size: int, byteorder: Literal['little', 'big'] = 'little'
+    ) -> dict[str, Callable[..., Any]]:
+        return _enum_type_spec(cls, size, byteorder)
 
     @classmethod
     def type_metadata(
@@ -53,7 +61,7 @@ class SpecableEnum(OpenIntEnum):
         list_begin: bool = False,
         list_end: bool = False,
         byteorder: Literal['little', 'big'] = 'little',
-    ):
+    ) -> dict[str, Any]:
         return metadata(
             cls.type_spec(size, byteorder),
             list_begin=list_begin,
@@ -61,31 +69,12 @@ class SpecableEnum(OpenIntEnum):
         )
 
 
-class SpecableFlag(enum.IntFlag):
-    @classmethod
-    def type_spec(cls, size: int, byteorder: Literal['little', 'big'] = 'little'):
-        return {
-            'serializer': lambda x: x.to_bytes(size, byteorder),
-            'parser': lambda data, offset: (
-                offset + size,
-                cls(int.from_bytes(data[offset : offset + size], byteorder)),
-            ),
-            'mapper': lambda x: cls(x).name,
-        }
+class SpecableEnum(_SpecableMixin, OpenIntEnum):
+    pass
 
-    @classmethod
-    def type_metadata(
-        cls,
-        size: int,
-        list_begin: bool = False,
-        list_end: bool = False,
-        byteorder: Literal['little', 'big'] = 'little',
-    ):
-        return metadata(
-            cls.type_spec(size, byteorder),
-            list_begin=list_begin,
-            list_end=list_end,
-        )
+
+class SpecableFlag(_SpecableMixin, enum.IntFlag):
+    pass
 
 
 FieldSpec = dict[str, Any] | Callable[[bytes, int], tuple[int, Any]] | str | int
