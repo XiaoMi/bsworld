@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -242,7 +243,7 @@ async def test_cancelled_run_cancels_main_and_stop_waits_for_it(
     topo.add_controller()
     running = threading.Event()
     finalizing = threading.Event()
-    release = threading.Event()
+    release: Future[None] = Future()
     events = []
 
     @contextmanager
@@ -258,7 +259,7 @@ async def test_cancelled_run_cancels_main_and_stop_waits_for_it(
             await asyncio.Event().wait()
         finally:
             finalizing.set()
-            assert await asyncio.to_thread(release.wait, 5)
+            await asyncio.wrap_future(release)
             events.append("main cancelled")
 
     monkeypatch.setattr(topo.bsim, "open_session", open_session)
@@ -275,7 +276,7 @@ async def test_cancelled_run_cancels_main_and_stop_waits_for_it(
         with pytest.raises(asyncio.CancelledError):
             await stopping
     finally:
-        release.set()
+        release.set_result(None)
         await topo.stop()
     assert events == ["main cancelled", "session closed"]
     assert not topo._simulation_thread.is_alive()
@@ -314,12 +315,12 @@ async def test_unstarted_topology_stop_does_not_close_active_log_and_rejects_ove
     second.add_controller()
     monkeypatch.setattr(first.bsim, "open_session", lambda: nullcontext(FakeSession()))
     entered = threading.Event()
-    release = threading.Event()
+    release: Future[None] = Future()
 
     async def main():
         log_mod.log("before-unstarted-stop")
         entered.set()
-        assert await asyncio.to_thread(release.wait, 5)
+        await asyncio.wrap_future(release)
         log_mod.log("after-unstarted-stop")
 
     task = asyncio.create_task(first.run(main))
@@ -328,10 +329,9 @@ async def test_unstarted_topology_stop_does_not_close_active_log_and_rejects_ove
         await unstarted.stop()
         with pytest.raises(RuntimeError, match="already running"):
             await second.run(lambda: asyncio.sleep(0))
-        release.set()
+        release.set_result(None)
         await task
     finally:
-        release.set()
         await first.stop()
         await second.stop()
         await unstarted.stop()
