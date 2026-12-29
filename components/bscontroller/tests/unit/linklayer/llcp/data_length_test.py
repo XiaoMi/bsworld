@@ -120,22 +120,10 @@ def test_packet_limit_matches_on_air_byte_boundaries(central, phy, coding, encry
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', ROLES)
 def test_loc(iut, role):
-    """A local Data Length Update sets per-direction effective limits.
-
-    Purpose: Verify that a Host set_data_length sends LENGTH_REQ with the local
-    maximums, applies each direction's sender/receiver minimum from the peer's
-    LENGTH_RSP, reports the change once and does not re-report when nothing
-    changes (Vol 6, Part B, 4.5.10, 5.1.9), for both roles.
-
-    Steps:
-        1. Upper Tester calls set_data_length(200, 1700).
-        2. Lower Tester receives LENGTH_REQ and answers with asymmetric limits.
-        3. Call refresh() once the exchange has completed.
-
-    Expected:
-        - LENGTH_REQ carries (MAX, MAX_TIME, 200, 1700); the response timer is set.
-        - Effective limits become the per-direction minima.
-        - Host gets one Data Length Change event; no event is emitted on refresh.
+    """Verify that a Host set_data_length sends LENGTH_REQ with the local maximums,
+    applies each direction's sender/receiver minimum from the peer's LENGTH_RSP, reports
+    the change once and does not re-report when nothing changes (Vol 6, Part B, 4.5.10,
+    5.1.9), for both roles.
     """
     dut = iut(role)
     assert lengths(dut).effective() == INITIAL
@@ -169,17 +157,7 @@ def test_loc(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_loc_without_effective_change_has_no_event(iut, role):
-    """A completed exchange that changes no effective limit emits no event.
-
-    Purpose: Verify that when the negotiated limits leave the effective minimums
-    unchanged, no Data Length Change event is produced, for both roles.
-
-    Steps:
-        1. Negotiate a Data Length Update whose RSP keeps the minimum limits.
-
-    Expected:
-        - No Host notification is produced.
-    """
+    """A completed exchange that changes no effective limit emits no event."""
     dut = iut(role)
     negotiate(dut, rx=MIN, rx_time=MIN_TIME, tx=MIN, tx_time=MIN_TIME)
     dut.ut_rx_q_is_empty()
@@ -197,23 +175,7 @@ def test_loc_without_effective_change_has_no_event(iut, role):
 )
 @pytest.mark.parametrize('role', ROLES)
 def test_loc_refused_falls_back_to_initial(iut, role, response):
-    """A refused Data Length Update falls back to the initial limits.
-
-    Purpose: Verify that when the peer answers LENGTH_REQ with UNKNOWN_RSP or
-    REJECT_EXT_IND, the procedure falls back to the initial limits with no Host
-    event, yet a later request can still time out and close the link, for each
-    refusal kind and both roles.
-
-    Steps:
-        1. Upper Tester calls set_data_length(MAX, MAX_TIME).
-        2. Lower Tester receives LENGTH_REQ and replies with the refusal PDU.
-        3. Start a second request and expire its response timer.
-
-    Expected:
-        - No request stays pending; effective limits equal the initial values.
-        - No Host event and nothing queued after the refusal.
-        - The second request's timeout yields Disconnection Complete.
-    """
+    """A refused Data Length Update falls back to the initial limits."""
     dut = iut(role)
     assert dut.host('set_data_length', MAX, MAX_TIME) == ErrorCode.SUCCESS
     dut.event_prepare()
@@ -230,19 +192,7 @@ def test_loc_refused_falls_back_to_initial(iut, role, response):
 
 
 def test_loc_unrelated_rejection_is_ignored(central):
-    """A rejection for another procedure does not end the Data Length Update.
-
-    Purpose: Verify that an UNKNOWN_RSP naming a different opcode (LL_PHY_REQ) is
-    not taken as the answer to the outstanding LENGTH_REQ, which stays pending.
-
-    Steps:
-        1. Upper Tester calls set_data_length(MAX, MAX_TIME).
-        2. Lower Tester receives LENGTH_REQ.
-        3. Lower Tester sends UNKNOWN_RSP(LL_PHY_REQ).
-
-    Expected:
-        - The Data Length request is still pending.
-    """
+    """A rejection for another procedure does not end the Data Length Update."""
     assert central.host('set_data_length', MAX, MAX_TIME) == ErrorCode.SUCCESS
     central.event_prepare()
     central.lt_rx(Opcode.LL_LENGTH_REQ)
@@ -253,21 +203,7 @@ def test_loc_unrelated_rejection_is_ignored(central):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_loc_response_timeout(iut, role):
-    """A Data Length Update response timeout disconnects the link.
-
-    Purpose: Verify that when the peer acknowledges LENGTH_REQ but never answers,
-    the procedure timer expiry closes the connection with the response-timeout
-    reason, for both roles.
-
-    Steps:
-        1. Upper Tester calls set_data_length(MAX, MAX_TIME).
-        2. Lower Tester acknowledges LENGTH_REQ but sends no response.
-        3. Advance to just before, then past, the procedure deadline.
-
-    Expected:
-        - No timeout fires one microsecond early; it fires at the deadline.
-        - Host gets Disconnection Complete (response timeout).
-    """
+    """A Data Length Update response timeout disconnects the link."""
     dut = iut(role)
     assert dut.host('set_data_length', MAX, MAX_TIME) == ErrorCode.SUCCESS
     dut.event_prepare()
@@ -289,39 +225,13 @@ def test_loc_response_timeout(iut, role):
     ],
 )
 def test_host_admission_invalid(central, arguments, status):
-    """Invalid set_data_length arguments are rejected with no PDU on air.
-
-    Purpose: Verify that out-of-range octet/time arguments are rejected at
-    admission with Invalid Command Parameters and never produce a LENGTH_REQ,
-    across several boundary-violating argument pairs.
-
-    Steps:
-        1. Upper Tester calls set_data_length with the invalid arguments.
-
-    Expected:
-        - The call returns the expected error status.
-        - No control PDU is queued for the air.
-    """
+    """Invalid set_data_length arguments are rejected with no PDU on air."""
     assert central.host('set_data_length', *arguments) == status
     central.lt_rx_q_is_empty()
 
 
 def test_host_admission_busy_and_unsupported(central):
-    """A concurrent or unknown-handle Data Length request is refused.
-
-    Purpose: Verify that a second set_data_length while one is outstanding is
-    disallowed, and that the call on a non-existent handle fails with Unknown
-    Connection Identifier.
-
-    Steps:
-        1. Upper Tester calls set_data_length(MAX, MAX_TIME).
-        2. Upper Tester calls set_data_length again on the same handle.
-        3. Call set_data_length on handle 0x0EFF.
-
-    Expected:
-        - The second call returns Command Disallowed.
-        - The unknown-handle call returns Unknown Connection Identifier.
-    """
+    """A concurrent or unknown-handle Data Length request is refused."""
     assert central.host('set_data_length', MAX, MAX_TIME) == ErrorCode.SUCCESS
     assert (
         central.host('set_data_length', MAX, MAX_TIME)
@@ -335,18 +245,7 @@ def test_host_admission_busy_and_unsupported(central):
 
 
 def test_host_admission_known_unsupported_peer(central):
-    """A request to a peer known to lack the feature is refused at admission.
-
-    Purpose: Verify that when the peer's features are cached and lack Data
-    Length Extension, set_data_length is refused with Unsupported Remote Feature.
-
-    Steps:
-        1. Cache empty peer features (feature unsupported).
-        2. Upper Tester calls set_data_length(MAX, MAX_TIME).
-
-    Expected:
-        - The call returns Unsupported Remote Feature.
-    """
+    """A request to a peer known to lack the feature is refused at admission."""
     central.set_peer_features(0)
     assert (
         central.host('set_data_length', MAX, MAX_TIME)
@@ -356,19 +255,9 @@ def test_host_admission_known_unsupported_peer(central):
 
 @pytest.mark.parametrize('peer_coded', [False, True])
 def test_loc_request_times_respect_known_peer_phy_features(central, peer_coded):
-    """LENGTH_REQ times are capped by the peer's known PHY support.
-
-    Purpose: Verify that the requested max times reflect the peer's cached PHY
-    features: the coded maximum only when the peer supports coded PHY, otherwise
-    the uncoded maximum (Vol 6, Part B, 4.5.10), for peer coded and non-coded.
-
-    Steps:
-        1. Cache peer features with Data Length Extension, with or without coded.
-        2. Upper Tester calls set_data_length(MAX, MAX_TIME).
-        3. Lower Tester receives LENGTH_REQ.
-
-    Expected:
-        - The request times equal the coded or uncoded maximum per the feature.
+    """Verify that the requested max times reflect the peer's cached PHY features: the
+    coded maximum only when the peer supports coded PHY, otherwise the uncoded maximum
+    (Vol 6, Part B, 4.5.10), for peer coded and non-coded.
     """
     central.set_peer_features(
         int(LeFeatureMask.LE_DATA_PACKET_LENGTH_EXTENSION)
@@ -386,20 +275,9 @@ def test_loc_request_times_respect_known_peer_phy_features(central, peer_coded):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', ROLES)
 def test_rem(iut, role):
-    """A peer LENGTH_REQ is answered with the full receive capability.
-
-    Purpose: Verify that a peer-initiated Data Length Update is answered with
-    LENGTH_RSP advertising the IUT's full receive capability, updates the
-    effective receive limit and reports the change, for both roles.
-
-    Steps:
-        1. Lower Tester sends LENGTH_REQ with MAX octets.
-        2. Lower Tester receives the IUT's LENGTH_RSP and acknowledges.
-
-    Expected:
-        - LENGTH_RSP's receive fields are (MAX, MAX_TIME).
-        - The effective receive octets become MAX.
-        - Host gets Data Length Change (rx MAX, tx MIN); no timer remains.
+    """Verify that a peer-initiated Data Length Update is answered with LENGTH_RSP
+    advertising the IUT's full receive capability, updates the effective receive limit
+    and reports the change, for both roles.
     """
     dut = iut(role)
     dut.event_prepare()
@@ -423,21 +301,7 @@ def test_rem(iut, role):
 )
 @pytest.mark.parametrize('opcode', [Opcode.LL_LENGTH_REQ, Opcode.LL_LENGTH_RSP])
 def test_rem_invalid_values_are_rejected(central, opcode, fields):
-    """An out-of-range LENGTH_REQ or LENGTH_RSP is rejected, state unchanged.
-
-    Purpose: Verify that a LENGTH_REQ or LENGTH_RSP carrying values outside the
-    allowed ranges is answered with REJECT_EXT_IND (invalid parameters) and does
-    not alter the stored remote limits, across several malformed field sets.
-
-    Steps:
-        1. Record the current remote limits.
-        2. Lower Tester sends the malformed PDU with the given opcode.
-        3. Lower Tester receives the IUT's rejection.
-
-    Expected:
-        - The IUT transmits REJECT_EXT_IND(opcode, invalid parameters).
-        - The remote limits are unchanged.
-    """
+    """An out-of-range LENGTH_REQ or LENGTH_RSP is rejected, state unchanged."""
     before = lengths(central).remote
     central.event_prepare()
     central.lt_tx(length(opcode, *fields))
@@ -454,23 +318,9 @@ def test_rem_invalid_values_are_rejected(central, opcode, fields):
 @pytest.mark.parametrize('pending', [False, True])
 @pytest.mark.parametrize('size', [0, 9])
 def test_wrong_length_is_unknown_and_preserves_state(central, opcode, pending, size):
-    """A wrong-length LENGTH PDU is answered UNKNOWN_RSP, state preserved.
-
-    Purpose: Verify that a LENGTH_REQ or LENGTH_RSP whose body has the wrong size
-    is answered with UNKNOWN_RSP without changing any local/remote/reported
-    state, whether or not a local request is pending, across both opcodes and
-    both body sizes.
-
-    Steps:
-        1. Optionally start a local request and clear its queued PDU.
-        2. Capture the full procedure state.
-        3. Lower Tester sends the opcode with a wrong-length body.
-        4. Lower Tester receives the IUT's response.
-
-    Expected:
-        - The IUT transmits UNKNOWN_RSP for the opcode.
-        - The captured procedure state is unchanged.
-        - No Host notification is produced.
+    """Verify that a LENGTH_REQ or LENGTH_RSP whose body has the wrong size is answered
+    with UNKNOWN_RSP without changing any local/remote/reported state, whether or not a
+    local request is pending, across both opcodes and both body sizes.
     """
     procedure = lengths(central)
     if pending:
@@ -499,18 +349,7 @@ def test_wrong_length_is_unknown_and_preserves_state(central, opcode, pending, s
 
 
 def test_unsolicited_response_is_ignored(central):
-    """An unsolicited LENGTH_RSP is ignored.
-
-    Purpose: Verify that a LENGTH_RSP that answers no outstanding request leaves
-    the effective limits at their initial values and produces no Host event.
-
-    Steps:
-        1. Lower Tester sends LENGTH_RSP with the maximum limits.
-
-    Expected:
-        - Effective limits remain the initial values.
-        - No Host notification is produced.
-    """
+    """An unsolicited LENGTH_RSP is ignored."""
     central.event_prepare()
     central.lt_tx(length(Opcode.LL_LENGTH_RSP, MAX, MAX_TIME, MAX, MAX_TIME))
     central.event_done()
@@ -523,22 +362,9 @@ def test_unsolicited_response_is_ignored(central):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', ROLES)
 def test_collision_loc_and_rem(iut, role):
-    """Both sides request at once: each answers the other and both complete.
-
-    Purpose: Verify that when the local and a peer Data Length Update collide,
-    the IUT prioritizes its response ahead of its queued request, then completes
-    its own request on the following event, for both roles.
-
-    Steps:
-        1. Upper Tester calls set_data_length(MAX, MAX_TIME).
-        2. Lower Tester sends LENGTH_REQ without acknowledging ours.
-        3. Lower Tester receives the IUT's LENGTH_RSP and acknowledges.
-        4. Lower Tester receives the IUT's own LENGTH_REQ and answers it.
-
-    Expected:
-        - The response is prioritized ahead of the queued request.
-        - A Data Length Change event is reported.
-        - After the answer, nothing stays pending and no timer remains.
+    """Verify that when the local and a peer Data Length Update collide, the IUT
+    prioritizes its response ahead of its queued request, then completes its own request
+    on the following event, for both roles.
     """
     dut = iut(role)
     dut.host('set_data_length', MAX, MAX_TIME)
@@ -564,19 +390,9 @@ def test_collision_loc_and_rem(iut, role):
 # Initial procedure on connection establishment (4.5.10)
 # ---------------------------------------------------------------------------
 def test_suggested_defaults_are_captured_at_connection_creation(central):
-    """A connection captures the link's suggested defaults at creation.
-
-    Purpose: Verify that the Host's suggested default TX octets/time are read
-    into a connection's local limits when its DataLengthProcedure is constructed
-    (Vol 6, Part B, 4.5.10), independent of any already running connection.
-
-    Steps:
-        1. Set the link's default TX octets and time to the maximum.
-        2. Construct a fresh DataLengthProcedure for the connection.
-
-    Expected:
-        - The existing procedure's local TX octets remain MIN.
-        - The fresh procedure's local TX octets/time equal the defaults.
+    """Verify that the Host's suggested default TX octets/time are read into a
+    connection's local limits when its DataLengthProcedure is constructed (Vol 6, Part
+    B, 4.5.10), independent of any already running connection.
     """
     link = central.link
     link.default_tx_octets, link.default_tx_time = MAX, MAX_TIME
@@ -586,19 +402,8 @@ def test_suggested_defaults_are_captured_at_connection_creation(central):
 
 
 def test_nondefault_preference_starts_on_establishment(iut):
-    """A non-default length preference auto-starts the procedure on establish.
-
-    Purpose: Verify that when the link's default TX preference differs from the
-    minimum, establishing a connection queues an initial LENGTH_REQ advertising
-    the full receive capability (Vol 6, Part B, 5.1.9).
-
-    Steps:
-        1. Set the link's default TX octets and time to the maximum.
-        2. Build and establish a fresh Central connection.
-
-    Expected:
-        - The data-length procedure is pending.
-        - The first queued PDU is LENGTH_REQ(MAX, MAX_TIME, MAX, MAX_TIME).
+    """A non-default length preference auto-starts the procedure on establish (Vol 6,
+    Part B, 5.1.9).
     """
     dut = iut(CENTRAL)
     dut.link.default_tx_octets, dut.link.default_tx_time = MAX, MAX_TIME
@@ -618,19 +423,9 @@ def test_nondefault_preference_starts_on_establishment(iut):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('phy,expected', [(Phy.LE_1M, 31), (Phy.LE_2M, 71)])
 def test_time_limit_can_be_tighter_than_octet_limit(central, phy, expected):
-    """The TX payload limit can be bounded by time rather than octets.
-
-    Purpose: Verify that when the receive time is at the minimum, the TX payload
-    limit is derived from the air time on the current PHY, giving a per-PHY cap
-    tighter than the octet limit (Vol 6, Part B, 4.5.10), for 1M and 2M.
-
-    Steps:
-        1. Negotiate a Data Length Update with the minimum receive time.
-        2. Set the connection TX PHY.
-
-    Expected:
-        - tx_payload_limit() equals the expected octet count for the PHY.
-        - That count is the largest whose air time fits the minimum time.
+    """Verify that when the receive time is at the minimum, the TX payload limit is
+    derived from the air time on the current PHY, giving a per-PHY cap tighter than the
+    octet limit (Vol 6, Part B, 4.5.10), for 1M and 2M.
     """
     procedure = negotiate(central, rx_time=MIN_TIME)
     central.connection.tx_phy = phy
@@ -643,22 +438,9 @@ def test_time_limit_can_be_tighter_than_octet_limit(central, phy, expected):
 
 
 def test_coded_limits_follow_interval_and_pending_update(central):
-    """Coded TX limits track the interval and any pending Instant update.
-
-    Purpose: Verify that on the coded PHY the effective TX time is bounded by the
-    connection interval, and that a pending connection or PHY update changes the
-    prospective TX payload limit accordingly (Vol 6, Part B, 4.5.10).
-
-    Steps:
-        1. Negotiate a Data Length Update and set both PHYs to coded.
-        2. Widen the interval, then stage a pending interval-change update.
-        3. Stage a pending remote PHY update to 1M with current TX on 2M.
-
-    Expected:
-        - The coded TX time is capped by the short interval, then reaches MAX_TIME
-          once the interval widens.
-        - A pending interval update yields tx_payload_limit() 186.
-        - A pending remote 1M update with reduced remote rx_time yields 31.
+    """Verify that on the coded PHY the effective TX time is bounded by the connection
+    interval, and that a pending connection or PHY update changes the prospective TX
+    payload limit accordingly (Vol 6, Part B, 4.5.10).
     """
     procedure = negotiate(central)
     connection = central.connection
@@ -678,39 +460,15 @@ def test_coded_limits_follow_interval_and_pending_update(central):
 
 
 def test_coded_receive_time_never_below_coded_minimum(central):
-    """Coded receive time is floored at the coded minimum.
-
-    Purpose: Verify that on the coded PHY the effective receive time never drops
-    below the coded minimum even when the negotiated TX time is the (uncoded)
-    minimum (Vol 6, Part B, 4.5.10).
-
-    Steps:
-        1. Negotiate a Data Length Update with the minimum TX time.
-        2. Set the connection RX PHY to coded.
-
-    Expected:
-        - The effective RX time equals the coded minimum payload time.
-    """
+    """Coded receive time is floored at the coded minimum (Vol 6, Part B, 4.5.10)."""
     procedure = negotiate(central, tx_time=MIN_TIME)
     central.connection.rx_phy = Phy.LE_CODED
     assert procedure.effective().rx_time == PDU_DATA_PAYLOAD_TIME_CODED_MIN_US
 
 
 def test_central_prospective_phy_limit_starts_at_indication(central):
-    """A Central's prospective TX limit tightens once UPDATE_IND is prepared.
-
-    Purpose: Verify that a staged local PHY update does not reduce the TX
-    payload limit until the UPDATE_IND is actually prepared, after which the
-    slower PHY's tighter limit applies (Vol 6, Part B, 4.5.10).
-
-    Steps:
-        1. Negotiate a Data Length Update and set both PHYs to 2M.
-        2. Stage a local pending PHY update to 1M.
-        3. Prepare the UPDATE_IND for 1M.
-
-    Expected:
-        - Before preparing, tx_payload_limit() stays at 32.
-        - After preparing the UPDATE_IND, it tightens to 31.
+    """A Central's prospective TX limit tightens once UPDATE_IND is prepared (Vol 6,
+    Part B, 4.5.10).
     """
     procedure = negotiate(central, rx=32, rx_time=MIN_TIME)
     connection = central.connection
@@ -725,21 +483,9 @@ def test_central_prospective_phy_limit_starts_at_indication(central):
 
 @pytest.mark.parametrize('local', [False, True])
 def test_peripheral_prospective_limit_tracks_request_response(peripheral, local):
-    """A Peripheral's prospective TX limit tracks a PHY request/response.
-
-    Purpose: Verify that a Peripheral's TX payload limit tightens from the moment
-    it transmits a PHY_REQ (local) or PHY_RSP (remote) that offers a slower PHY,
-    and relaxes again when the update ends with no change, for both origins.
-
-    Steps:
-        1. Negotiate a Data Length Update and set both PHYs to 2M.
-        2. Start a local PHY Update or receive a peer PHY_REQ.
-        3. Transmit the PHY_REQ or PHY_RSP, then receive UPDATE_IND (0, 0, 0).
-
-    Expected:
-        - Before transmission, tx_payload_limit() stays at 32.
-        - After the request/response is sent, it tightens to 31.
-        - After the no-change update, it relaxes back to 32.
+    """Verify that a Peripheral's TX payload limit tightens from the moment it transmits
+    a PHY_REQ (local) or PHY_RSP (remote) that offers a slower PHY, and relaxes again
+    when the update ends with no change, for both origins.
     """
     procedure = negotiate(peripheral, rx=32, rx_time=MIN_TIME)
     connection = peripheral.connection
@@ -760,23 +506,9 @@ def test_peripheral_prospective_limit_tracks_request_response(peripheral, local)
 
 
 def test_acl_fragments_complete_only_after_final_ack(central):
-    """A fragmented ACL packet yields one credit only after the last ACK.
-
-    Purpose: Verify that a Host ACL packet larger than the TX octet limit is
-    fragmented at that limit with MD set on all but the last fragment, and that
-    exactly one completed-packet credit is reported after the final ACK
-    (Vol 4, Part E, 7.7.19).
-
-    Steps:
-        1. Negotiate a 100-octet TX limit.
-        2. Enqueue one ACL packet of MAX bytes.
-        3. Receive and acknowledge each fragment in turn.
-
-    Expected:
-        - No credit is reported until all fragments are acknowledged.
-        - Fragment sizes are [100, 100, 51] with START/CONTINUATION LLIDs.
-        - MD is set on all but the last fragment; the bytes reassemble to data.
-        - Exactly one completed-packet credit is reported at the end.
+    """Verify that a Host ACL packet larger than the TX octet limit is fragmented at
+    that limit with MD set on all but the last fragment, and that exactly one
+    completed-packet credit is reported after the final ACK (Vol 4, Part E, 7.7.19).
     """
     negotiate(central, rx=100)
     data = bytes(range(MAX))
@@ -799,21 +531,9 @@ def test_acl_fragments_complete_only_after_final_ack(central):
 
 
 def test_retransmission_is_not_resized_after_length_reduction(central):
-    """A retransmitted fragment keeps its original size after a length cut.
-
-    Purpose: Verify that reducing the data length mid-flight does not resize or
-    re-split an already transmitted fragment on retransmission; only the MD bit
-    may change because a LENGTH_REQ is now queued.
-
-    Steps:
-        1. Negotiate a Data Length Update and enqueue an ACL packet of MAX bytes.
-        2. Transmit the first fragment.
-        3. Request a reduction to the minimum length.
-        4. Transmit again (a retransmission).
-
-    Expected:
-        - The retransmitted fragment has the same LLID and payload bytes.
-        - Its length stays MAX and its MD bit is set.
+    """Verify that reducing the data length mid-flight does not resize or re-split an
+    already transmitted fragment on retransmission; only the MD bit may change because a
+    LENGTH_REQ is now queued.
     """
     negotiate(central)
     central.connection.enqueue_acl(False, bytes(MAX))
@@ -826,20 +546,8 @@ def test_retransmission_is_not_resized_after_length_reduction(central):
 
 
 def test_receive_time_limit_rejects_oversized_packet(central):
-    """A received packet exceeding the receive time limit is dropped.
-
-    Purpose: Verify that a packet whose air time exceeds the effective receive
-    time limit is not acknowledged and is not delivered to the Host
-    (Vol 6, Part B, 4.5.10).
-
-    Steps:
-        1. Set the local receive limit to the minimum time.
-        2. Inject an incoming ACL packet longer than that time allows.
-        3. Run one receive window.
-
-    Expected:
-        - The receive NESN is not advanced (the packet is not acknowledged).
-        - No ACL data is delivered to the Host.
+    """A received packet exceeding the receive time limit is dropped (Vol 6, Part B,
+    4.5.10).
     """
     lengths(central).local = DataLengths(MAX, MIN_TIME, MIN, MIN_TIME)
     packet = Received(b'\x02\x20' + bytes(32), -45, 1, 337, True)
@@ -850,18 +558,8 @@ def test_receive_time_limit_rejects_oversized_packet(central):
 
 
 def test_receive_octet_limit_rejects_oversized_payload(central):
-    """A received payload exceeding the receive octet limit is dropped.
-
-    Purpose: Verify that a data PDU longer than the effective receive octet
-    limit is not acknowledged and is not delivered to the Host
-    (Vol 6, Part B, 4.5.10).
-
-    Steps:
-        1. Lower Tester transmits a data payload of MIN+1 octets.
-
-    Expected:
-        - The receive NESN is not advanced (the packet is not acknowledged).
-        - No ACL data is delivered to the Host.
+    """A received payload exceeding the receive octet limit is dropped (Vol 6, Part B,
+    4.5.10).
     """
     central.lt_tx_data(bytes(MIN + 1))
     assert central.connection.event.rx_nesn == 0
@@ -880,16 +578,5 @@ def test_receive_octet_limit_rejects_oversized_payload(central):
     ],
 )
 def test_bounds_do_not_trade_octets_for_time(octets, time_us, valid):
-    """valid_data_length enforces octet and time bounds independently.
-
-    Purpose: Verify that valid_data_length accepts only pairs where both the
-    octet count and the time are within their own ranges, rejecting any pair that
-    violates either bound, across several boundary pairs.
-
-    Steps:
-        1. Call valid_data_length(octets, time_us) for each parametrized pair.
-
-    Expected:
-        - The result matches the expected validity flag.
-    """
+    """valid_data_length enforces octet and time bounds independently."""
     assert valid_data_length(octets, time_us) is valid

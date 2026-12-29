@@ -97,17 +97,7 @@ def test_pawr_receive_window_follows_the_current_sleep_clock_accuracy(iut):
 @pytest.mark.parametrize('skip', [0, 1, 19])
 @pytest.mark.parametrize('counter', [0, 0xFFFF])
 def test_response_remains_due_after_skip_advances_anchor(iut, skip, counter):
-    """Receive, let Skip advance the next anchor, then respond in the current slot.
-
-    Purpose:
-        Receive, let Skip advance the next anchor, then respond in the current slot.
-
-    Steps:
-        1. Receive an IND, advance by Skip, then submit current-slot response data.
-
-    Expected:
-        - Transmit at that received IND plus RSD, including counter wrap and Skip 19.
-    """
+    """Receive, let Skip advance the next anchor, then respond in the current slot."""
     sync = sync_setup(iut, skip=skip, counter=counter)
     start, channel = indication(iut, sync)
     iut.run_until(start + 1_000)
@@ -127,15 +117,7 @@ def test_response_remains_due_after_skip_advances_anchor(iut, skip, counter):
 
 
 def test_response_reflects_rf_compensation_written_after_scheduling(iut):
-    """Update the scheduled response's TxPower (Core Vol 4, Part E, 7.8.76).
-
-    Steps:
-        1. Enable IncludeTxPower, receive an indication and schedule its response.
-        2. Write +5 dB of TX path compensation before the response slot.
-
-    Expected:
-        - The response's TxPower field and actual RF power are both +5 dBm.
-    """
+    """Update the scheduled response's TxPower (Core Vol 4, Part E, 7.8.76)."""
     sync = sync_setup(iut)
     properties = hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command.Properties
     iut.ut(
@@ -160,17 +142,7 @@ def test_response_reflects_rf_compensation_written_after_scheduling(iut):
 
 
 def test_missing_indication_does_not_transmit_queued_response(iut):
-    """Queue data before its IND, miss that IND and verify only the failure report.
-
-    Purpose:
-        Queue data before its IND, miss that IND and verify only the failure report.
-
-    Steps:
-        1. Queue a response and withhold the indication it depends on.
-
-    Expected:
-        - Publish the failed-reception report and transmit nothing.
-    """
+    """Queue data before its IND, miss that IND and verify only the failure report."""
     sync_setup(iut)
     iut.ut(
         hci.HCI_LE_Set_Periodic_Advertising_Response_Data_Command(
@@ -183,17 +155,7 @@ def test_missing_indication_does_not_transmit_queued_response(iut):
 
 
 def test_termination_cancels_scheduled_response(iut):
-    """Terminate after a valid indication and response command; no slot TX follows.
-
-    Purpose:
-        Terminate after a valid indication and response command; no slot TX follows.
-
-    Steps:
-        1. Receive an IND, queue its response, then terminate synchronization.
-
-    Expected:
-        - No transmission survives the terminated context.
-    """
+    """Terminate after a valid indication and response command; no slot TX follows."""
     sync = sync_setup(iut)
     start, _ = indication(iut, sync)
     iut.run_until(start + 1_000)
@@ -211,20 +173,8 @@ def test_termination_cancels_scheduled_response(iut):
 @pytest.mark.parametrize('request_number', [1, 2])
 @pytest.mark.parametrize('action', ['disable', 'remove', 'reset', 'restart'])
 def test_data_request_callback_can_release_train(iut, request_number, action):
-    """Release a PAwR train while delivering its data request.
-
-    Purpose:
-        Verify that the first and later Host callbacks can release or replace
-        the train without a stale transmission or state update.
-
-    Steps:
-        1. Enable a three-subevent train and unmask its data requests.
-        2. In the selected request callback, disable, remove, reset or restart it.
-        3. Advance past the old first anchor and check the replacement's schedule.
-
-    Expected:
-        - Released trains transmit nothing and raise no exception.
-        - A restarted train retains its own anchor and subevent state.
+    """Verify that the first and later Host callbacks can release or replace the train
+    without a stale transmission or state update.
     """
     configure_extended(iut)
     iut.ut(hci.HCI_LE_Set_Event_Mask_Command(((1 << 64) - 1).to_bytes(8, 'little')))
@@ -285,17 +235,7 @@ def test_data_request_callback_can_release_train(iut, request_number, action):
 
 @pytest.mark.parametrize('action', ['continue', 'restart', 'reset-reuse'])
 def test_response_slot_completes_only_on_its_original_train(iut, action):
-    """Receive a PAwR response across a Host command (Vol 4, Part E, 7.7.65.37).
-
-    Steps:
-        1. Configure subevent zero with one response slot and transmit its indication.
-        2. While receiving the response, keep the train, restart it, or reset the
-           Controller and configure another train at the same handle.
-
-    Expected:
-        - The uninterrupted train reports the slot data. A released train
-          produces no response report and leaves its replacement at subevent zero.
-    """
+    """Receive a PAwR response across a Host command (Vol 4, Part E, 7.7.65.37)."""
 
     def configure_train():
         configure_extended(iut)
@@ -350,18 +290,8 @@ def test_response_slot_completes_only_on_its_original_train(iut, action):
 
 
 def test_restarted_train_ignores_old_subevent_completion(iut):
-    """A completion from the old train cannot advance its replacement.
-
-    Purpose:
-        Verify state identity when the Host restarts periodic advertising
-        while a subevent operation is in flight.
-
-    Steps:
-        1. Prepare a subevent, then disable and re-enable the same set.
-        2. Deliver the old subevent's successful completion.
-
-    Expected:
-        - The replacement stays at subevent zero, before its first transmission.
+    """Verify state identity when the Host restarts periodic advertising while a
+    subevent operation is in flight.
     """
     configure_extended(iut)
     iut.ut(
@@ -382,18 +312,8 @@ def test_restarted_train_ignores_old_subevent_completion(iut):
 
 
 def test_failed_response_report_callback_can_restart_train(iut):
-    """A failed subevent report may restart its periodic train.
-
-    Purpose:
-        Verify that a Host restart in a failure report callback cannot advance
-        the replacement's event counter or anchor.
-
-    Steps:
-        1. Supply data and a response slot for the last subevent of an event.
-        2. Complete that subevent untransmitted, restarting in its failure report.
-
-    Expected:
-        - The replacement retains its initial anchor, counter and subevent zero.
+    """Verify that a Host restart in a failure report callback cannot advance the
+    replacement's event counter or anchor.
     """
     configure_extended(iut)
     iut.ut(hci.HCI_LE_Set_Event_Mask_Command(((1 << 64) - 1).to_bytes(8, 'little')))
@@ -436,17 +356,7 @@ def test_failed_response_report_callback_can_restart_train(iut):
 
 
 def test_selected_subevents_share_event_counter(iut):
-    """Listen to subevents 0 and 2 and preserve one counter across both reports.
-
-    Purpose:
-        Listen to subevents 0 and 2 and preserve one counter across both reports.
-
-    Steps:
-        1. Receive subevents 0 and 2 in one event on their CSA#2 channels.
-
-    Expected:
-        - Both reports use the same event counter, which then advances once.
-    """
+    """Listen to subevents 0 and 2 and preserve one counter across both reports."""
     sync = sync_setup(iut, subevents=(0, 2))
     indication(iut, sync, subevent=0)
     indication(iut, sync, subevent=2, data=b'second')
@@ -458,17 +368,7 @@ def test_selected_subevents_share_event_counter(iut):
 
 
 def test_subevent_train_uses_each_payload_once(iut):
-    """Provide data for subevent 0, then observe empty PDUs when no new data arrives.
-
-    Purpose:
-        Provide data for subevent 0, then observe empty PDUs when no new data arrives.
-
-    Steps:
-        1. Supply one payload and observe subevents across two periodic events.
-
-    Expected:
-        - Only the requested instance contains data; later PDUs are empty and unchained.
-    """
+    """Provide data for subevent 0, then observe empty PDUs when no new data arrives."""
     configure_extended(iut)
     iut.ut(
         hci.HCI_LE_Set_Periodic_Advertising_Parameters_V2_Command(
@@ -493,20 +393,8 @@ def test_subevent_train_uses_each_payload_once(iut):
 
 
 def test_long_interval_announces_only_encodable_syncinfo(iut):
-    """A 25.6-second train waits for its SyncInfo offset to become encodable.
-
-    Purpose:
-        Verify that ordinary extended advertising keeps running while a PAwR
-        anchor is farther away than the 13-bit SyncInfo offset can represent.
-
-    Steps:
-        1. Enable 128 subevents at 200 ms and a 25.6-second periodic interval.
-        2. Observe advertising during the first second, then up to 24 seconds.
-
-    Expected:
-        - Early advertisements have no SyncInfo, without raising an exception.
-        - Later advertisements point to the first periodic anchor using a
-          nonzero, representable offset and the unchanged event counter.
+    """Verify that ordinary extended advertising keeps running while a PAwR anchor is
+    farther away than the 13-bit SyncInfo offset can represent.
     """
     configure_extended(iut)
     iut.ut(
@@ -526,19 +414,8 @@ def test_long_interval_announces_only_encodable_syncinfo(iut):
 
 
 def test_mid_event_syncinfo_wraps_counter(iut):
-    """A mid-event announcement points to subevent zero across counter wrap.
-
-    Purpose:
-        Verify the successor of periodic counter 0xFFFF is encoded as zero
-        when an announcement must refer to the following PAwR event.
-
-    Steps:
-        1. Enable a three-subevent train and place it midway through event FFFF.
-        2. Transmit an extended advertising event before the next subevent.
-
-    Expected:
-        - The AUX_ADV_IND SyncInfo names counter zero without overflow.
-        - Its offset points to the following event's subevent-zero anchor.
+    """Verify the successor of periodic counter 0xFFFF is encoded as zero when an
+    announcement must refer to the following PAwR event.
     """
     configure_extended(iut)
     iut.ut(
@@ -563,20 +440,7 @@ def test_mid_event_syncinfo_wraps_counter(iut):
 
 
 def test_radio_conflict_reports_failed_subevent(iut, monkeypatch):
-    """A selected subevent lost to radio contention reports failed reception.
-
-    Purpose:
-        Preserve the Host's v2 observation of every selected subevent even
-        when a competing connection prevents the radio from listening.
-
-    Steps:
-        1. Install an established PAwR sync and deny radio admission.
-        2. Execute its next subevent receive operation.
-
-    Expected:
-        - Report v2 names the selected subevent with Data_Status 0xFF.
-        - No packet is transmitted and the periodic event counter advances.
-    """
+    """A selected subevent lost to radio contention reports failed reception."""
     sync = sync_setup(iut)
     monkeypatch.setattr(iut.link.resource, 'admit', lambda *args, **kwargs: False)
     iut.call(iut.link.roles.synchronization.run_subevent(sync))
@@ -671,20 +535,8 @@ def test_pawr_connect_reply_requires_reserved_airtime(iut, spare_us):
 
 @pytest.mark.parametrize('replacement', [False, True])
 def test_released_train_cannot_commit_delayed_connection(iut, replacement):
-    """A released PAwR sync cannot create a connection after its RF reply.
-
-    Purpose:
-        Apply the existing advertising/initiation lifetime invariant to PAwR
-        connection exchanges that complete after a sync was removed or replaced.
-
-    Steps:
-        1. Retain a connection-acceptance result naming a PAwR sync.
-        2. Remove that sync, optionally replacing it at the same handle.
-        3. Commit the delayed acceptance result.
-
-    Expected:
-        - The result is rejected, without creating a connection or disturbing
-          a replacement sync that reused the handle.
+    """Apply the existing advertising/initiation lifetime invariant to PAwR connection
+    exchanges that complete after a sync was removed or replaced.
     """
     train = sync_setup(iut)
     syncs = iut.link.syncs

@@ -146,24 +146,8 @@ def accepted(peer='C0:11:22:33:44:55', **changes):
 # Connection commit ownership
 # ---------------------------------------------------------------------------
 def test_commit_stops_advertiser_and_assigns_handles(link):
-    """Committing a connection stops its advertiser and allocates a handle.
-
-    Purpose: Verify that accepting a connection from an advertiser disables that
-    advertiser, carries its advertising handle and completed-event count into the
-    result, raises on_connected, allocates increasing handles, and reuses a freed
-    handle (Vol 6, Part B, 4.4.2).
-
-    Steps:
-        1. Publish an enabled advertiser and accept a connection from it.
-        2. Accept a second connection from another peer.
-        3. Delete the first connection and allocate a handle again.
-
-    Expected:
-        - The first connection gets handle 1, the advertiser is disabled, and the
-          advertising handle and event count are carried through.
-        - The listener saw exactly on_connected for the first connection.
-        - The second connection gets handle 2.
-        - After deleting the first, the next allocated handle is 1 again.
+    """Committing a connection stops its advertiser and allocates a handle (Vol 6, Part
+    B, 4.4.2).
     """
     item = Advertising(SELF, handle=4, enabled=True, events=7)
     link.roles.advertising.publish(item)
@@ -179,23 +163,7 @@ def test_commit_stops_advertiser_and_assigns_handles(link):
 
 @pytest.mark.parametrize('action', ['disabled', 'removed'])
 def test_released_advertiser_cannot_commit(link, action):
-    """A released advertiser cannot commit a connection.
-
-    Purpose: Verify that once an advertiser is disabled or removed, a late
-    connection-accept for it commits nothing and raises no event (Vol 6, Part B,
-    4.4.2).
-
-    Steps:
-        1. Publish an enabled advertiser.
-        2. Disable it or remove it, per the action parameter.
-        3. Accept a connection naming that advertiser.
-
-    Expected:
-        - The accept returns None.
-        - No connection exists and no listener event was raised.
-
-    Parameters range over the advertiser being disabled and removed.
-    """
+    """A released advertiser cannot commit a connection (Vol 6, Part B, 4.4.2)."""
     item = Advertising(SELF, handle=4, enabled=True)
     link.roles.advertising.publish(item)
     if action == 'disabled':
@@ -207,20 +175,8 @@ def test_released_advertiser_cannot_commit(link, action):
 
 
 def test_delayed_result_cannot_complete_newer_initiation(link):
-    """A delayed accept cannot complete a newer initiation context.
-
-    Purpose: Verify that a connection-accept carrying a stale initiating context
-    is rejected while a newer initiation is current, and that an accept carrying
-    the current context completes it (Vol 6, Part B, 4.4.4).
-
-    Steps:
-        1. Start an initiation, then replace it with a newer one at a later start.
-        2. Accept a connection carrying the original (stale) initiating context.
-        3. Accept a connection carrying the current context.
-
-    Expected:
-        - The stale accept returns None and the current initiation is unchanged.
-        - The current accept succeeds and clears the initiating context.
+    """A delayed accept cannot complete a newer initiation context (Vol 6, Part B,
+    4.4.4).
     """
     original = Initiating(SELF, PEER, 20, 10, PARAMETERS, 0)
     current = replace(original, start_us=100)
@@ -233,22 +189,9 @@ def test_delayed_result_cannot_complete_newer_initiation(link):
 
 
 def test_old_window_packet_cannot_start_new_initiation(link):
-    """A packet from an old window cannot start a replaced initiation.
-
-    Purpose: Verify that an advertisement received during an initiation that is
-    cancelled and replaced mid-receive does not create a connection for the old
-    context nor transmit, leaving the new initiation current (Vol 6, Part B,
-    4.4.4).
-
-    Steps:
-        1. Start an initiation.
-        2. Patch the radio so the receive cancels it and starts a replacement,
-           then returns a matching advertisement.
-        3. Run the original initiation's receive.
-
-    Expected:
-        - The current initiation is the replacement.
-        - No connection was created and nothing was transmitted.
+    """Verify that an advertisement received during an initiation that is cancelled and
+    replaced mid-receive does not create a connection for the old context nor transmit,
+    leaving the new initiation current (Vol 6, Part B, 4.4.4).
     """
     original = Initiating(SELF, PEER, 20_000, 10_000, PARAMETERS, 0)
     current = replace(original, start_us=100)
@@ -269,21 +212,8 @@ def test_old_window_packet_cannot_start_new_initiation(link):
 
 
 def test_old_connection_cannot_release_reused_handle(link):
-    """A stale connection cannot release a handle reused by a new one.
-
-    Purpose: Verify that releasing an old connection does not free a handle that
-    has since been reassigned to a new connection, so the new connection keeps
-    the handle (Vol 6, Part B, 4.4).
-
-    Steps:
-        1. Accept a connection and release it.
-        2. Accept a new connection that reuses the same handle.
-        3. Release the old connection object again.
-
-    Expected:
-        - The old and new connections share the handle.
-        - The second release of the old connection returns False.
-        - The handle still maps to the new connection.
+    """A stale connection cannot release a handle reused by a new one (Vol 6, Part B,
+    4.4).
     """
     manager = link.roles.connections
     old = link.roles.accepted(accepted())
@@ -313,18 +243,7 @@ def test_old_connection_cannot_release_reused_handle(link):
 @pytest.mark.parametrize('reuse', [False, True])
 @pytest.mark.parametrize('role', [Role.CENTRAL, Role.PERIPHERAL])
 def test_reset_discards_in_flight_acl_receive(iut, role, llid, payload, reuse):
-    """An RX started before HCI Reset cannot deliver data, disconnect or send an ACK.
-
-    Steps:
-        Exchange an empty PDU to establish the ACL. Reset during its next
-        receive window, optionally reuse the handle, then let the old receive
-        go on while the old peer sends data or termination.
-
-    Expected:
-        The closed ACL no longer wants the receive: the old PDU is lost on air.
-        After Command Complete, it produces no HCI event, ACL data or radio
-        transmission. Any new connection keeps its handle.
-    """
+    """An RX started before HCI Reset cannot deliver data, disconnect or send an ACK."""
     connections = iut.link.roles.connections
     old = iut.link.roles.accepted(accepted(role=role))
     iut.lt_tx(
@@ -353,25 +272,9 @@ def test_reset_discards_in_flight_acl_receive(iut, role, llid, payload, reuse):
 
 @pytest.mark.parametrize('extended', [False, True])
 def test_duplicate_connect_request_from_existing_peer_is_ignored(link, extended):
-    """A connect request from an already-connected peer is ignored.
-
-    Purpose: Verify that a CONNECT_IND (legacy or extended) from a peer that is
-    already connected does not create a second connection, keeps the advertiser
-    enabled, and neither raises an event nor transmits (Vol 6, Part B, 4.4.2.4,
-    4.4.2.7).
-
-    Steps:
-        1. Accept a connection from the peer and clear events.
-        2. Publish a connectable advertiser.
-        3. Handle a CONNECT_IND from the same peer, via the extended or legacy
-           path.
-
-    Expected:
-        - The request yields no result; the existing connection is unchanged.
-        - The advertiser stays enabled, no event was raised and nothing was
-          transmitted.
-
-    Parameters range over the legacy and extended request paths.
+    """Verify that a CONNECT_IND (legacy or extended) from a peer that is already
+    connected does not create a second connection, keeps the advertiser enabled, and
+    neither raises an event nor transmits (Vol 6, Part B, 4.4.2.4, 4.4.2.7).
     """
     existing = link.roles.accepted(accepted(str(PEER)))
     link.listener.events.clear()
@@ -396,19 +299,7 @@ def test_duplicate_connect_request_from_existing_peer_is_ignored(link, extended)
 
 
 def test_aux_connect_without_radio_room_is_not_attempted(link):
-    """An AUX_CONNECT_REQ is not sent without radio room.
-
-    Purpose: Verify that an extended initiator does not transmit an
-    AUX_CONNECT_REQ when the radio resource deadline leaves no room for the
-    exchange (Vol 6, Part B, 4.4.4.2).
-
-    Steps:
-        1. Start an initiation and set the resource deadline just ahead of now.
-        2. Run the extended initiate handling for a connectable AUX_ADV_IND.
-
-    Expected:
-        - Nothing was transmitted.
-    """
+    """An AUX_CONNECT_REQ is not sent without radio room (Vol 6, Part B, 4.4.4.2)."""
     link.roles.scanning.start_initiating(Initiating(SELF, PEER, 20, 10, PARAMETERS, 0))
     link.resource.grant = RadioGrant(link.radio.now_us + 10)
     aux = ExtendedPdu(
@@ -423,24 +314,9 @@ def test_aux_connect_without_radio_room_is_not_attempted(link):
 # Advertising lifetime
 # ---------------------------------------------------------------------------
 def test_event_limit_ends_advertising_but_not_periodic_train(link):
-    """Reaching the advertising event limit ends it but keeps the periodic train.
-
-    Purpose: Verify that when an advertiser reaches its max-events limit the
-    legacy/extended advertising ends with Limit Reached while an associated
-    periodic train keeps running and is still scheduled (Vol 6, Part B, 4.4.2.6,
-    4.4.2.12).
-
-    Steps:
-        1. Publish an advertiser at its event limit with a periodic train
-           enabled.
-        2. Update the advertiser and prepare its radio operations.
-        3. Update once more.
-
-    Expected:
-        - The only prepared operation is the periodic TX.
-        - on_advertising_ended was raised once with LIMIT_REACHED_ERROR.
-        - The second update raises nothing more and the periodic train stays
-          enabled.
+    """Verify that when an advertiser reaches its max-events limit the legacy/extended
+    advertising ends with Limit Reached while an associated periodic train keeps running
+    and is still scheduled (Vol 6, Part B, 4.4.2.6, 4.4.2.12).
     """
     item = Advertising(
         SELF,
@@ -470,24 +346,9 @@ def test_event_limit_ends_advertising_but_not_periodic_train(link):
 
 @pytest.mark.parametrize('action', ['reset', 'remove'])
 def test_completion_callback_cannot_prepare_released_context(link, action):
-    """A completion callback cannot prepare a context it released.
-
-    Purpose: Verify that when the on_advertising_ended callback resets the link or
-    removes the sibling advertiser, that sibling is not prepared and a later
-    expire for it raises no further callback (Vol 6, Part B, 4.4.2).
-
-    Steps:
-        1. Publish two advertisers past their deadlines.
-        2. In on_advertising_ended, reset the link or remove the second
-           advertiser per the action.
-        3. Update and prepare the advertisers.
-        4. Expire the second advertiser.
-
-    Expected:
-        - Prepare returns no operations and only the first advertiser ended.
-        - Expiring the second raises no additional callback.
-
-    Parameters range over reset and remove in the callback.
+    """Verify that when the on_advertising_ended callback resets the link or removes the
+    sibling advertiser, that sibling is not prepared and a later expire for it raises no
+    further callback (Vol 6, Part B, 4.4.2).
     """
     manager = link.roles.advertising
     first = Advertising(SELF, handle=1, enabled=True, deadline_us=10)
@@ -539,21 +400,7 @@ def test_queued_radio_work_cannot_transmit_after_advertising_handle_reuse(link):
 
 
 def test_advertising_event_waits_for_a_free_radio_gap(link):
-    """An advertising event defers when the radio is reserved.
-
-    Purpose: Verify that when the radio is reserved for the whole next interval
-    the advertising event transmits nothing, reschedules past now, and does not
-    advance its event count (Vol 6, Part B, 4.4.2).
-
-    Steps:
-        1. Publish an advertiser.
-        2. Make the resource manager report a reservation covering the window.
-        3. Run the advertiser's event.
-
-    Expected:
-        - Nothing was transmitted and the next event is rescheduled past now.
-        - The event count is still zero.
-    """
+    """An advertising event defers when the radio is reserved (Vol 6, Part B, 4.4.2)."""
     item = Advertising(SELF, handle=0, enabled=True, interval_us=100_000)
     link.roles.advertising.publish(item)
     link.roles.reservations = lambda exclude=None: [
@@ -613,23 +460,8 @@ def test_reservations_do_not_extend_advertising_search(link, monkeypatch, recurr
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('period_us', [0, 100])
 def test_scan_duration_timeout_vs_period(link, period_us):
-    """A scan deadline restarts with a period but times out without one.
-
-    Purpose: Verify that at the scan deadline a periodic scan restarts the next
-    period (raising on_scan_period) while a one-shot scan ends (raising
-    on_scan_timeout) (Vol 6, Part B, 4.4.3; Vol 4, Part E, 7.8.65).
-
-    Steps:
-        1. Enable a scan with the parametrized period and a deadline at 10 us.
-        2. Advance the clock to the deadline and run the scan.
-
-    Expected:
-        - With a period: the scan stays active, its start and deadline advance to
-          the next period, and on_scan_period was raised.
-        - Without a period: the active scan is cleared and on_scan_timeout was
-          raised.
-
-    Parameters range over no period and a 100 us period.
+    """A scan deadline restarts with a period but times out without one (Vol 6, Part B,
+    4.4.3; Vol 4, Part E, 7.8.65).
     """
     manager = link.roles.scanning
     manager.start(Scanning(SELF, 20, 10), SELF, 10, period_us)
@@ -646,38 +478,14 @@ def test_scan_duration_timeout_vs_period(link, period_us):
 
 
 def test_idle_scan_event_only_advances_time(link):
-    """An idle scan event only advances the clock.
-
-    Purpose: Verify that handling a scan event with nothing to receive just
-    advances the simulation clock and opens no listen window (Vol 6, Part B,
-    4.4.3).
-
-    Steps:
-        1. Run receive_scan_event for an idle event ending at 500 us.
-
-    Expected:
-        - The clock advanced to 500 us and no listen window opened.
-    """
+    """An idle scan event only advances the clock (Vol 6, Part B, 4.4.3)."""
     run(link, receive_scan_event(link, ScanEvent(500)))
     assert link.radio.now_us == 500 and not link.radio.listens
 
 
 def test_backoff_halves_after_two_successes():
-    """The scan backoff upper limit halves after two consecutive successes.
-
-    Purpose: Verify that the active-scan backoff keeps its upper limit after one
-    success, halves it after two consecutive successes, and settles at the
-    minimum of one with continued successes (Vol 6, Part B, 4.4.3.3).
-
-    Steps:
-        1. Build a backoff with upper limit 8.
-        2. Complete one success, then a second.
-        3. Complete twenty more successes.
-
-    Expected:
-        - The upper limit is still 8 after one success.
-        - It is 4 with the success streak reset after the second.
-        - It settles with upper limit and count both 1.
+    """The scan backoff upper limit halves after two consecutive successes (Vol 6, Part
+    B, 4.4.3.3).
     """
     backoff = ScanBackoff(upper_limit=8)
     generator = random.Random(0)
@@ -691,19 +499,8 @@ def test_backoff_halves_after_two_successes():
 
 
 def test_backoff_saturates_at_256_and_streaks_reset():
-    """The scan backoff saturates at 256 and resets streaks on a mixed outcome.
-
-    Purpose: Verify that repeated failures drive the backoff upper limit to its
-    maximum of 256, and that a success followed by a failure resets the streak
-    counters (Vol 6, Part B, 4.4.3.3).
-
-    Steps:
-        1. Complete twenty failures.
-        2. Complete one success, then one failure.
-
-    Expected:
-        - The upper limit saturates at 256 with the count within [1, 256].
-        - After the success-then-failure, successes is 0 and failures is 1.
+    """The scan backoff saturates at 256 and resets streaks on a mixed outcome (Vol 6,
+    Part B, 4.4.3.3).
     """
     backoff = ScanBackoff()
     generator = random.Random(0)
@@ -719,24 +516,9 @@ def test_backoff_saturates_at_256_and_streaks_reset():
 # Synchronization lifetime
 # ---------------------------------------------------------------------------
 def test_syncinfo_acquires_and_first_packet_establishes(link):
-    """SyncInfo from the right advertiser acquires, then a packet establishes.
-
-    Purpose: Verify that SyncInfo from the wrong advertiser is ignored, SyncInfo
-    from the target seeds the pending sync's anchor and counter, and the first
-    received periodic packet establishes the sync and raises on_sync_established
-    (Vol 6, Part B, 4.4.5).
-
-    Steps:
-        1. Start a pending sync for the peer.
-        2. Deliver SyncInfo from another advertiser, then from the peer.
-        3. Deliver a periodic packet twice.
-
-    Expected:
-        - The wrong-advertiser SyncInfo leaves the sync with no info.
-        - The peer's SyncInfo makes it pending with the seeded next time and
-          counter and no event yet.
-        - The periodic packet establishes it (active, no longer pending) and
-          raises on_sync_established.
+    """Verify that SyncInfo from the wrong advertiser is ignored, SyncInfo from the
+    target seeds the pending sync's anchor and counter, and the first received periodic
+    packet establishes the sync and raises on_sync_established (Vol 6, Part B, 4.4.5).
     """
     sync = PeriodicSync(PEER, 2, 100_000, 100_000)
     manager = link.roles.synchronization
@@ -757,19 +539,7 @@ def test_syncinfo_acquires_and_first_packet_establishes(link):
 
 
 def test_syncinfo_for_already_synchronized_train_is_ignored(link):
-    """SyncInfo for an already-synchronized train is ignored.
-
-    Purpose: Verify that SyncInfo for an advertiser/SID already established is not
-    acquired again by a pending sync (Vol 6, Part B, 4.4.5).
-
-    Steps:
-        1. Mark a sync for the peer/SID as already established.
-        2. Start a pending sync for the same peer/SID via the list.
-        3. Deliver SyncInfo from the peer.
-
-    Expected:
-        - The pending sync still has no info.
-    """
+    """SyncInfo for an already-synchronized train is ignored (Vol 6, Part B, 4.4.5)."""
     manager = link.roles.synchronization
     manager.active[1] = PeriodicSync(PEER, 2, 100_000, established=True, handle=1)
     sync = PeriodicSync(PEER, 2, 100_000, use_list=True)
@@ -780,19 +550,8 @@ def test_syncinfo_for_already_synchronized_train_is_ignored(link):
 
 
 def test_delayed_result_cannot_revive_cancelled_acquisition(link):
-    """A delayed packet cannot revive a cancelled, replaced acquisition.
-
-    Purpose: Verify that a periodic packet carrying a cancelled acquisition does
-    not establish anything while a replacement acquisition is pending (Vol 6,
-    Part B, 4.4.5).
-
-    Steps:
-        1. Start an acquisition, cancel it, and start a replacement.
-        2. Deliver a periodic packet carrying the original acquisition.
-
-    Expected:
-        - The packet is not accepted.
-        - The replacement is still pending and nothing is active.
+    """A delayed packet cannot revive a cancelled, replaced acquisition (Vol 6, Part B,
+    4.4.5).
     """
     manager = link.roles.synchronization
     original = PeriodicSync(PEER, 2, 100_000, 100_000)
@@ -808,20 +567,7 @@ def test_delayed_result_cannot_revive_cancelled_acquisition(link):
 
 
 def test_removed_sync_cannot_publish_later_fragments(link):
-    """A sync removed mid-report publishes no later fragments.
-
-    Purpose: Verify that when the on_periodic_report callback terminates the sync,
-    a following report fragment for that sync is not delivered (Vol 6, Part B,
-    4.4.5).
-
-    Steps:
-        1. Mark a sync as established.
-        2. In on_periodic_report, terminate the sync.
-        3. Report an incomplete fragment, then a complete one.
-
-    Expected:
-        - Only the first fragment ("first") was delivered.
-    """
+    """A sync removed mid-report publishes no later fragments (Vol 6, Part B, 4.4.5)."""
     manager = link.roles.synchronization
     sync = PeriodicSync(PEER, 2, 100_000, 100_000, established=True, handle=1)
     manager.active[1] = sync
@@ -838,19 +584,8 @@ def test_removed_sync_cannot_publish_later_fragments(link):
 
 
 def test_expiry_without_radio_receive(link):
-    """Expiry fails a pending sync and loses an established one.
-
-    Purpose: Verify that expiring synchronization at its deadline fails the
-    pending acquisition and loses the established sync, raising
-    on_sync_established then on_sync_lost (Vol 6, Part B, 4.4.5).
-
-    Steps:
-        1. Set a pending sync and an established sync, both at the deadline.
-        2. Advance the clock to the deadline and expire.
-
-    Expected:
-        - No sync remains pending or active.
-        - The listener saw on_sync_established then on_sync_lost.
+    """Expiry fails a pending sync and loses an established one (Vol 6, Part
+    B, 4.4.5).
     """
     manager = link.roles.synchronization
     pending = PeriodicSync(PEER, 2, 100_000, 20, info=INFO, handle=1)
@@ -867,25 +602,10 @@ def test_expiry_without_radio_receive(link):
 
 @pytest.mark.parametrize('winner', ['connection', 'periodic_tx'])
 def test_periodic_rx_yields_without_refreshing_timeout(link, winner):
-    """Periodic RX yields to a higher-priority event without refreshing timeout.
-
-    Purpose: Verify that when a connection anchor or a periodic TX collides with a
-    periodic RX, the RX yields: it does not listen, advances its event counter and
-    next time by (skip + 1) intervals, and does not refresh its last-reception
-    time or deadline (Vol 6, Part B, 4.4.5).
-
-    Steps:
-        1. Set an established sync with skip 2 due at 10 000 us.
-        2. Add the colliding winner (a connection or a periodic TX) at 10 100 us.
-        3. Run periodic_receive for the sync.
-
-    Expected:
-        - The clock did not advance and no listen opened.
-        - The next time advanced by three intervals and the counter wrapped to 1.
-        - The last-reception time and deadline are unchanged.
-
-    Parameters range over the collision winner being a connection and a periodic
-    TX.
+    """Verify that when a connection anchor or a periodic TX collides with a periodic
+    RX, the RX yields: it does not listen, advances its event counter and next time by
+    (skip + 1) intervals, and does not refresh its last-reception time or deadline (Vol
+    6, Part B, 4.4.5).
     """
     link.radio.now_us = 9999
     sync = PeriodicSync(
@@ -923,21 +643,7 @@ def test_periodic_rx_yields_without_refreshing_timeout(link, winner):
 
 
 def test_periodic_rx_of_non_periodic_pdu_is_ignored(link):
-    """A non-periodic PDU on the sync window is ignored.
-
-    Purpose: Verify that a connectable extended PDU received where a periodic
-    event is expected raises no report and does not refresh the sync's
-    last-reception time (Vol 6, Part B, 4.4.5).
-
-    Steps:
-        1. Set an established sync due at 100 us.
-        2. Script a connectable extended PDU at that time.
-        3. Run periodic_receive for the sync.
-
-    Expected:
-        - No listener event was raised.
-        - The last-reception time is unchanged.
-    """
+    """A non-periodic PDU on the sync window is ignored (Vol 6, Part B, 4.4.5)."""
     sync = PeriodicSync(
         PEER, 1, 100_000, 100_000, info=INFO, next_us=100, established=True, handle=1
     )
@@ -950,21 +656,9 @@ def test_periodic_rx_of_non_periodic_pdu_is_ignored(link):
 
 
 def test_periodic_tx_yields_and_skips_counter(link):
-    """Periodic TX yields to a connection anchor and skips its counter.
-
-    Purpose: Verify that when a connection anchor collides with a periodic TX
-    event the train yields: it transmits nothing but still advances its next time
-    by one interval and wraps its event counter (Vol 6, Part B, 4.4.2.12).
-
-    Steps:
-        1. Add an established connection whose anchor collides with the train.
-        2. Set the advertiser's periodic train due at 10 000 us at the wrap
-           counter.
-        3. Run periodic_transmit for the advertiser.
-
-    Expected:
-        - Nothing was transmitted.
-        - The next time advanced by one interval and the counter wrapped to 0.
+    """Verify that when a connection anchor collides with a periodic TX event the train
+    yields: it transmits nothing but still advances its next time by one interval and
+    wraps its event counter (Vol 6, Part B, 4.4.2.12).
     """
     connection = Connection(link, PARAMETERS, PEER, Role.CENTRAL, 0)
     connection.anchor_us = 10_100
@@ -991,19 +685,8 @@ def test_periodic_tx_yields_and_skips_counter(link):
 # Wire identities and seeded randomness
 # ---------------------------------------------------------------------------
 def test_new_connection_window_avoids_existing_acl(link):
-    """A new connection's window and access address avoid an existing ACL.
-
-    Purpose: Verify that parameters for a new connection pick a non-zero transmit
-    window offset and a different access address from an existing ACL, to keep the
-    two anchors and wire identities distinct (Vol 6, Part B, 4.5.1, 4.5.3).
-
-    Steps:
-        1. Add an established connection.
-        2. Compute connection parameters for a new connection at that anchor.
-
-    Expected:
-        - The window offset is greater than zero.
-        - The access address differs from the existing connection's.
+    """A new connection's window and access address avoid an existing ACL (Vol 6, Part
+    B, 4.5.1, 4.5.3).
     """
     connection = Connection(link, PARAMETERS, PEER, Role.PERIPHERAL, 0)
     connection.established = True
@@ -1014,23 +697,8 @@ def test_new_connection_window_avoids_existing_acl(link):
 
 
 def test_connection_wire_parameters_are_seeded_and_bounded(link):
-    """Connection wire parameters are bounded, varied and reproducible.
-
-    Purpose: Verify that generated connection parameters produce valid access
-    addresses, in-range CRC inits and hop increments, vary across connections,
-    and reproduce exactly when the seeded random state is restored (Vol 6,
-    Part B, 2.3.3.1, 4.5.3).
-
-    Steps:
-        1. Save the random state and generate 100 parameter sets.
-        2. Check each set's access address, CRC init and hop bounds.
-        3. Restore the state and regenerate the same count.
-
-    Expected:
-        - Every access address is valid, CRC init is in range, and hop is within
-          [min, max].
-        - The CRC inits are not all identical.
-        - The regenerated sets equal the originals.
+    """Connection wire parameters are bounded, varied and reproducible (Vol 6, Part B,
+    2.3.3.1, 4.5.3).
     """
     state = link.random.getstate()
     values = [link.connection_parameters(PARAMETERS, 0, 1250) for _ in range(100)]
@@ -1044,39 +712,16 @@ def test_connection_wire_parameters_are_seeded_and_bounded(link):
 
 
 def test_no_connection_window_when_radio_is_full(link):
-    """No connection window is produced when the radio is fully reserved.
-
-    Purpose: Verify that connection parameters cannot be produced when a
-    reservation occupies the radio for the whole schedule, so the generator
-    returns None (Vol 6, Part B, 4.5.1).
-
-    Steps:
-        1. Make the resource manager report a reservation spanning the schedule.
-        2. Compute connection parameters.
-
-    Expected:
-        - The generator returns None.
+    """No connection window is produced when the radio is fully reserved (Vol 6, Part B,
+    4.5.1).
     """
     link.roles.reservations = lambda exclude=None: [RadioReservation(0, 10**9, 10**9)]
     assert link.connection_parameters(PARAMETERS, 0, 1250) is None
 
 
 def test_access_address_allocation_excludes_live_owners(link, monkeypatch):
-    """Access-address allocation skips values used by live owners.
-
-    Purpose: Verify that a new access address rejects candidates already used by
-    a live connection or an enabled periodic train, and may reuse a periodic
-    value once that train is disabled (Vol 6, Part B, 2.1.2).
-
-    Steps:
-        1. Add a connection and an enabled periodic advertiser with known access
-           addresses.
-        2. Feed the generator those two values then a free one.
-        3. Disable the periodic train and feed its old value.
-
-    Expected:
-        - The generator returns the free value while both owners are live.
-        - After disabling the train, its old value is accepted.
+    """Access-address allocation skips values used by live owners (Vol 6, Part B,
+    2.1.2).
     """
     connection = Connection(link, PARAMETERS, PEER, Role.CENTRAL, 0)
     link.connections[connection.handle] = connection
@@ -1098,21 +743,8 @@ def test_access_address_allocation_excludes_live_owners(link, monkeypatch):
     ids=['adv-aa', 'one-bit', 'run', 'pattern'],
 )
 def test_access_address_generator_rejects_invalid_patterns(rejected):
-    """The access-address generator rejects invalid bit patterns.
-
-    Purpose: Verify that the access-address generator discards candidates that
-    match the advertising access address, differ from it by one bit, have long
-    runs, or form disallowed patterns, returning the next valid candidate (Vol 6,
-    Part B, 2.1.2).
-
-    Steps:
-        1. Feed the generator the rejected candidate followed by a valid one.
-
-    Expected:
-        - The generator returns the valid candidate 0x9A328370.
-
-    Parameters range over the advertising AA, a one-bit variant, an all-zero run,
-    and a repeating pattern.
+    """The access-address generator rejects invalid bit patterns (Vol 6, Part
+    B, 2.1.2).
     """
     values = iter([rejected, 0x9A328370])
     generator = type('G', (), {'getrandbits': lambda self, width: next(values)})()
@@ -1120,20 +752,8 @@ def test_access_address_generator_rejects_invalid_patterns(rejected):
 
 
 def test_advertising_delay_seed_is_per_controller_and_reset_repeats():
-    """The advDelay seed is per-controller and reproducible after reset.
-
-    Purpose: Verify that each controller seeds its random generator from its
-    address, so resetting reproduces the same advDelay sequence while two
-    different controllers produce different sequences (Vol 6, Part B, 4.4.2.2.1).
-
-    Steps:
-        1. For two controller addresses, draw a 10-value random sequence.
-        2. Reset the link and draw the sequence again.
-        3. Compare the two controllers' sequences.
-
-    Expected:
-        - Each controller reproduces its sequence after reset.
-        - The two controllers' sequences differ.
+    """The advDelay seed is per-controller and reproducible after reset (Vol 6, Part B,
+    4.4.2.2.1).
     """
     sequences = []
     for address in ('F0:F1:F2:F3:F4:01', 'F0:F1:F2:F3:F4:02'):
@@ -1148,24 +768,8 @@ def test_advertising_delay_seed_is_per_controller_and_reset_repeats():
 
 
 def test_radio_admission_needs_only_clock_and_windows():
-    """Radio admission depends only on the clock, windows and the claiming owner.
-
-    Purpose: Verify that the resource manager admits an event that fits a free
-    window for its owner, refuses one for a different owner, refuses one starting
-    too early, and that a failed claim clears the deadline (Vol 6, Part B,
-    implementation resource arbitration).
-
-    Steps:
-        1. Build a resource manager with a reservation visible to all but the
-           owner.
-        2. Try to admit the owner, then another owner, then the owner with a
-           later earliest start.
-        3. Claim and raise inside the claim.
-
-    Expected:
-        - The owner is admitted, the other owner is not, and the too-early start
-          is not.
-        - After the failed claim the deadline is cleared.
+    """Radio admission depends only on the clock, windows and the claiming owner (Vol 6,
+    Part B, implementation resource arbitration).
     """
     owner = object()
     reservations = [RadioReservation(30, 10, 100, RadioPriority.CONNECTION)]
@@ -1280,20 +884,9 @@ def test_subrated_peripheral_reservation_covers_late_reply(link, update_window):
 
 
 def test_colliding_acl_anchors_share_the_radio(link):
-    """Two ACLs with colliding anchors share the radio fairly.
-
-    Purpose: Verify that two established connections whose anchors collide each
-    still get connection events over time, with the service roughly balanced
-    between them (Vol 6, Part B, 4.5, resource arbitration).
-
-    Steps:
-        1. Add two established connections with distinct access addresses.
-        2. Advance the clock over several connection intervals.
-        3. Count transmissions per connection's access address.
-
-    Expected:
-        - Each connection transmitted at least twice.
-        - The counts differ by at most one.
+    """Verify that two established connections whose anchors collide each still get
+    connection events over time, with the service roughly balanced between them (Vol 6,
+    Part B, 4.5, resource arbitration).
     """
     first = Connection(link, PARAMETERS, PEER, Role.CENTRAL, 0)
     first.established = True
@@ -1319,20 +912,10 @@ def test_colliding_acl_anchors_share_the_radio(link):
 
 
 def test_txadd_identity_is_part_of_connect_peer(link):
-    """The CONNECT_IND TxAdd bit is part of the peer identity.
-
-    Purpose: Verify that the initiator's address type from the CONNECT_IND TxAdd
-    bit is carried into the committed connection's peer, so a public-typed
-    initiator yields a public peer, and that the request's LLData interval is
-    applied (Vol 6, Part B, 2.3.3.1, 4.4.2.4).
-
-    Steps:
-        1. Publish an ADV_IND advertiser.
-        2. Handle a CONNECT_IND whose TxAdd bit is cleared (public initiator).
-
-    Expected:
-        - The committed connection's peer is the public-typed address.
-        - The connection interval matches the CONNECT_IND LLData.
+    """Verify that the initiator's address type from the CONNECT_IND TxAdd bit is
+    carried into the committed connection's peer, so a public-typed initiator yields a
+    public peer, and that the request's LLData interval is applied (Vol 6, Part B,
+    2.3.3.1, 4.4.2.4).
     """
     item = Advertising(
         SELF, handle=0, enabled=True, pdu_type=AdvertisingPduType.ADV_IND
@@ -1354,23 +937,8 @@ def test_txadd_identity_is_part_of_connect_peer(link):
 
 
 def test_periodic_enable_without_free_phase_keeps_nominal_anchor(link):
-    """Enabling a periodic train with no free phase keeps the nominal anchor.
-
-    Purpose: With no gap in the next interval the train starts one interval later
-    and yields to the arbiter event by event, keeping the nominal anchor and a
-    valid seeded access address; re-enabling an already-enabled train changes
-    nothing (Vol 6, Part B, 4.4.2.12).
-
-    Steps:
-        1. Publish an extended advertiser with a periodic interval.
-        2. Make the resource manager report a full-schedule reservation.
-        3. Enable the periodic train at now = 1000 us.
-        4. Enable it again.
-
-    Expected:
-        - The train is enabled with its next anchor one interval after now and a
-          valid access address.
-        - Re-enabling leaves the next anchor unchanged.
+    """Enabling a periodic train with no free phase keeps the nominal anchor (Vol 6,
+    Part B, 4.4.2.12).
     """
     item = Advertising(SELF, handle=0, extended=True, periodic_interval=80)
     link.roles.advertising.publish(item)

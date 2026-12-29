@@ -35,22 +35,7 @@ async def assert_request(phy, expected):
 
 
 def test_failed_blocking_wait_cannot_reuse_a_late_ack(endpoints):
-    """A timed-out blocking wait disconnects and cannot reuse a late ack.
-
-    Purpose: Verify that when ``wait_sync`` times out, the device tears down its
-    FIFOs, sends a DISCONNECT, and rejects a further wait as not connected, so a
-    late PHY ack is never consumed by a stale request.
-
-    Steps:
-        1. Call ``wait_sync(1000, 0)`` and expect a timeout.
-        2. Inspect the device file descriptors and busy flag.
-        3. Call ``wait_sync(0, 5)`` again and read what the PHY received.
-
-    Expected:
-        - The first wait raises TimeoutError; the fds are None and not busy; the
-          second wait raises RuntimeError 'not connected'; the PHY received the
-          WAIT request followed by a DISCONNECT.
-    """
+    """A timed-out blocking wait disconnects and cannot reuse a late ack."""
     device, phy = endpoints
     with pytest.raises(TimeoutError, match='waiting for BabbleSim PHY'):
         device.wait_sync(1000, 0)
@@ -63,19 +48,7 @@ def test_failed_blocking_wait_cannot_reuse_a_late_ack(endpoints):
 
 
 async def test_wait_packet_and_fragmented_ack(endpoints):
-    """An async wait sends one WAIT and accepts a byte-fragmented ack.
-
-    Purpose: Verify ``device.wait`` sends a single WAIT for the target and
-    completes when the WAIT_END ack arrives one byte at a time.
-
-    Steps:
-        1. On the PHY side, receive the WAIT for 1234, then send WAIT_END byte
-           by byte.
-        2. Await ``device.wait(1234)`` concurrently.
-
-    Expected:
-        - The wait completes once the fragmented ack is fully received.
-    """
+    """An async wait sends one WAIT and accepts a byte-fragmented ack."""
     device, phy = endpoints
 
     async with asyncio.timeout(1), asyncio.TaskGroup() as tasks:
@@ -88,19 +61,7 @@ async def test_wait_packet_and_fragmented_ack(endpoints):
 
 
 async def test_wait_sync_handles_fragmented_ack(endpoints):
-    """``wait_sync`` also reassembles a fragmented ack.
-
-    Purpose: Verify ``device.wait_sync`` (run in a thread) completes when
-    WAIT_END arrives one byte at a time.
-
-    Steps:
-        1. On the PHY side, receive the WAIT for 1234 and send WAIT_END
-           fragmented.
-        2. Run ``wait_sync(1234, 5)`` in a thread concurrently.
-
-    Expected:
-        - The blocking wait completes once the fragmented ack is received.
-    """
+    """``wait_sync`` also reassembles a fragmented ack."""
     device, phy = endpoints
 
     async def respond():
@@ -113,18 +74,7 @@ async def test_wait_sync_handles_fragmented_ack(endpoints):
 
 
 def test_wait_sync_has_wall_watchdog_and_releases_request_state(endpoints):
-    """``wait_sync`` times out on wall time and clears busy state.
-
-    Purpose: Verify ``wait_sync`` enforces a wall-clock watchdog, raising
-    TimeoutError when no ack arrives in time and leaving the device not busy.
-
-    Steps:
-        1. Call ``wait_sync(1234, 0.01)`` with no responder.
-
-    Expected:
-        - It raises TimeoutError mentioning 'waiting for BabbleSim' and
-          ``device._busy`` is cleared.
-    """
+    """``wait_sync`` times out on wall time and clears busy state."""
     device, _ = endpoints
     with pytest.raises(TimeoutError, match='waiting for BabbleSim'):
         device.wait_sync(1234, 0.01)
@@ -133,18 +83,8 @@ def test_wait_sync_has_wall_watchdog_and_releases_request_state(endpoints):
 
 @pytest.mark.parametrize('header', [DISCONNECT, 0x1234])
 def test_wait_sync_rejects_disconnect_or_invalid_ack(endpoints, header):
-    """``wait_sync`` rejects a DISCONNECT or unknown ack.
-
-    Purpose: Verify ``wait_sync`` raises when the PHY responds with a DISCONNECT
-    or an unrecognized header instead of WAIT_END.
-
-    Steps:
-        1. Write the parametrized header (DISCONNECT or 0x1234) to the response
-           FIFO.
-        2. Call ``wait_sync(1234, 5)``.
-
-    Expected:
-        - ``RuntimeError`` is raised for both headers.
+    """Verify ``wait_sync`` raises when the PHY responds with a DISCONNECT or an
+    unrecognized header instead of WAIT_END.
     """
     device, phy = endpoints
     os.write(phy.write_fd, HEADER.pack(header))
@@ -154,19 +94,7 @@ def test_wait_sync_rejects_disconnect_or_invalid_ack(endpoints, header):
 
 @pytest.mark.skipif(not hasattr(os, 'pipe2'), reason='FIFO tests require os.pipe2')
 def test_wait_sync_detects_eof(tmp_path):
-    """``wait_sync`` detects PHY EOF as a disconnection.
-
-    Purpose: Verify ``wait_sync`` raises a disconnection error when the PHY
-    response pipe reaches EOF (its write end is closed).
-
-    Steps:
-        1. Build a PhyConnection over nonblocking pipes and close the response
-           write end to force EOF.
-        2. Call ``wait_sync(1234, 5)``.
-
-    Expected:
-        - ``RuntimeError`` mentioning 'disconnected' is raised.
-    """
+    """``wait_sync`` detects PHY EOF as a disconnection."""
     request_read, request_write = os.pipe2(os.O_NONBLOCK)
     response_read, response_write = os.pipe2(os.O_NONBLOCK)
     device = PhyConnection(tmp_path, 0)
@@ -181,20 +109,7 @@ def test_wait_sync_detects_eof(tmp_path):
 
 
 async def test_pending_request_does_not_block_loop_and_rejects_overlap(endpoints):
-    """A pending wait leaves the loop free but rejects a second request.
-
-    Purpose: Verify that a wait pending on the PHY does not block the event loop
-    and that a second concurrent wait is rejected while the first is pending.
-
-    Steps:
-        1. Start ``device.wait(100)`` as a task and read its WAIT on the PHY.
-        2. Attempt a second ``device.wait(200)``.
-        3. Send WAIT_END and await the first wait.
-
-    Expected:
-        - The first task is not done before the ack; the second wait raises
-          RuntimeError 'one pending request'; the first completes after the ack.
-    """
+    """A pending wait leaves the loop free but rejects a second request."""
     device, phy = endpoints
     pending = asyncio.create_task(device.wait(100))
     assert await phy.receive(12) == HEADER.pack(WAIT) + TIME.pack(100)
@@ -207,18 +122,9 @@ async def test_pending_request_does_not_block_loop_and_rejects_overlap(endpoints
 
 @pytest.mark.parametrize('endpoints', [True], indirect=True)
 async def test_blocking_connection_waits_for_the_phy_on_the_thread(endpoints):
-    """A blocking connection keeps the loop still while it waits for the PHY.
-
-    Purpose: Verify that with ``blocking`` set, a wait blocks the thread until
-    the PHY answers, so no other work on the loop runs meanwhile; this is what
-    keeps simulation time still on a loop whose clock is the device.
-
-    Steps:
-        1. Schedule a callback, then wait with ``blocking`` set; a PHY thread
-           answers the WAIT after 50 ms.
-
-    Expected:
-        - The callback ran only after the wait returned.
+    """Verify that with ``blocking`` set, a wait blocks the thread until the PHY
+    answers, so no other work on the loop runs meanwhile; this is what keeps simulation
+    time still on a loop whose clock is the device.
     """
     device, phy = endpoints
     events = []
@@ -255,13 +161,7 @@ async def test_recheck_time_needs_reevaluate(endpoints):
 async def test_nonblocking_request_refuses_a_simulation_time_loop(
     endpoints, monkeypatch
 ):
-    """A nonblocking request refuses a loop marked ``uses_simulation_time``.
-
-    Purpose: Verify the duck-typed check: on a loop whose
-    ``uses_simulation_time`` is true, a nonblocking request fails before any
-    FIFO access, since that loop would advance its clock while it awaits the
-    FIFO.
-    """
+    """A nonblocking request refuses a loop marked ``uses_simulation_time``."""
     device, phy = endpoints
     monkeypatch.setattr(
         asyncio.get_running_loop(), 'uses_simulation_time', True, raising=False
@@ -531,21 +431,9 @@ def _abort_response(abort_us, recheck_us):
 
 
 async def test_receive_frame_answers_abort_reevaluations_until_it_ends(endpoints):
-    """The PHY pauses an RX at each recheck time; the answers move the abort.
-
-    Purpose: Verify that a reception admitted with ``reevaluate`` asks the PHY
-    to pause at the recheck, answers each ABORT_REEVAL with the callback's
-    new abort and recheck, and ends when the PHY reports the aborted search.
-
-    Steps:
-        1. Admit an RX at 11 with a recheck at 60.
-        2. Buffer two ABORT_REEVAL messages, then RX_END (no sync) at 80.
-        3. Answer the first with (170, 80) and the second with abort at 80.
-
-    Expected:
-        - The RX request carries abort 170 and recheck 60.
-        - The callback ran at 60 and at 80 and both answers reached the PHY.
-        - The reception ends with NO_SYNC at 80.
+    """Verify that a reception admitted with ``reevaluate`` asks the PHY to pause at the
+    recheck, answers each ABORT_REEVAL with the callback's new abort and recheck, and
+    ends when the PHY reports the aborted search.
     """
     device, phy = endpoints
     recheck_us = 60
@@ -593,20 +481,8 @@ async def test_receive_frame_answers_abort_reevaluations_until_it_ends(endpoints
 
 
 async def test_transmit_frame_recheck_starts_no_earlier_than_the_frame(endpoints):
-    """A TX recheck before the frame starts moves to the start; TX keeps going.
-
-    Purpose: Verify that a recheck earlier than the transmission start is
-    sent as the start time, and that a reevaluation during the TX is answered
-    before TX_END.
-
-    Steps:
-        1. Admit a TX at 123 with a recheck at 100.
-        2. Buffer ABORT_REEVAL, then TX_END at 197; answer with no further
-           recheck.
-
-    Expected:
-        - The TX request carries recheck 123; the callback ran at 123 with no
-          abort, and the TX returns 197.
+    """Verify that a recheck earlier than the transmission start is sent as the start
+    time, and that a reevaluation during the TX is answered before TX_END.
     """
     device, phy = endpoints
     recheck_us = 100
@@ -638,20 +514,9 @@ def test_a_new_connection_has_no_abort(tmp_path):
 
 
 async def test_an_abort_at_a_pause_ends_the_requests_later_frames(endpoints):
-    """A reevaluation's abort carries to the request's later frames.
-
-    Purpose: Verify that the abort a pause answers stays in effect for the
-    rest of the request: ``abort_us`` reports it, and a frame operation that
-    would start at or after it is refused before it reaches the PHY.
-
-    Steps:
-        1. Admit a TX at 123 with a recheck at 150; buffer ABORT_REEVAL, then
-           TX_END at 150. Answer the pause with an abort at 150.
-        2. Within the same request, try a second TX at 200.
-
-    Expected:
-        - ``abort_us`` is 150 after the first TX; the second TX raises
-          ``ValueError`` and writes nothing to the PHY.
+    """Verify that the abort a pause answers stays in effect for the rest of the
+    request: ``abort_us`` reports it, and a frame operation that would start at or after
+    it is refused before it reaches the PHY.
     """
     device, phy = endpoints
     reevaluate, calls = _reevaluations((150, WIRE_NEVER))
@@ -676,16 +541,7 @@ async def test_an_abort_at_a_pause_ends_the_requests_later_frames(endpoints):
 
 
 async def test_receive_frame_v2_continues_with_the_reevaluated_recheck(endpoints):
-    """A v2 continuation carries the abort and recheck the device last chose.
-
-    Steps:
-        1. Admit a v2 RX at 11 with limit 60; buffer ABORT_REEVAL, the address
-           response and the completion.
-        2. Answer the reevaluation with (170, 90).
-
-    Expected:
-        - RX_V2_CONTINUE carries abort 170 and recheck 90.
-    """
+    """A v2 continuation carries the abort and recheck the device last chose."""
     device, phy = endpoints
     recheck_us = 60
     reevaluate, _ = _reevaluations((170, 90))
@@ -718,18 +574,8 @@ async def test_receive_frame_v2_continues_with_the_reevaluated_recheck(endpoints
 
 
 async def test_cancelled_reevaluation_aborts_before_disconnecting(endpoints):
-    """A cancelled reevaluation answers with an abort, then disconnects.
-
-    Purpose: Verify the device never leaves the PHY waiting for an abort
-    answer. It aborts the RX at the pause and disconnects before any final reply.
-
-    Steps:
-        1. Buffer ABORT_REEVAL.
-        2. Cancel the reevaluation.
-
-    Expected:
-        - The PHY receives the RX request, an abort at 60 with no recheck, and
-          DISCONNECT, in that order, and then EOF.
+    """Verify the device never leaves the PHY waiting for an abort answer. It aborts the
+    RX at the pause and disconnects before any final reply.
     """
     device, phy = endpoints
     recheck_us = 60
@@ -791,17 +637,8 @@ async def test_reevaluation_rejects_a_recheck_that_does_not_advance(endpoints):
 
 @pytest.mark.parametrize('header', [DISCONNECT, 0x1234])
 async def test_unexpected_response_raises_python_exception(endpoints, header):
-    """An unexpected async wait response raises a Python exception.
-
-    Purpose: Verify ``device.wait`` raises when the PHY answers with a
-    DISCONNECT or an unknown header instead of WAIT_END.
-
-    Steps:
-        1. On the PHY side, consume the WAIT and send the parametrized header.
-        2. Await ``device.wait(100)`` concurrently.
-
-    Expected:
-        - ``RuntimeError`` is raised and the connection is closed for both headers.
+    """Verify ``device.wait`` raises when the PHY answers with a DISCONNECT or an
+    unknown header instead of WAIT_END.
     """
     device, phy = endpoints
 
@@ -845,18 +682,7 @@ def test_close_sends_disconnect_once_and_releases_registration(tmp_path):
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='PHY registration requires Linux')
 def test_connect_timeout_removes_owned_registration(tmp_path):
-    """A connect timeout removes only the registration this device created.
-
-    Purpose: Verify that when ``connect`` times out, the device removes its own
-    PHY lock file and leaves its file descriptors unset.
-
-    Steps:
-        1. Build a PhyConnection and call ``connect(timeout=0)``.
-
-    Expected:
-        - ``TimeoutError`` 'did not connect' is raised; the ``.lock`` file does
-          not exist; both file descriptors are ``None``.
-    """
+    """A connect timeout removes only the registration this device created."""
     connection = PhyConnection(tmp_path, 0)
     with pytest.raises(TimeoutError, match='did not connect'):
         connection.connect(timeout=0)
@@ -865,19 +691,7 @@ def test_connect_timeout_removes_owned_registration(tmp_path):
 
 
 def test_duplicate_registration_does_not_remove_other_device_lock(tmp_path):
-    """A duplicate registration fails without removing the other device's lock.
-
-    Purpose: Verify that connecting when a lock for the same device id already
-    exists raises ``FileExistsError`` and leaves the existing lock untouched.
-
-    Steps:
-        1. Write an existing lock file for device 0.
-        2. Build a PhyConnection and call ``connect``.
-
-    Expected:
-        - ``FileExistsError`` is raised and the existing lock content is
-          unchanged.
-    """
+    """A duplicate registration fails without removing the other device's lock."""
     lock = tmp_path / '2G4.d0.lock'
     lock.write_text('existing device')
     connection = PhyConnection(tmp_path, 0)

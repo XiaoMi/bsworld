@@ -96,17 +96,7 @@ def synchronized(host):
     ],
 )
 def test_parameter_ranges(host, changes, status):
-    """Send invalid boundary combinations and check the reply's handle and status.
-
-    Purpose:
-        Send invalid boundary combinations and check the reply's handle and status.
-
-    Steps:
-        1. Configure a set and send each boundary parameter combination over H4.
-
-    Expected:
-        - The status and echoed handle match; ignored fields do not create PAwR state.
-    """
+    """Send invalid boundary combinations and check the reply's handle and status."""
     host.cmd(extended_parameters())
     result = host.cmd(parameters(**changes), status)
     assert result.wire[7] == 0
@@ -127,34 +117,14 @@ def test_parameter_ranges(host, changes, status):
     ],
 )
 def test_subevent_data_validation(host, subevents, starts, counts, data, status):
-    """Reject invalid entries atomically, leaving the request unfilled.
-
-    Purpose:
-        Reject invalid entries atomically, leaving the request unfilled.
-
-    Steps:
-        1. Enable PAwR, then submit an invalid subevent-data array.
-
-    Expected:
-        - Reject the whole command without storing any entry.
-    """
+    """Reject invalid entries atomically, leaving the request unfilled."""
     item = advertise(host)
     host.cmd(SUBEVENT_DATA(0, subevents, starts, counts, data), status)
     assert not item.pawr_state.data
 
 
 def test_subevent_data_is_single_use(host):
-    """Fill a request, reject duplicate publication and consume its payload once.
-
-    Purpose:
-        Fill a request, reject duplicate publication and consume its payload once.
-
-    Steps:
-        1. Fill a window, reject its duplicate, consume it and fill the next window.
-
-    Expected:
-        - Each requested instance receives its data once; old windows are rejected.
-    """
+    """Fill a request, reject duplicate publication and consume its payload once."""
     item = advertise(
         host,
         num_subevents=10,
@@ -173,17 +143,7 @@ def test_subevent_data_is_single_use(host):
 
 @pytest.mark.parametrize('length,status', [(126, 0), (127, 0x45)])
 def test_indication_airtime_limit(host, length, status):
-    """Check the 1M payload boundary before 1.25 ms minus 150 us T_IFS.
-
-    Purpose:
-        Check the 1M payload boundary before 1.25 ms minus 150 us T_IFS.
-
-    Steps:
-        1. Configure 1M with RSD 1.25 ms; submit 126 and 127 payload octets.
-
-    Expected:
-        - 126 octets succeed and 127 return Packet Too Long.
-    """
+    """Check the 1M payload boundary before 1.25 ms minus 150 us T_IFS."""
     advertise(
         host,
         num_subevents=1,
@@ -205,17 +165,7 @@ def test_indication_airtime_limit(host, length, status):
     ],
 )
 def test_truncated_variable_parameters_return_status(host, factory, raw):
-    """Send malformed H4 arrays; expect 0x12 and a usable command channel.
-
-    Purpose:
-        Send malformed H4 arrays; expect 0x12 and a usable command channel.
-
-    Steps:
-        1. Send an H4 command whose declared array or payload is truncated.
-
-    Expected:
-        - Return Invalid Parameters and preserve the command channel.
-    """
+    """Send malformed H4 arrays; expect 0x12 and a usable command channel."""
     advertise(host)
     synchronized(host)
     command = factory.from_parameters(raw)
@@ -227,17 +177,7 @@ def test_truncated_variable_parameters_return_status(host, factory, raw):
     'subevents,status', [([], 0x12), ([128], 0x12), ([5], 0x12), ([0, 2, 4], 0)]
 )
 def test_sync_subevents_replace_selection(host, subevents, status):
-    """Replace the synchronized subevents; reject values outside the train.
-
-    Purpose:
-        Replace the synchronized subevents; reject values outside the train.
-
-    Steps:
-        1. Select a new subevent list on a five-subevent synchronized train.
-
-    Expected:
-        - Valid values replace the list; invalid values leave it unchanged.
-    """
+    """Replace the synchronized subevents; reject values outside the train."""
     sync = synchronized(host)
     host.cmd(SUBEVENTS(1, 0, subevents), status)
     assert sync.pawr.subevents == (tuple(subevents) if not status else (0,))
@@ -245,17 +185,7 @@ def test_sync_subevents_replace_selection(host, subevents, status):
 
 @pytest.mark.parametrize('length,status', [(126, 0), (127, 0x45)])
 def test_response_airtime_limit(host, length, status):
-    """Check response airtime independently of the optional AdvA.
-
-    Purpose:
-        Check response airtime independently of the optional AdvA.
-
-    Steps:
-        1. Submit 126 and 127 response octets for RSS 1.25 ms.
-
-    Expected:
-        - Only the shorter encoded response fits and is accepted.
-    """
+    """Check response airtime independently of the optional AdvA."""
     sync = synchronized(host)
     sync.pawr.timing = replace(TIMING, response_slot_spacing=10)
     host.cmd(RESPONSE_DATA(1, 0, 0, 0, 0, bytes(length)), status)
@@ -270,17 +200,7 @@ def test_response_airtime_limit(host, length, status):
     ],
 )
 def test_response_target_validation(host, event, request_subevent, response, status):
-    """Reject unsynchronized subevents and slots whose request is already past.
-
-    Purpose:
-        Reject unsynchronized subevents and slots whose request is already past.
-
-    Steps:
-        1. Request responses for an unselected, nonexistent or already past target.
-
-    Expected:
-        - Return Command Disallowed or Too Late as appropriate.
-    """
+    """Reject unsynchronized subevents and slots whose request is already past."""
     synchronized(host)
     host.cmd(RESPONSE_DATA(1, event, request_subevent, response, 0, b'x'), status)
 
@@ -288,17 +208,7 @@ def test_response_target_validation(host, event, request_subevent, response, sta
 @pytest.mark.parametrize('transfer', [False, True])
 @pytest.mark.parametrize('version', [0, 1, 2])
 def test_sync_event_versions(host, transfer, version):
-    """Enable both, v1 only or neither; emit only the newest enabled version.
-
-    Purpose:
-        Enable both, v1 only or neither; emit only the newest enabled version.
-
-    Steps:
-        1. Enable both versions, v1 only or neither; emit the sync notification.
-
-    Expected:
-        - Deliver exactly the newest enabled event with the configured PAwR timing.
-    """
+    """Enable both, v1 only or neither; emit only the newest enabled version."""
     family = (
         (
             hci.HCI_LE_Periodic_Advertising_Sync_Transfer_Received_Event,
@@ -330,17 +240,7 @@ def test_sync_event_versions(host, transfer, version):
 
 
 def test_response_reports_fragment_and_preserve_slot_order(host):
-    """Report received/missing slots; split long responses below 255 HCI octets.
-
-    Purpose:
-        Report received/missing slots; split long responses below 255 HCI octets.
-
-    Steps:
-        1. Report a 249-octet response, a missing slot and a final short response.
-
-    Expected:
-        - Fragments fit HCI, retain slot order and reconstruct the exact data.
-    """
+    """Report received/missing slots; split long responses below 255 HCI octets."""
     advertise(host)
     source = [
         SlotResponse(0, bytes(range(249)), -42, -5),

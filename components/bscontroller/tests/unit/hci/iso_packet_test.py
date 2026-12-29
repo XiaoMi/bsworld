@@ -11,16 +11,7 @@ from bscontroller.hci.transport import H4Parser
 
 @pytest.mark.parametrize('status', [0, 1, 2])
 def test_iso_status_and_reserved_bits_at_h4_boundary(status):
-    """Packet status uses bits 14–15; reserved fields do not alter length.
-
-    Steps:
-        1. Construct a complete ISO SDU with the chosen status.
-        2. Set all RFU bits in the handle, length and SDU-length words.
-        3. Parse the frame byte by byte through H4, then decode its SDU.
-
-    Expected:
-        - Exactly one frame arrives; handle, data and two-bit status survive.
-    """
+    """Packet status uses bits 14–15; reserved fields do not alter length."""
     packet = hci.HCI_IsoDataPacket(
         1,
         7,
@@ -55,15 +46,7 @@ def test_iso_status_and_reserved_bits_at_h4_boundary(status):
 
 
 def test_iso_timestamp_and_truncated_length():
-    """A timestamp remains distinct from SDU info; truncated frames fail.
-
-    Steps:
-        1. Serialize a timestamped first fragment and parse its fields.
-        2. Remove a byte without changing Data_Total_Length.
-
-    Expected:
-        - The timestamp is preserved and truncation raises InvalidPacketError.
-    """
+    """A timestamp remains distinct from SDU info; truncated frames fail."""
     packet = hci.HCI_IsoDataPacket(
         3,
         11,
@@ -80,14 +63,7 @@ def test_iso_timestamp_and_truncated_length():
 
 
 def test_read_iso_tx_sync_offset_has_three_octets():
-    """Read ISO TX Sync uses a 24-bit Time_Offset (Vol 4, Part E, 7.8.96).
-
-    Steps:
-        1. Serialize fixed return values and compare the entire wire result.
-
-    Expected:
-        - Time_Offset occupies exactly three octets following Time_Stamp.
-    """
+    """Read ISO TX Sync uses a 24-bit Time_Offset (Vol 4, Part E, 7.8.96)."""
     result = hci.HCI_LE_Read_ISO_TX_Sync_ReturnParameters(0, 1, 2, 0x12345678, 0xABCDEF)
     assert bytes(result).hex() == '000100020078563412efcdab'
 

@@ -29,17 +29,8 @@ Operation = hci.HCI_LE_Set_Extended_Advertising_Data_Command.Operation
 
 
 def test_version_information_follows_config(configured):
-    """Read Local Version Information reports the configured identity.
-
-    Purpose: Verify that HCI and LMP version, revision, subversion and company
-    identifier come from the configuration (Vol 4, Part E, 7.4.1).
-
-    Steps:
-        1. Configure Core 5.4 versions, revision 3, subversion 7, company 0x0059.
-        2. Read Local Version Information.
-
-    Expected:
-        - Every returned field equals the configured value.
+    """Read Local Version Information reports the configured identity (Vol 4, Part E,
+    7.4.1).
     """
     host = configured(
         ControllerConfig(
@@ -57,23 +48,9 @@ def test_version_information_follows_config(configured):
 
 
 def test_le_buffers_report_and_bound_host_acl(configured):
-    """LE Read Buffer Size reports the configured buffers and ACL length is
-    enforced.
-
-    Purpose: Verify that the configured ACL packet count and length are
-    reported (7.8.2) and that the length check applies to Host ACL data, so a
-    configured length larger than one LL PDU is accepted and fragmented by the
-    LL.
-
-    Steps:
-        1. Configure 20 ACL packets of 600 octets.
-        2. Read LE Buffer Size.
-        3. Establish a connection and send a 600-octet ACL packet, then a
-           601-octet one.
-
-    Expected:
-        - LE Read Buffer Size returns 600 octets and 20 packets.
-        - The 600-octet packet is queued; the 601-octet packet is refused.
+    """Verify that the configured ACL packet count and length are reported (7.8.2) and
+    that the length check applies to Host ACL data, so a configured length larger than
+    one LL PDU is accepted and fragmented by the LL.
     """
     host = configured(ControllerConfig(acl_packet_count=20, acl_packet_length=600))
     buffers = host.cmd(hci.HCI_LE_Read_Buffer_Size_Command())
@@ -93,21 +70,9 @@ def test_le_buffers_report_and_bound_host_acl(configured):
 
 
 def test_maximum_data_length_reports_and_caps_negotiation(configured):
-    """Maximum data length is reported and caps the LL_LENGTH_REQ the LL sends.
-
-    Purpose: Verify that the supported maxima reported by LE Read Maximum Data
-    Length come from the configuration (7.8.46), and that a Host request above
-    them is capped to connMaxTx*/connMaxRx* supported in LL_LENGTH_REQ (Vol 6,
-    Part B, 4.5.10).
-
-    Steps:
-        1. Configure TX 100 octets / 1000 us and RX 120 octets / 1100 us.
-        2. Read the maximum data length.
-        3. Establish a connection and Set Data Length to 251 octets / 2120 us.
-
-    Expected:
-        - The read returns the configured maxima.
-        - The queued LL_LENGTH_REQ carries RX 120/1100 and TX 100/1000.
+    """Verify that the supported maxima reported by LE Read Maximum Data Length come
+    from the configuration (7.8.46), and that a Host request above them is capped to
+    connMaxTx*/connMaxRx* supported in LL_LENGTH_REQ (Vol 6, Part B, 4.5.10).
     """
     host = configured(
         ControllerConfig(
@@ -134,21 +99,9 @@ def test_maximum_data_length_reports_and_caps_negotiation(configured):
 
 
 def test_advertising_set_count_and_data_length(configured):
-    """Advertising set count and maximum data length follow the configuration.
-
-    Purpose: Verify that the reported set count and maximum advertising data
-    length (7.8.58, 7.8.57) are the configured ones and that both are enforced
-    when configuring sets and setting extended data.
-
-    Steps:
-        1. Configure 2 sets and 300 octets of advertising data.
-        2. Read both values; configure sets 0 and 1, then set 2.
-        3. Set 250 octets as the first fragment, then 51 more as the last.
-
-    Expected:
-        - The reads return 2 and 300.
-        - Set 2 is refused with MEMORY_CAPACITY_EXCEEDED.
-        - The 301-octet total is refused with MEMORY_CAPACITY_EXCEEDED.
+    """Verify that the reported set count and maximum advertising data length (7.8.58,
+    7.8.57) are the configured ones and that both are enforced when configuring sets and
+    setting extended data.
     """
     host = configured(
         ControllerConfig(advertising_set_count=2, max_advertising_data_length=300)
@@ -175,19 +128,8 @@ def test_advertising_set_count_and_data_length(configured):
 
 
 def test_list_sizes_report_and_bound_additions(configured):
-    """Filter Accept List and Periodic Advertiser List sizes are configurable.
-
-    Purpose: Verify that both list sizes are reported (7.8.14, 7.8.73) and that
-    an addition beyond the configured size is refused.
-
-    Steps:
-        1. Configure a Filter Accept List of 2 and a Periodic Advertiser List of 1.
-        2. Read both sizes; add 3 accept-list entries; add 2 periodic entries.
-
-    Expected:
-        - The reads return 2 and 1.
-        - The third accept-list and second periodic addition return
-          MEMORY_CAPACITY_EXCEEDED.
+    """Verify that both list sizes are reported (7.8.14, 7.8.73) and that an addition
+    beyond the configured size is refused.
     """
     host = configured(
         ControllerConfig(filter_accept_list_size=2, periodic_advertiser_list_size=1)
@@ -218,21 +160,7 @@ def test_list_sizes_report_and_bound_additions(configured):
 
 
 def test_connection_limit_applies_to_initiating_and_advertising(configured):
-    """The configured connection limit bounds both connection roles.
-
-    Purpose: Verify that with ``max_connections`` connections established a new
-    Create Connection is refused with CONNECTION_LIMIT_EXCEEDED and the
-    advertiser no longer accepts a CONNECT_IND, regardless of role.
-
-    Steps:
-        1. Configure 2 connections; establish one Central and one Peripheral.
-        2. Create Connection to a third peer.
-        3. Ask the connection manager whether it accepts a third peer.
-
-    Expected:
-        - Create Connection returns CONNECTION_LIMIT_EXCEEDED.
-        - The manager refuses the third peer.
-    """
+    """The configured connection limit bounds both connection roles."""
     host = configured(ControllerConfig(max_connections=2))
     host.connection(hci.Role.CENTRAL, PEERS[0])
     host.connection(hci.Role.PERIPHERAL, PEERS[1])
@@ -244,20 +172,7 @@ def test_connection_limit_applies_to_initiating_and_advertising(configured):
 
 
 def test_periodic_sync_limit(configured):
-    """The configured periodic sync limit bounds Create Sync.
-
-    Purpose: Verify that with ``max_periodic_syncs`` syncs established a new
-    Create Sync is refused with MEMORY_CAPACITY_EXCEEDED, and accepted again
-    after one is terminated.
-
-    Steps:
-        1. Configure 1 sync and establish it.
-        2. Create Sync for another SID; terminate the sync; Create Sync again.
-
-    Expected:
-        - The first Create Sync returns MEMORY_CAPACITY_EXCEEDED.
-        - After Terminate Sync the Create Sync succeeds.
-    """
+    """The configured periodic sync limit bounds Create Sync."""
     host = configured(ControllerConfig(max_periodic_syncs=1))
     host.link.syncs[1] = PeriodicSync(
         PEER_ADDRESS, 0, 100_000, 100_000, established=True, handle=1
@@ -270,18 +185,7 @@ def test_periodic_sync_limit(configured):
 
 
 def test_controllers_in_one_process_keep_separate_configs(configured):
-    """Two Controllers built from one document report their own values.
-
-    Purpose: Verify that per-Controller entries give each Controller its own
-    limits, so one test topology can mix Controller capabilities.
-
-    Steps:
-        1. Load hci0 and hci1 from a document with different ``aclPacketCount``.
-        2. Build a Controller for each and read LE Buffer Size.
-
-    Expected:
-        - Each Controller reports its own packet count.
-    """
+    """Two Controllers built from one document report their own values."""
     document = {
         'defaults': {'aclPacketLength': 27},
         'controllers': {'hci0': {'aclPacketCount': 3}, 'hci1': {'aclPacketCount': 9}},

@@ -108,22 +108,8 @@ def test_controller_wait_deadline_uses_simulation_timer(delay_us):
 
 
 def test_controller_rejects_overlapping_requests_and_clears_cancelled_one():
-    """Only one PHY request is allowed, and a cancelled one clears it.
-
-    Purpose: Verify ``run_due_now`` rejects a second concurrent request,
-    and that cancelling the first clears the pending request so a new one
-    succeeds.
-
-    Steps:
-        1. Start a first ``run_due_now`` task and let it register.
-        2. Attempt a second request; cancel the first and await its
-           cancellation.
-        3. Issue a fresh request.
-
-    Expected:
-        - The second request raises RuntimeError 'one pending PHY request'.
-        - After cancel the pending request is ``None`` and a new request returns
-          ``None``.
+    """Verify ``run_due_now`` rejects a second concurrent request, and that cancelling
+    the first clears the pending request so a new one succeeds.
     """
     with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(Clock())) as runner:
         loop = runner.get_loop()
@@ -147,20 +133,9 @@ def test_controller_rejects_overlapping_requests_and_clears_cancelled_one():
 def test_work_due_now_uses_the_same_rounded_deadline_as_timers(
     delay_us, expected_events, expected_limit
 ):
-    """The work due now and timers share one rounded deadline comparison.
-
-    Purpose: Verify ``run_due_now`` at 500 us fires a timer whose rounded
-    deadline is now (running it and returning no limit), but returns a later
-    timer's deadline as the limit, using the same microsecond rounding as
-    timers.
-
-    Steps:
-        1. At 500 us, schedule a timer at ``delay_us`` that records the clock.
-        2. Call ``run_due_now``.
-
-    Expected:
-        - For 500 us the timer runs and the limit is ``None``; for 501 us the
-          timer does not run and the returned limit is 501.
+    """Verify ``run_due_now`` at 500 us fires a timer whose rounded deadline is now
+    (running it and returning no limit), but returns a later timer's deadline as the
+    limit, using the same microsecond rounding as timers.
     """
     clock = Clock()
     clock.now_us = 500
@@ -183,12 +158,7 @@ def test_work_due_now_uses_the_same_rounded_deadline_as_timers(
 
 
 def test_work_due_now_includes_a_timer_due_now():
-    """The work due now includes a timer due at the current time.
-
-    Purpose: Verify the loop does not return a limit that would be the
-    current time, as an abort reevaluation at a pause would see, while a timer
-    is due then; the timer runs first and the limit is the next deadline.
-    """
+    """A timer due now must run before the radio can plan its next pause."""
     clock = Clock()
     clock.now_us = 1_000
     with asyncio.Runner(loop_factory=lambda: ControllerEventLoop(clock)) as runner:

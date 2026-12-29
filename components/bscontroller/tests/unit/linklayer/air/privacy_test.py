@@ -18,24 +18,8 @@ HOST_RPA = hci.Address('70:81:94:0D:FB:AA')
 
 
 def test_host_supplied_rpa_is_not_a_controller_generated_local_rpa(iut):
-    """A Host-supplied random address is not reported as a local RPA.
-
-    Purpose: Verify that a connection accepted with Own_Address_Type 1 reports
-    an all-zero Local_Resolvable_Private_Address in the Enhanced Connection
-    Complete event, even when the Host's random address looks resolvable
-    (Vol 4, Part E, 7.7.65.10).
-
-    Steps:
-        1. Upper Tester sets the random address to a resolvable-looking value.
-        2. Upper Tester configures legacy advertising with Own_Address_Type 1
-           and enables it.
-        3. Lower Tester sends CONNECT_IND to that address on channel 37.
-        4. Run one advertising event.
-
-    Expected:
-        - LE Enhanced Connection Complete reports an all-zero local RPA and
-          the Lower Tester address as the peer address.
-        - The new connection uses the Host-supplied address as its own address.
+    """A Host-supplied random address is not reported as a local RPA (Vol 4, Part E,
+    7.7.65.10).
     """
     iut.ut(hci.HCI_LE_Set_Random_Address_Command(HOST_RPA))
     configure_legacy(iut, own=1)
@@ -49,22 +33,8 @@ def test_host_supplied_rpa_is_not_a_controller_generated_local_rpa(iut):
 
 
 def test_random_address_set_after_scan_parameters_applies_on_enable(iut):
-    """The random address set before scan enable is the one the scanner uses.
-
-    Purpose: Verify that a random address set after LE Set Scan Parameters
-    applies when scanning is enabled, and that it cannot be changed while
-    scanning (Vol 4, Part E, 7.8.4).
-
-    Steps:
-        1. Upper Tester sets active scan parameters with Own_Address_Type 1.
-        2. Upper Tester sets the random address.
-        3. Upper Tester enables scanning.
-        4. Upper Tester sets a different random address while scanning.
-
-    Expected:
-        - The scanner uses the random address set in step 2.
-        - Step 4 returns Command Disallowed and the scanner address is
-          unchanged.
+    """The random address set before scan enable is the one the scanner uses (Vol 4,
+    Part E, 7.8.4).
     """
     iut.ut(hci.HCI_LE_Set_Scan_Parameters_Command(1, 16, 16, 1, 0))
     iut.ut(hci.HCI_LE_Set_Random_Address_Command(HOST_RPA))
@@ -75,26 +45,9 @@ def test_random_address_set_after_scan_parameters_applies_on_enable(iut):
 
 
 def test_failed_multi_set_enable_does_not_generate_private_addresses(iut):
-    """A rejected multi-set enable leaves every set disabled and no RPA.
-
-    Purpose: Verify that LE Set Extended Advertising Enable checks every set
-    before changing any advertising or RPA state, so a failure on one set
-    does not generate a local RPA for another (Vol 4, Part E, 7.8.56).
-
-    Steps:
-        1. Upper Tester adds the Lower Tester to the resolving list with a
-           local IRK.
-        2. Upper Tester configures set 0 with Own_Address_Type 2 directed at
-           the Lower Tester, which could generate an RPA.
-        3. Upper Tester configures set 1 with Own_Address_Type 1 and no
-           random address.
-        4. Upper Tester enables sets 0 and 1 in one command.
-        5. Upper Tester reads the local resolvable address for the peer.
-
-    Expected:
-        - The enable returns Invalid HCI Command Parameters.
-        - Neither set is enabled.
-        - The local resolvable address read back is all zeros.
+    """Verify that LE Set Extended Advertising Enable checks every set before changing
+    any advertising or RPA state, so a failure on one set does not generate a local RPA
+    for another (Vol 4, Part E, 7.8.56).
     """
     iut.ut(
         hci.HCI_LE_Add_Device_To_Resolving_List_Command(
@@ -124,25 +77,8 @@ def test_failed_multi_set_enable_does_not_generate_private_addresses(iut):
 
 @pytest.mark.parametrize('policy', [0, 2, 3])
 def test_unresolved_directed_rpa_uses_legacy_directed_report(iut, policy):
-    """An unresolved directed RPA is reported only under policies 2 and 3.
-
-    Purpose: Verify that a legacy scanner reports an ADV_DIRECT_IND whose
-    TargetA is an unresolvable RPA through the LE Directed Advertising Report
-    event only with scanning filter policy 2 or 3, carrying a random direct
-    address type (Vol 4, Part E, 7.7.65.11).
-
-    Steps:
-        1. For policy 3, Upper Tester adds the Lower Tester to the Filter
-           Accept List.
-        2. Upper Tester starts scanning with the parametrized filter policy.
-        3. Lower Tester sends ADV_DIRECT_IND with an RPA TargetA on channel 37.
-        4. Run the scanner.
-
-    Expected:
-        - Policy 0: no event reaches the Host.
-        - Policies 2 and 3: one LE Directed Advertising Report with event type
-          ADV_DIRECT_IND, the Lower Tester address, direct address type
-          Random and the RPA as the direct address, and no other event.
+    """An unresolved directed RPA is reported only under policies 2 and 3 (Vol 4, Part
+    E, 7.7.65.11).
     """
     if policy == 3:
         iut.ut(hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(1, PEER))
@@ -160,23 +96,8 @@ def test_unresolved_directed_rpa_uses_legacy_directed_report(iut, policy):
 
 
 def test_extended_set_does_not_inherit_the_global_random_address(iut):
-    """An extended set does not fall back to the global random address.
-
-    Purpose: Verify that an extended advertising set with Own_Address_Type 1
-    cannot be enabled using the address from LE Set Random Address and needs
-    its own LE Set Advertising Set Random Address (Vol 4, Part E, 7.8.52,
-    7.8.53).
-
-    Steps:
-        1. Upper Tester sets the global random address.
-        2. Upper Tester configures set 0 with Own_Address_Type 1.
-        3. Upper Tester enables set 0.
-        4. Upper Tester sets the random address of set 0.
-        5. Upper Tester enables set 0 again and runs one event.
-
-    Expected:
-        - Step 3 returns Invalid HCI Command Parameters.
-        - Step 5 succeeds and set 0 advertises with its per-set address.
+    """An extended set does not fall back to the global random address (Vol 4, Part E,
+    7.8.52, 7.8.53).
     """
     iut.ut(hci.HCI_LE_Set_Random_Address_Command(HOST_RPA))
     iut.ut(extended_parameters(own_address_type=1))
@@ -198,23 +119,9 @@ def _add_local_irk(iut):
 
 @pytest.mark.parametrize('extended', [False, True])
 def test_scan_enable_requires_random_address_despite_local_irk(iut, extended):
-    """Scanning with own type 0x03 needs a random address even with a Local IRK.
-
-    Purpose: Verify that scan enable rejects Own_Address_Type 0x03 while the
-    random address is unset, although the resolving list holds a Local IRK;
-    scanning has no peer that could supply a matching entry (Vol 4, Part E,
-    7.8.11 and 7.8.65).
-
-    Steps:
-        1. Upper Tester adds the Lower Tester with a nonzero Local IRK.
-        2. Upper Tester sets legacy or extended scan parameters with
-           Own_Address_Type 0x03 and no random address.
-        3. Upper Tester enables scanning.
-        4. Upper Tester sets the random address and enables scanning again.
-
-    Expected:
-        - Step 3 returns Invalid HCI Command Parameters and leaves scanning off.
-        - Step 4 succeeds.
+    """Verify that scan enable rejects Own_Address_Type 0x03 while the random address is
+    unset, although the resolving list holds a Local IRK; scanning has no peer that
+    could supply a matching entry (Vol 4, Part E, 7.8.11 and 7.8.65).
     """
     _add_local_irk(iut)
     if extended:
@@ -236,22 +143,10 @@ def test_scan_enable_requires_random_address_despite_local_irk(iut, extended):
     'policy,status', [(0, 0x00), (1, 0x12)], ids=['peer-entry', 'accept-list']
 )
 def test_initiating_own_type_3_uses_peer_entry_only_for_policy_0(iut, policy, status):
-    """Only policy 0x00 lets a peer's Local IRK replace the random address.
-
-    Purpose: Verify that Create Connection with Own_Address_Type 0x03 and an
-    unset random address succeeds when Peer_Address has a resolving-list entry
-    with a Local IRK under policy 0x00, but fails under the Filter Accept List
-    policy, where Peer_Address is ignored (Vol 4, Part E, 7.8.12).
-
-    Steps:
-        1. Upper Tester adds the Lower Tester with a nonzero Local IRK.
-        2. Upper Tester sends Create Connection to the Lower Tester with
-           Own_Address_Type 0x03 and the parametrized filter policy.
-
-    Expected:
-        - Policy 0x00: Command Status Success and initiation is pending.
-        - Policy 0x01: Command Status Invalid HCI Command Parameters and no
-          initiation starts.
+    """Verify that Create Connection with Own_Address_Type 0x03 and an unset random
+    address succeeds when Peer_Address has a resolving-list entry with a Local IRK under
+    policy 0x00, but fails under the Filter Accept List policy, where Peer_Address is
+    ignored (Vol 4, Part E, 7.8.12).
     """
     _add_local_irk(iut)
     iut.ut(

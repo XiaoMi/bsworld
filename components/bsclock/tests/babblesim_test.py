@@ -16,13 +16,7 @@ from bsclock import BabbleSimClock
 
 
 def test_clock_time_changes_only_after_each_grant():
-    """Each target is a blocking WAIT; ``now_us`` changes once it is granted.
-
-    Expected:
-        - The first grant is at 0; ``now_us`` holds its old value during each
-          WAIT and becomes the target after it.
-        - Decreasing, NEVER and negative targets raise before any WAIT.
-    """
+    """The clock publishes each WAIT target only after the PHY grants it."""
     connection = Mock()
     clock = BabbleSimClock(
         SimpleNamespace(dev_id=3, connection=lambda: connection), step_timeout_seconds=7

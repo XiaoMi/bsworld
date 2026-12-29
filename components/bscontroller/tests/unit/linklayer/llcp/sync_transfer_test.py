@@ -211,29 +211,11 @@ def transfers(dut):
 @pytest.mark.parametrize('role', ROLES)
 @pytest.mark.parametrize('local_sca', [0, 5])
 def test_set_info_transfer_waits_for_the_first_aux_sync_ind(iut, role, local_sca):
-    """Set Info Transfer is sent once the train has transmitted an event.
-
-    Purpose: Verify that the Advertising IUT holds LL_PERIODIC_SYNC_IND until
-    its new train has transmitted an AUX_SYNC_IND, which lastPaEventCounter
-    must name, then sends the Host Service_Data, its SID, address type,
-    address, SCA, PHY bit and a SyncInfo that, relative to connEventCount,
-    points at the next scheduled event within one offset unit (Vol 6, Part B,
-    2.4.2.27; Vol 4, Part E, 7.8.90). Runs for both roles.
-
-    Steps:
-        1. Enable a periodic train; the peer has the Recipient feature.
-        2. Upper Tester sends Set Info Transfer; connection events run past
-           the train's first scheduled event without it being transmitted.
-        3. The train transmits event 0; Lower Tester receives
-           LL_PERIODIC_SYNC_IND in the next connection event and acknowledges.
-
-    Expected:
-        - Command Complete succeeds; no PDU is sent before step 3.
-        - connEventCount names the transmitting event; the SyncInfo anchor is
-          at or before the scheduled event 1, within one unit;
-          lastPaEventCounter is 0 and paEventCounter 1.
-        - ID, SID 3, public AType, local SCA, PHY 0x01, AdvA and train
-          identity match the transfer; no response timer runs; nothing reaches the Host.
+    """Verify that the Advertising IUT holds LL_PERIODIC_SYNC_IND until its new train
+    has transmitted an AUX_SYNC_IND, which lastPaEventCounter must name, then sends the
+    Host Service_Data, its SID, address type, address, SCA, PHY bit and a SyncInfo that,
+    relative to connEventCount, points at the next scheduled event within one offset
+    unit (Vol 6, Part B, 2.4.2.27; Vol 4, Part E, 7.8.90). Runs for both roles.
     """
     dut = iut(role)
     dut.link.sleep_clock_accuracy = local_sca
@@ -265,24 +247,10 @@ def test_set_info_transfer_waits_for_the_first_aux_sync_ind(iut, role, local_sca
 
 @pytest.mark.parametrize('order', ['disable', 'disable-enable'])
 def test_set_info_transfer_dropped_when_the_train_ends(central, order):
-    """A transfer still waiting when its train stops is dropped.
-
-    Purpose: Verify that disabling the set's periodic advertising before its
-    first AUX_SYNC_IND discards the waiting LL_PERIODIC_SYNC_IND, also when
-    the Host enables a new train before the next connection event, and that a
-    later transfer is not held behind it (Vol 6, Part B, 2.4.2.27; Vol 4,
-    Part E, 7.8.90).
-
-    Steps:
-        1. Enable a periodic train; send Set Info Transfer before it transmits.
-        2. Disable periodic advertising (variant: and enable it again); run a
-           connection event.
-        3. Enable it if disabled; the train transmits event 0; send Set Info
-           Transfer again and run a connection event.
-
-    Expected:
-        - No PDU in step 2, and no waiting transfer afterwards.
-        - Exactly one LL_PERIODIC_SYNC_IND in step 3, for the new train.
+    """Verify that disabling the set's periodic advertising before its first
+    AUX_SYNC_IND discards the waiting LL_PERIODIC_SYNC_IND, also when the Host enables a
+    new train before the next connection event, and that a later transfer is not held
+    behind it (Vol 6, Part B, 2.4.2.27; Vol 4, Part E, 7.8.90).
     """
     item = periodic_set(central)
     central.set_peer_features(RECIPIENT)
@@ -310,18 +278,8 @@ def test_set_info_transfer_dropped_when_the_train_ends(central, order):
 
 
 def test_set_info_transfer_names_last_transmitted_event(central):
-    """lastPaEventCounter names an AUX_SYNC_IND the advertiser transmitted.
-
-    Purpose: Verify that once the train has transmitted events, the PDU's
-    lastPaEventCounter is the last transmitted paEventCounter, adjacent to the
-    described event (Vol 6, Part B, 2.4.2.27).
-
-    Steps:
-        1. Enable a periodic train and mark event 4 transmitted, event 5 next.
-        2. Send Set Info Transfer and receive the PDU.
-
-    Expected:
-        - lastPaEventCounter is 4 and paEventCounter is 5.
+    """lastPaEventCounter names an AUX_SYNC_IND the advertiser transmitted (Vol 6, Part
+    B, 2.4.2.27).
     """
     item = periodic_set(central)
     item.periodic_counter, item.periodic_last_counter = 5, 4
@@ -352,22 +310,8 @@ def test_transfer_owns_the_acl_until_first_transmission(central):
 
 
 def test_long_offset_moves_conn_event_count(central):
-    """A train event beyond the largest offset moves connEventCount forward.
-
-    Purpose: Verify that when the next train event is more than the largest
-    syncPacketWindowOffset from this event, the sender names the latest earlier
-    connection event, keeping the offset below one connection interval
-    (Vol 6, Part B, 2.4.2.27, 2.3.4.6).
-
-    Steps:
-        1. Enable a train with a 5-s interval; it transmitted event 0, and
-           event 1 is 5 s away.
-        2. Send Set Info Transfer and receive the PDU.
-
-    Expected:
-        - connEventCount is ahead of this event by fewer than 2^14 events.
-        - The offset is below one connection interval; the anchor lies within
-          one unit before the scheduled event.
+    """A train event beyond the largest offset moves connEventCount forward (Vol 6, Part
+    B, 2.4.2.27, 2.3.4.6).
     """
     item = periodic_set(central, 4000)
     item.periodic_counter, item.periodic_last_counter = 1, 0
@@ -384,21 +328,9 @@ def test_long_offset_moves_conn_event_count(central):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_sync_conn_event_count_names_an_earlier_reception(iut, role):
-    """syncConnEventCount names an earlier event that received a packet.
-
-    Purpose: Verify that the sender names the latest event with a received
-    packet, and an earlier one once this event has received, so that it never
-    equals the transmitting event (Vol 6, Part B, 2.4.2.27). Runs for both
-    roles.
-
-    Steps:
-        1. Receive packets in events 3 and 4; run to event 6; the train has
-           transmitted.
-        2. Send Set Info Transfer; receive in event 6 before transmitting.
-
-    Expected:
-        - Before reception in event 6 the PDU would name event 4; after it,
-          the transmitted PDU still names event 4.
+    """Verify that the sender names the latest event with a received packet, and an
+    earlier one once this event has received, so that it never equals the transmitting
+    event (Vol 6, Part B, 2.4.2.27). Runs for both roles.
     """
     dut = iut(role)
     transmitted(dut, periodic_set(dut))
@@ -418,17 +350,8 @@ def test_sync_conn_event_count_names_an_earlier_reception(iut, role):
 
 
 def test_sync_conn_event_count_without_an_earlier_reception(peripheral):
-    """With only this event received, syncConnEventCount names this event.
-
-    Purpose: Verify that before any reception, and when only the current event
-    has received a packet, the sender names an event it actually used rather
-    than an event without reception (Vol 6, Part B, 2.4.2.27).
-
-    Steps:
-        1. Run to event 2 without receptions; receive in event 2.
-
-    Expected:
-        - syncConnEventCount is event 2.
+    """With only this event received, syncConnEventCount names this event (Vol 6, Part
+    B, 2.4.2.27).
     """
     connection = peripheral.connection
     peripheral.run_events(2)
@@ -437,19 +360,9 @@ def test_sync_conn_event_count_without_an_earlier_reception(peripheral):
 
 
 def test_retransmission_keeps_the_prepared_pdu(central):
-    """A retransmitted LL_PERIODIC_SYNC_IND keeps its first-transmission fields.
-
-    Purpose: Verify that the fields are fixed at first transmission, so an
-    unacknowledged PDU is retransmitted unchanged in a later event; its
-    connEventCount still lies within 2^14 events of that event (2.4.2.27).
-
-    Steps:
-        1. Send Set Info Transfer; Lower Tester receives the PDU and does not
-           acknowledge.
-        2. In the next event, Lower Tester receives the retransmission.
-
-    Expected:
-        - Both transmissions carry identical octets.
+    """Verify that the fields are fixed at first transmission, so an unacknowledged PDU
+    is retransmitted unchanged in a later event; its connEventCount still lies within
+    2^14 events of that event (2.4.2.27).
     """
     transmitted(central, periodic_set(central))
     central.set_peer_features(RECIPIENT)
@@ -482,20 +395,8 @@ def test_retransmission_keeps_the_prepared_pdu(central):
 def test_set_info_transfer_errors(
     central, features, handle, advertising, enable, status
 ):
-    """Set Info Transfer rejects an unusable set, connection or peer.
-
-    Purpose: Verify Unknown Advertising Identifier for a missing set, Command
-    Disallowed while its periodic advertising is disabled, Unknown Connection
-    Identifier, and Unsupported Remote Feature when the peer has not indicated
-    the Recipient feature, including before Feature Exchange (Vol 4, Part E,
+    """Set Info Transfer rejects an unusable set, connection or peer (Vol 4, Part E,
     7.8.90; Vol 6, Part B, 4.5.11).
-
-    Steps:
-        1. Configure the set and the peer features for the variant.
-        2. Send Set Info Transfer.
-
-    Expected:
-        - Command Complete carries the variant status; nothing is queued.
     """
     periodic_set(central, enable=enable)
     central.set_peer_features(features)
@@ -510,23 +411,10 @@ def test_set_info_transfer_errors(
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', ROLES)
 def test_sync_transfer_describes_received_train(iut, role):
-    """Sync Transfer describes the train from its last received AUX_SYNC_IND.
-
-    Purpose: Verify that a synchronized IUT names the last received event in
-    lastPaEventCounter, points SyncInfo at the following event, keeps the
-    advertiser's SCA, channel map and PHY, and sends the over-air RPA with a
-    random AType (Vol 6, Part B, 2.4.2.27; Vol 4, Part E, 7.8.89).
-
-    Steps:
-        1. Run ten events; the sync last received event 7 30 ms ago on LE 2M.
-        2. Upper Tester sends Sync Transfer for that sync.
-        3. Lower Tester receives LL_PERIODIC_SYNC_IND.
-
-    Expected:
-        - lastPaEventCounter 7, paEventCounter 8, anchor 70 ms after this event
-          within one unit, connEventCount this event.
-        - SyncInfo SCA 2 and channel map from the train; PDU SCA 50 ppm; PHY
-          0x02; random AType and the RPA as AdvA; SID 2.
+    """Verify that a synchronized IUT names the last received event in
+    lastPaEventCounter, points SyncInfo at the following event, keeps the advertiser's
+    SCA, channel map and PHY, and sends the over-air RPA with a random AType (Vol 6,
+    Part B, 2.4.2.27; Vol 4, Part E, 7.8.89).
     """
     dut = iut(role)
     dut.run_events(10)
@@ -558,19 +446,8 @@ def test_sync_transfer_describes_received_train(iut, role):
 
 
 def test_counter_rule_falls_back_to_the_next_received_event(central):
-    """An old reception makes SyncInfo name the event after it.
-
-    Purpose: Verify that when the next train event is more than one event and
-    5 s after lastPaEventCounter, the SyncInfo names lastPaEventCounter + 1 in
-    the past, with connEventCount in the past (Vol 6, Part B, 2.4.2.27).
-
-    Steps:
-        1. Run 300 events; the sync last received event 7 about 6 s ago.
-        2. Send Sync Transfer and receive the PDU.
-
-    Expected:
-        - paEventCounter is 8 and its anchor is 100 ms after that reception.
-        - connEventCount is earlier than this event.
+    """An old reception makes SyncInfo name the event after it (Vol 6, Part B,
+    2.4.2.27).
     """
     central.run_events(300)
     last = central.connection.anchor_us - 6_000_000
@@ -587,22 +464,8 @@ def test_counter_rule_falls_back_to_the_next_received_event(central):
 
 
 def test_old_reception_waits_for_a_fresh_one(central):
-    """A train last received 2^14 connection events ago waits for a reception.
-
-    Purpose: Verify that when the lastPaEventCounter rule forces a SyncInfo
-    event so far back that no connEventCount within 2^14 events of the
-    transmitting event can reference it, the sender holds the PDU until the
-    train is received again (Vol 6, Part B, 2.4.2.27).
-
-    Steps:
-        1. The sync last received event 7 so that event 8 is 2^14 connection
-           intervals before this event.
-        2. Send Sync Transfer; run a connection event.
-        3. The sync receives event 9 30 ms before the next connection event.
-
-    Expected:
-        - Command Complete succeeds; no PDU in step 2.
-        - The PDU then names lastPaEventCounter 9 and paEventCounter 10.
+    """A train last received 2^14 connection events ago waits for a reception (Vol 6,
+    Part B, 2.4.2.27).
     """
     anchor = central.connection.anchor_us
     sync = synchronized(
@@ -619,18 +482,7 @@ def test_old_reception_waits_for_a_fresh_one(central):
 
 
 def test_sync_transfer_unknown_sync(central):
-    """Sync Transfer for an unknown Sync_Handle is rejected.
-
-    Purpose: Verify Unknown Advertising Identifier when Sync_Handle names no
-    synchronized train, before the connection is checked (Vol 4, Part E,
-    7.8.89).
-
-    Steps:
-        1. Send Sync Transfer with Sync_Handle 1 and no synchronized train.
-
-    Expected:
-        - Command Complete with 0x42 and the connection handle.
-    """
+    """Sync Transfer for an unknown Sync_Handle is rejected (Vol 4, Part E, 7.8.89)."""
     central.set_peer_features(RECIPIENT)
     result = sync_transfer(central, 0x0EFF)
     assert result.status == ErrorCode.UNKNOWN_ADVERTISING_IDENTIFIER_ERROR
@@ -642,17 +494,9 @@ def test_sync_transfer_unknown_sync(central):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', ROLES)
 def test_default_mode_ignores_transfer(iut, role):
-    """The reset transfer mode ignores LL_PERIODIC_SYNC_IND.
-
-    Purpose: Verify that with Mode 0x00, the default after reset, a valid PDU is
-    acknowledged without LL_UNKNOWN_RSP, synchronization or a Host event
-    (Vol 4, Part E, 7.8.92; Vol 6, Part B, 5.1.13). Runs for both roles.
-
-    Steps:
-        1. Lower Tester sends a valid LL_PERIODIC_SYNC_IND.
-
-    Expected:
-        - No reply PDU, no transfer context and no Host event.
+    """Verify that with Mode 0x00, the default after reset, a valid PDU is acknowledged
+    without LL_UNKNOWN_RSP, synchronization or a Host event (Vol 4, Part E, 7.8.92; Vol
+    6, Part B, 5.1.13). Runs for both roles.
     """
     dut = iut(role)
     deliver(dut, indication(event=dut.event_counter))
@@ -662,18 +506,8 @@ def test_default_mode_ignores_transfer(iut, role):
 
 @pytest.mark.parametrize('phy', [0x00, 0x06, 0x07, 0x08, 0x80], ids=hex)
 def test_unusable_phy_is_ignored(peripheral, phy):
-    """A PHY field without exactly one supported bit is ignored.
-
-    Purpose: Verify that the recipient ignores LL_PERIODIC_SYNC_IND whose PHY
-    field has no bit, several bits or an RFU bit: no reply, no synchronization
-    and no Host event (Vol 6, Part B, 5.1.13).
-
-    Steps:
-        1. Enable receipt with Mode 0x02.
-        2. Lower Tester sends the PDU with the variant PHY value.
-
-    Expected:
-        - No reply PDU, no transfer context and no Host event.
+    """A PHY field without exactly one supported bit is ignored (Vol 6, Part
+    B, 5.1.13).
     """
     assert receive_mode(peripheral) == ErrorCode.SUCCESS
     deliver(peripheral, indication(event=peripheral.event_counter, phy=phy))
@@ -686,23 +520,10 @@ def test_unusable_phy_is_ignored(peripheral, phy):
 )
 @pytest.mark.parametrize('role', ROLES)
 def test_transfer_starts_synchronizing(iut, role, bit, phy):
-    """A valid transfer starts synchronizing at the described anchor.
-
-    Purpose: Verify that with receipt enabled the recipient starts a transfer
-    synchronization on the indicated PHY at Tnominal = anchor(connEventCount) +
-    offset, keeping SID, address, Service_Data and the mode's reporting, skip
-    and timeout (Vol 6, Part B, 5.1.13, 5.1.13.1; Vol 4, Part E, 7.8.91).
-
-    Steps:
-        1. Enable receipt with Mode 0x03, Skip 2 and a 1-s timeout.
-        2. Lower Tester sends the PDU naming the event three ahead, offset
-           3000 us, paEventCounter 9.
-
-    Expected:
-        - One transfer context, not yet active and with no Host event.
-        - Its anchor is three intervals plus 3000 us after this event's anchor;
-          its counter is 9; its PHY, address, SID and origin match.
-        - Reports and duplicate filtering are enabled; skip 2; timeout 1 s.
+    """Verify that with receipt enabled the recipient starts a transfer synchronization
+    on the indicated PHY at Tnominal = anchor(connEventCount) + offset, keeping SID,
+    address, Service_Data and the mode's reporting, skip and timeout (Vol 6, Part B,
+    5.1.13, 5.1.13.1; Vol 4, Part E, 7.8.91).
     """
     dut = iut(role)
     assert receive_mode(dut, mode=3, skip=2, timeout=100) == ErrorCode.SUCCESS
@@ -725,21 +546,9 @@ def test_transfer_starts_synchronizing(iut, role, bit, phy):
 
 
 def test_past_reference_listens_for_the_next_event(central):
-    """A past connEventCount resolves to the train's next event after now.
-
-    Purpose: Verify that a connEventCount in the past is the nearest event with
-    that counter, and that the recipient listens first for the train's next
-    event after the PDU, advancing paEventCounter accordingly (Vol 6, Part B,
-    2.4.2.27, 5.1.13.1).
-
-    Steps:
-        1. Enable receipt; run twenty events.
-        2. Lower Tester sends the PDU naming the event ten earlier, offset 3000
-           us, a 7.5-ms interval and paEventCounter 0xFFFE.
-
-    Expected:
-        - The anchor is on that grid, after now and within one interval of it.
-        - The counter advanced by the number of elapsed train events, wrapping.
+    """Verify that a connEventCount in the past is the nearest event with that counter,
+    and that the recipient listens first for the train's next event after the PDU,
+    advancing paEventCounter accordingly (Vol 6, Part B, 2.4.2.27, 5.1.13.1).
     """
     assert receive_mode(central) == ErrorCode.SUCCESS
     central.run_events(20)
@@ -783,23 +592,8 @@ def test_past_reference_listens_for_the_next_event(central):
     ],
 )
 def test_counters_beyond_their_limits_are_ignored(central, event, last, accepted):
-    """Counters outside the LL_PERIODIC_SYNC_IND limits are ignored.
-
-    Purpose: Verify that the recipient ignores a PDU whose connEventCount is
-    2^14 or more events from the receiving event, or whose lastPaEventCounter
-    is neither equal nor adjacent to PeriodicEventCounter and more than 5 s
-    from it, before taking a sync handle or radio time, and accepts both
-    limits (Vol 6, Part B, 2.4.2.27).
-
-    Steps:
-        1. Enable receipt; the SyncInfo names paEventCounter 9 with a 100-ms
-           interval.
-        2. Lower Tester sends the PDU with the variant connEventCount offset
-           and lastPaEventCounter.
-
-    Expected:
-        - A transfer context exists only for the accepted variants; no Host
-          event and no reply PDU.
+    """Counters outside the LL_PERIODIC_SYNC_IND limits are ignored (Vol 6, Part B,
+    2.4.2.27).
     """
     assert receive_mode(central) == ErrorCode.SUCCESS
     deliver(
@@ -815,18 +609,8 @@ def test_counters_beyond_their_limits_are_ignored(central, event, last, accepted
 
 
 def test_already_synchronized_train_is_ignored(central):
-    """A transfer for a synchronized train is ignored.
-
-    Purpose: Verify that the recipient ignores a PDU describing a train it is
-    already synchronized with, generating no Host event (Vol 6, Part B,
-    5.1.13; Vol 4, Part E, 7.7.65.24 Note).
-
-    Steps:
-        1. Enable receipt; the IUT is synchronized with SID 2 of the advertiser.
-        2. Lower Tester sends the PDU for that train, then for SID 3.
-
-    Expected:
-        - Only the second starts a transfer context; no Host event.
+    """A transfer for a synchronized train is ignored (Vol 6, Part B, 5.1.13; Vol 4,
+    Part E, 7.7.65.24 Note).
     """
     assert receive_mode(central) == ErrorCode.SUCCESS
     synchronized(central, last_rx_us=0)
@@ -838,16 +622,8 @@ def test_already_synchronized_train_is_ignored(central):
 
 
 def test_transfer_in_progress_is_not_restarted(central):
-    """A second transfer for a train being synchronized is ignored.
-
-    Purpose: Verify that a PDU for a train whose transfer synchronization is
-    in progress neither restarts nor duplicates it (Vol 6, Part B, 5.1.13).
-
-    Steps:
-        1. Enable receipt; Lower Tester sends the same PDU twice.
-
-    Expected:
-        - One transfer context, unchanged by the second PDU.
+    """A second transfer for a train being synchronized is ignored (Vol 6, Part B,
+    5.1.13).
     """
     assert receive_mode(central) == ErrorCode.SUCCESS
     deliver(central, indication(event=central.event_counter))
@@ -857,19 +633,8 @@ def test_transfer_in_progress_is_not_restarted(central):
 
 
 def test_resolvable_advertiser_reports_identity(central):
-    """A resolvable AdvA is resolved to the identity in the resolving list.
-
-    Purpose: Verify that the recipient resolves an RPA AdvA with the resolving
-    list, so the sync is identified by the random identity while retaining the
-    over-air RPA (Vol 6, Part B, 2.4.2.27; Vol 4, Part E, 7.7.65.24).
-
-    Steps:
-        1. Add the advertiser's identity and IRK; enable address resolution.
-        2. Enable receipt; Lower Tester sends the PDU with an RPA from that IRK.
-
-    Expected:
-        - The sync address is the random identity (type 0x03); the over-air
-          address is the RPA.
+    """A resolvable AdvA is resolved to the identity in the resolving list (Vol 6, Part
+    B, 2.4.2.27; Vol 4, Part E, 7.7.65.24).
     """
     privacy = central.link.privacy
     assert privacy.add(IDENTITY, PEER_IRK, bytes(16)) == ErrorCode.SUCCESS
@@ -887,17 +652,8 @@ def test_resolvable_advertiser_reports_identity(central):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_wrong_length_draws_unknown_rsp(iut, role):
-    """A truncated LL_PERIODIC_SYNC_IND draws LL_UNKNOWN_RSP.
-
-    Purpose: Verify that a PDU without the 34-octet CtrData is not interpreted
-    and is answered with LL_UNKNOWN_RSP (Vol 6, Part B, 2.4.2). Runs for both
-    roles.
-
-    Steps:
-        1. Enable receipt; Lower Tester sends the PDU without its last octet.
-
-    Expected:
-        - Lower Tester receives LL_UNKNOWN_RSP for opcode 0x1C; no context.
+    """Verify that a PDU without the 34-octet CtrData is not interpreted and is answered
+    with LL_UNKNOWN_RSP (Vol 6, Part B, 2.4.2). Runs for both roles.
     """
     dut = iut(role)
     assert receive_mode(dut) == ErrorCode.SUCCESS
@@ -911,17 +667,8 @@ def test_wrong_length_draws_unknown_rsp(iut, role):
 
 
 def test_without_recipient_feature_draws_unknown_rsp(central):
-    """Without the Recipient feature, LL_PERIODIC_SYNC_IND is unknown.
-
-    Purpose: Verify that a Link Layer not supporting the Recipient feature
-    answers the 35-octet PDU with LL_UNKNOWN_RSP rather than dropping it
-    (Vol 6, Part B, 2.4.2, 4.6.24).
-
-    Steps:
-        1. Remove the Recipient feature; Lower Tester sends the PDU.
-
-    Expected:
-        - Lower Tester receives LL_UNKNOWN_RSP for opcode 0x1C.
+    """Without the Recipient feature, LL_PERIODIC_SYNC_IND is unknown (Vol 6, Part B,
+    2.4.2, 4.6.24).
     """
     central.link.features &= ~RECIPIENT
     central.event_prepare()
@@ -932,19 +679,9 @@ def test_without_recipient_feature_draws_unknown_rsp(central):
 
 
 def test_no_free_sync_reports_capacity_failure(central):
-    """A transfer with no free sync handle reports Memory Capacity Exceeded.
-
-    Purpose: Verify that when every sync handle is in use, the recipient notifies
-    the Host of the failed synchronization with status 0x07 and Sync_Handle
-    zero (Vol 6, Part B, 5.1.13; Vol 4, Part E, 7.7.65.24).
-
-    Steps:
-        1. Fill every sync handle with an unrelated synchronized train.
-        2. Enable receipt; Lower Tester sends the PDU.
-
-    Expected:
-        - Upper Tester receives the transfer event with 0x07, Sync_Handle 0 and
-          the PDU's Service_Data, SID and address; no context remains.
+    """Verify that when every sync handle is in use, the recipient notifies the Host of
+    the failed synchronization with status 0x07 and Sync_Handle zero (Vol 6, Part B,
+    5.1.13; Vol 4, Part E, 7.7.65.24).
     """
     for handle in range(1, central.link.config.max_periodic_syncs + 1):
         central.link.syncs[handle] = PeriodicSync(
@@ -996,21 +733,8 @@ def test_no_free_sync_reports_capacity_failure(central):
     ],
 )
 def test_transfer_parameter_checks(central, mode, skip, timeout, cte, status):
-    """Transfer mode parameters are validated for both commands.
-
-    Purpose: Verify the per-connection and default commands reject an RFU Mode,
-    out-of-range Skip or Sync_Timeout, all defined CTE_Type bits (Command
-    Disallowed) and a reserved CTE_Type bit, and accept defined CTE
-    restrictions and Mode 0x03 with the ADI feature at the range limits
-    (Vol 4, Part E, 7.8.91, 7.8.92).
-
-    Steps:
-        1. Send the per-connection command with the variant parameters.
-        2. Send the default command with the same parameters.
-
-    Expected:
-        - Both return the variant status; the per-connection one also returns
-          the connection handle.
+    """Transfer mode parameters are validated for both commands (Vol 4, Part E, 7.8.91,
+    7.8.92).
     """
     result = transfer_parameters(central, mode, skip, timeout, cte)
     assert (result.status, result.connection_handle) == (status, central.handle)
@@ -1018,35 +742,15 @@ def test_transfer_parameter_checks(central, mode, skip, timeout, cte, status):
 
 
 def test_transfer_parameters_unknown_connection(central):
-    """The per-connection mode needs a current connection.
-
-    Purpose: Verify Unknown Connection Identifier for a handle without a
-    connection (Vol 4, Part E, 7.8.91).
-
-    Steps:
-        1. Send the per-connection command for handle 0x0EFF.
-
-    Expected:
-        - Command Complete with 0x02 and handle 0x0EFF.
-    """
+    """The per-connection mode needs a current connection (Vol 4, Part E, 7.8.91)."""
     result = transfer_parameters(central, handle=0x0EFF)
     assert result.status == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
     assert result.connection_handle == 0x0EFF
 
 
 def test_default_mode_applies_to_later_connections(iut):
-    """The default mode applies to connections created after the command.
-
-    Purpose: Verify that Set Default Periodic Advertising Sync Transfer
-    Parameters leaves existing connections unchanged and seeds later ones
-    (Vol 4, Part E, 7.8.92).
-
-    Steps:
-        1. Create a connection; set the default mode to 0x02.
-        2. Create a second connection; Lower Tester sends a valid PDU on each.
-
-    Expected:
-        - Only the second connection starts a transfer synchronization.
+    """The default mode applies to connections created after the command (Vol 4, Part E,
+    7.8.92).
     """
     first = iut(CENTRAL)
     assert default_parameters(first).status == ErrorCode.SUCCESS

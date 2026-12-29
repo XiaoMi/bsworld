@@ -110,16 +110,7 @@ def transmit_control(connection):
 def test_create_big_test_rejects_invalid_configuration_atomically(
     host, changes, status
 ):
-    """Create BIG Test rejects invalid inputs before reserving any resources.
-
-    Steps:
-        1. Configure a periodic advertising train and send each invalid command.
-        2. Inspect live group/stream counts and then send a valid command.
-
-    Expected:
-        - Command Status reports the required error; no partial BIG remains.
-        - A subsequent valid create succeeds with the same BIG handle.
-    """
+    """Create BIG Test rejects invalid inputs before reserving any resources."""
     advertising(host)
     host.cmd_status(create_big(**changes), status)
     assert not host.link.roles.broadcast.groups and not host.link.roles.iso.streams
@@ -127,17 +118,7 @@ def test_create_big_test_rejects_invalid_configuration_atomically(
 
 
 def test_big_create_complete_and_hci_fragment_credits(configured):
-    """A fragmented Host SDU is transmitted once and returns packet credits.
-
-    Steps:
-        1. Create a BIG and set up its input path with one HCI packet credit.
-        2. Send a first fragment, wait for its credit, then send the final fragment.
-        3. Read ISO TX Sync and inspect both immediate repetitions on air.
-
-    Expected:
-        - Two Host packet credits are returned; repeated BIS payloads match.
-        - TX Sync reports the Host sequence, event anchor and reference offset.
-    """
+    """A fragmented Host SDU is transmitted once and returns packet credits."""
     host = configured(ControllerConfig(iso_packet_count=1, iso_packet_length=8))
     handle = establish(host)
     setup_path(host, handle)
@@ -178,20 +159,7 @@ def test_big_create_complete_and_hci_fragment_credits(configured):
 
 
 def test_bis_handles_share_iso_buffers_independently_of_acl(configured, caplog):
-    """ACL and ISO each have one buffer shared across handles (Vol 4, Part E, 4.1.1).
-
-    Steps:
-        1. Set up two BIS input paths. Send an unknown handle and an oversized
-           timestamped packet, then a valid packet on the first path.
-        2. Send on the second BIS while the first holds the only ISO buffer.
-           Queue ACL data and disconnect the ACL.
-        3. Advance a BIG event, then send on the second BIS again.
-
-    Expected:
-        - The timestamp and SDU header count toward the ISO length limit.
-        - ACL data is accepted while ISO is full. Only accepted ISO packets
-          produce credits and update their stream's TX Sync sequence number.
-    """
+    """ACL and ISO each have one buffer shared across handles (Vol 4, Part E, 4.1.1)."""
     host = configured(
         ControllerConfig(iso_packet_count=1, iso_packet_length=8, acl_packet_count=1)
     )
@@ -277,47 +245,20 @@ def test_bis_handles_share_iso_buffers_independently_of_acl(configured, caplog):
     ],
 )
 def test_big_test_rejects_incompatible_in_range_isoal_geometry(host, changes):
-    """Valid individual ranges do not make an impossible ISOAL stream valid.
-
-    Steps:
-        1. Request an unframed SDU exceeding its BN capacity, or a framed
-           stream whose sustained SDU rate exceeds its PDU bandwidth, or a
-           transport latency exceeding the HCI event's 24-bit field.
-
-    Expected:
-        - Create BIG Test returns Invalid HCI Command Parameters, 0x12;
-          the rejected configuration reserves no group or ISO handle.
-    """
+    """Valid individual ranges do not make an impossible ISOAL stream valid."""
     advertising(host)
     host.cmd_status(create_big(**changes), 0x12)
     assert not host.link.roles.broadcast.groups and not host.link.roles.iso.streams
 
 
 def test_bis_and_acl_share_the_controller_handle_namespace(host):
-    """Creating an ACL after a BIG cannot reuse the BIS connection handle.
-
-    Steps:
-        1. Create one BIS and then publish a new ACL connection.
-
-    Expected:
-        - The two data-channel connection handles differ.
-    """
+    """Creating an ACL after a BIG cannot reuse the BIS connection handle."""
     handle = establish(host)
     assert host.connection().handle != handle
 
 
 def test_big_capacity_reset_and_advertising_set_removal(configured):
-    """BIG resources have explicit capacity and survive independent PA disable.
-
-    Steps:
-        1. Create a BIG on a Controller limited to one group and one BIS.
-        2. Attempt another group and removal of the associated advertising set.
-        3. Reset the Controller and inspect all ISO state.
-
-    Expected:
-        - Capacity failure is 0x0D; removing an associated set is disallowed.
-        - Reset drops groups, paths and pending ISO data together.
-    """
+    """BIG resources have explicit capacity and survive independent PA disable."""
     host = configured(ControllerConfig(max_bigs=1, max_bis=1))
     establish(host)
     advertising(host, 1)
@@ -328,17 +269,7 @@ def test_big_capacity_reset_and_advertising_set_removal(configured):
 
 
 def test_iso_test_mode_and_data_path_are_mutually_exclusive(host):
-    """The Host cannot combine a data path with ISO-generated test SDUs.
-
-    Steps:
-        1. Enable ISO Transmit Test, try to set up an input data path and run.
-        2. End the test, set up a path, then try to restart the test.
-        3. Attempt a receiver test on the broadcaster's handle.
-
-    Expected:
-        - Test/path conflicts return 0x0C; the wrong test role returns 0x11.
-        - Maximum-size test SDUs contain the unframed payload counter.
-    """
+    """The Host cannot combine a data path with ISO-generated test SDUs."""
     handle = establish(host)
     host.cmd(hci.HCI_LE_ISO_Transmit_Test_Command(handle, 2))
     host.cmd(
@@ -360,17 +291,7 @@ def test_iso_test_mode_and_data_path_are_mutually_exclusive(host):
 def test_iso_output_fragmentation_respects_buffer_length_and_status(
     configured, packet_length
 ):
-    """Controller-to-Host ISO fragments fit small and ordinary HCI buffers.
-
-    Steps:
-        1. Emit a 32-octet SDU with a nonzero status and synchronization time.
-        2. Collect all real H4 frames and reassemble their data fragments.
-
-    Expected:
-        - Each Data_Total_Length fits the configured buffer.
-        - Sequence/status appear only in the first fragment; PB flags delimit
-          the SDU, including configurations too small for a timestamp.
-    """
+    """Controller-to-Host ISO fragments fit small and ordinary HCI buffers."""
     host = configured(ControllerConfig(iso_packet_length=packet_length))
     sdu = IsoSdu(17, bytes(range(32)), 0x12345678, IsoStatus.POSSIBLY_INVALID)
     host.notify('on_iso_received', 3, sdu)
@@ -388,15 +309,7 @@ def test_iso_output_fragmentation_respects_buffer_length_and_status(
 
 
 def test_invalid_iso_headers_are_discarded_and_the_host_goes_on(host, caplog):
-    """Discard an ISO frame with invalid fragment metadata (Vol 4, Part E, 5.4.5).
-
-    Steps:
-        Send fragments with short SDU or timestamp fields and a continuation
-        with a timestamp, then send HCI Reset.
-
-    Expected:
-        Each invalid packet is logged without an error, and Reset completes.
-    """
+    """Discard an ISO frame with invalid fragment metadata (Vol 4, Part E, 5.4.5)."""
     for flags, data in (
         (0x00, b'abc'),
         (0x60, b'ab'),
@@ -412,17 +325,7 @@ def test_invalid_iso_headers_are_discarded_and_the_host_goes_on(host, caplog):
 
 
 def test_iso_handle_has_independent_input_and_output_test_modes(host):
-    """One ISO handle can own two independently configured directions.
-
-    Steps:
-        1. Register two directions with different burst geometry on one handle.
-        2. Start input test mode and configure the output data path.
-        3. Remove the output path, start output test mode and end both tests.
-
-    Expected:
-        - Output setup and teardown preserve input test mode.
-        - Inactive counter queries report Unsupported Feature or Parameter Value.
-    """
+    """One ISO handle can own two independently configured directions."""
     handle = 5
     iso = host.link.roles.iso
     iso.add(handle, True, IsoalParameters(False, 1, 32, 32, 10000, 10000))
@@ -635,18 +538,8 @@ def test_removed_cig_does_not_charge_its_credits_to_a_reused_handle(configured):
 def test_disconnected_cis_does_not_take_another_streams_credits(
     configured, report_disconnect, caplog
 ):
-    """The Central retains its ISO path across disconnection (Vol 4, E, 4.3 and 7.7.5).
-
-    Steps:
-        1. Start with two established Central CISes and four shared HCI ISO buffers.
-        2. Enable or mask Disconnection Complete, disconnect the first CIS and
-           acknowledge its LL_CIS_TERMINATE_IND.
-        3. Submit three packets on the old handle followed by four on the
-           surviving handle before its next ISO event.
-
-    Expected:
-        Only the four live SDUs are queued. Late packets return credits only
-        when the Host still considers the old CIS connected.
+    """The Central retains its ISO path across disconnection (Vol 4, E, 4.3
+    and 7.7.5).
     """
     host = configured(ControllerConfig(iso_packet_count=4))
     acl = host.connection()
@@ -719,18 +612,7 @@ def test_disconnected_cis_does_not_take_another_streams_credits(
 
 @pytest.mark.parametrize('directions', [(0,), (1,), (0, 1)])
 def test_cis_removes_only_configured_iso_data_paths(host, directions):
-    """Every requested direction needs a data path (Core Vol 4, E, 7.8.110).
-
-    Steps:
-        1. Create a CIS configuration and set up one data path.
-        2. Attempt to remove the other direction, then both directions.
-        3. Remove the configured path, including a second path when the CIS
-           has both directions. Repeat removal.
-
-    Expected:
-        - Requests that include an unset path return Command Disallowed.
-        - A failed request leaves configured paths available for removal.
-    """
+    """Every requested direction needs a data path (Core Vol 4, E, 7.8.110)."""
     sizes = tuple(32 if direction in directions else 0 for direction in (0, 1))
     (handle,) = configure_cig(host, sizes)
     configured = directions[0]
@@ -787,15 +669,7 @@ def test_cis_request_handle_known_before_any_iso_path_exists(host):
 
 
 def test_framed_sdu_with_unrepresentable_offset_releases_credit(host):
-    """A late framed SDU releases its credit without interrupting the next SDU.
-
-    Steps:
-        1. Send framed SDUs with a timestamp 17 s in the past and a current timestamp.
-        2. Advance one BIG event and read the transmitted SDU's timing.
-
-    Expected:
-        - Both credits return, and only the second SDU reaches the air.
-    """
+    """A late framed SDU releases its credit without interrupting the next SDU."""
     handle = establish(host, framing=1, max_pdu=40)
     setup_path(host, handle)
     now = host.link.now_us
@@ -824,29 +698,13 @@ def test_framed_sdu_with_unrepresentable_offset_releases_credit(host):
     'framed,mode,reported', [(False, 0, 0), (True, 0, 1), (True, 1, 2)]
 )
 def test_big_info_report_framing_mode(host, framed, mode, reported):
-    """BIGInfo reports the advertised SDU framing and segmentation mode.
-
-    Steps:
-        1. Publish BIGInfo for each framed or unframed mode to the Host.
-
-    Expected:
-        - The report distinguishes unframed (0), segmentable (1) and unsegmented (2).
-    """
+    """BIGInfo reports the advertised SDU framing and segmentation mode."""
     host.notify('on_big_info', 3, bis_info(framed=framed, framing_mode=mode))
     host.ut_rx(hci.HCI_LE_BIGInfo_Advertising_Report_Event, framing=reported)
 
 
 def test_big_termination_uses_control_instant_and_releases_paths(host):
-    """Host termination repeats a BIG Control PDU until its six-event instant.
-
-    Steps:
-        1. Create a BIG, request termination and advance across the instant.
-        2. Inspect control payloads, CSTF, CSSN and released stream handles.
-
-    Expected:
-        - At least six identical control payloads precede termination.
-        - Data packets announce control, and the completion releases the group.
-    """
+    """Host termination repeats a BIG Control PDU until its six-event instant."""
     handle = establish(host)
     host.cmd_status(hci.HCI_LE_Terminate_BIG_Command(0, 0x13))
     advance(host, 85000)
@@ -930,17 +788,7 @@ def receive_packet(
 @pytest.mark.parametrize('phy', list(Phy))
 @pytest.mark.parametrize('encrypted', [False, True])
 def test_receiver_repeated_payload_crc_recovery_and_iso_delivery(host, phy, encrypted):
-    """A receiver recovers from CRC loss and delivers each repeated SDU once.
-
-    Steps:
-        1. Advertise a BIGInfo with 20-ms events on the selected PHY/security.
-        2. Receive one BIS packet, synchronize, and set up the output data path.
-        3. Corrupt the next event's first CRC, then repeat its payload correctly.
-
-    Expected:
-        - BIG Sync Established reports a usable handle.
-        - One valid HCI SDU arrives with the expected bytes and timestamp.
-    """
+    """A receiver recovers from CRC loss and delivers each repeated SDU once."""
     info = bis_info(
         offset_us=9990,
         iso_interval=16,
@@ -974,16 +822,7 @@ def test_receiver_repeated_payload_crc_recovery_and_iso_delivery(host, phy, encr
 def test_iso_output_delivery_uses_synchronization_time_and_controller_delay(
     host, delay_us
 ):
-    """The output path starts transfer at the synchronization reference plus delay.
-
-    Steps:
-        1. Synchronize to a 20 ms BIS and set up the output path with the given delay.
-        2. Receive one SDU and advance to either side of its delivery time.
-
-    Expected:
-        - The Host first receives the SDU at its delivery time.
-        - Its HCI timestamp still identifies the SDU synchronization reference.
-    """
+    """The output path starts transfer at the synchronization reference plus delay."""
     info = bis_info(
         offset_us=9990,
         iso_interval=16,
@@ -1009,17 +848,7 @@ def test_iso_output_delivery_uses_synchronization_time_and_controller_delay(
 
 
 def test_receiver_inherits_periodic_sca_and_tracks_clock_drift(host):
-    """The BIS receive window uses SyncInfo's SCA across long event intervals.
-
-    Steps:
-        1. Acquire a BIG with a one-second interval and 500-ppm peer SCA.
-        2. Receive its next event 400 us later than the nominal anchor.
-
-    Expected:
-        - Window widening covers the advertised drift, delivers the SDU once,
-          and resynchronizes the BIG anchor to the received packet, even after
-          the associated periodic advertising sync times out.
-    """
+    """The BIS receive window uses SyncInfo's SCA across long event intervals."""
     info = bis_info(offset_us=9990, iso_interval=800, sdu_interval_us=1000000)
     receiver(host, info, timeout=200)
     host.link.syncs[3].info = SyncInfo(
@@ -1040,16 +869,7 @@ def test_receiver_inherits_periodic_sca_and_tracks_clock_drift(host):
 @pytest.mark.parametrize('drift_us', [-60, 60], ids=['early', 'late'])
 @pytest.mark.parametrize('change_sca', [False, True], ids=['50ppm', '500ppm'])
 def test_bis_receive_window_follows_local_sleep_clock(host, drift_us, change_sca):
-    """Use the current local SCA for the first BIS subevent (Core Vol 6, B, 4.2.4).
-
-    Steps:
-        Synchronize with a 50-ppm broadcaster. Optionally change the local SCA
-        to 500 ppm via HCI, then place the next packet 60 us off its 100-ms anchor.
-
-    Expected:
-        With two 50-ppm clocks the packet falls outside the window. At 500 ppm
-        the receiver delivers its SDU and synchronizes to its actual start time.
-    """
+    """Use the current local SCA for the first BIS subevent (Core Vol 6, B, 4.2.4)."""
     info = bis_info(offset_us=9990, iso_interval=80, sdu_interval_us=100_000)
     receiver(host, info, timeout=100)
     host.link.syncs[3].info = SyncInfo(
@@ -1083,15 +903,7 @@ def test_bis_receive_window_follows_local_sleep_clock(host, drift_us, change_sca
 
 
 def test_receiver_wrong_broadcast_code_is_a_mic_failure(host):
-    """A wrong Broadcast_Code cannot establish an authenticated BIS stream.
-
-    Steps:
-        1. Synchronize with a Broadcast_Code different from the peer's code.
-        2. Receive a CRC-valid, nonempty encrypted BIS packet.
-
-    Expected:
-        - Synchronization fails with MIC Failure (0x3D) and releases handles.
-    """
+    """A wrong Broadcast_Code cannot establish an authenticated BIS stream."""
     info = bis_info(offset_us=9990, giv=bytes(range(8)), gskd=bytes(range(16)))
     receiver(host, info, bytes([1]) * 16)
     receive_packet(host, info, 0, b'authenticated')
@@ -1101,16 +913,7 @@ def test_receiver_wrong_broadcast_code_is_a_mic_failure(host):
 
 
 def test_receiver_times_out_after_six_listened_big_events(host):
-    """BIG establishment allows six events from the first listening opportunity.
-
-    Steps:
-        1. Request a 10-ms BIG with a one-second supervision timeout.
-        2. Omit all BIS packets through the fifth and sixth BIG events.
-
-    Expected:
-        - Acquisition stays pending after five events. After the sixth it
-          reports 0x3E with no stream handles.
-    """
+    """BIG establishment allows six events from the first listening opportunity."""
     receiver(host, bis_info(offset_us=9990), timeout=100)
     advance(host, 59000)
     host.ut_rx_q_is_empty()
@@ -1120,16 +923,7 @@ def test_receiver_times_out_after_six_listened_big_events(host):
 
 
 def test_big_supervision_timeout_is_at_least_six_iso_intervals(host):
-    """An established BIG survives the interval to the next valid BIS packet.
-
-    Steps:
-        1. Synchronize to a 400-ms BIG with a requested 100-ms timeout.
-        2. Receive the following event, then stop transmitting for 2.4 s.
-
-    Expected:
-        - The next event refreshes synchronization. Timeout is reported six
-          ISO intervals after that packet.
-    """
+    """An established BIG survives the interval to the next valid BIS packet."""
     info = bis_info(offset_us=9990, iso_interval=320, sdu_interval_us=400000)
     receiver(host, info)
     for event in (0, 1):
@@ -1145,16 +939,7 @@ def test_big_supervision_timeout_is_at_least_six_iso_intervals(host):
 
 
 def test_new_periodic_sync_does_not_inherit_another_peers_big_info(host):
-    """Reuse of a PA sync handle cannot select the previous peer's BIGInfo.
-
-    Steps:
-        1. Receive an encrypted BIGInfo and terminate its PA synchronization.
-        2. Reuse its handle for a different peer and request an unencrypted BIG.
-        3. Receive the new peer's clear BIGInfo and first BIS packet.
-
-    Expected:
-        - Acquisition waits for the new BIGInfo and succeeds.
-    """
+    """Reuse of a PA sync handle cannot select the previous peer's BIGInfo."""
     first = PeriodicSync(PEERS[0], 0, 1000000, 1000000, established=True, handle=1)
     host.link.syncs[1] = first
     encrypted = bis_info(giv=bytes(8), gskd=bytes(16)).encode()
@@ -1186,18 +971,7 @@ def test_new_periodic_sync_does_not_inherit_another_peers_big_info(host):
 
 
 def test_host_termination_during_a_big_event_starts_on_the_next_event(host):
-    """A Host command arriving between subevents cannot change that event's CSSN.
-
-    Steps:
-        1. Create a BIG, then inject Terminate BIG after the next event's first
-           actual transmission, while its RF executor is still running.
-        2. Observe that complete event and the following termination sequence.
-
-    Expected:
-        - Both PDUs of the interrupted event retain their original CSSN/CSTF.
-        - The next complete event starts six identical termination controls;
-          completion occurs at their advertised Instant.
-    """
+    """A Host command arriving between subevents cannot change that event's CSSN."""
     establish(host)
     original = host.radio.transmit
     injected = False
@@ -1229,16 +1003,7 @@ def test_host_termination_during_a_big_event_starts_on_the_next_event(host):
 def test_big_termination_accepts_controller_error_codes_and_validates_before_cancel(
     host,
 ):
-    """BIG termination reasons follow Vol 4, Part E, 7.8.105's error-code list.
-
-    Steps:
-        1. Submit a reserved reason while creation is still pending.
-        2. Complete creation and terminate with MIC Failure (0x3D).
-
-    Expected:
-        - The invalid reason cannot cancel creation; the valid reason reaches
-          the air, while local completion retains its required 0x16 reason.
-    """
+    """BIG termination reasons follow Vol 4, Part E, 7.8.105's error-code list."""
     advertising(host)
     host.cmd_status(create_big())
     host.cmd_status(hci.HCI_LE_Terminate_BIG_Command(0, 0xFF), 0x12)
@@ -1253,16 +1018,7 @@ def test_big_termination_accepts_controller_error_codes_and_validates_before_can
 
 
 def test_channel_map_state_waits_for_its_instant(host):
-    """Preparing the next event must not publish its new channel map early.
-
-    Steps:
-        1. Request a BIG channel-map change and compute the upcoming Instant.
-        2. Advance to just before the radio preparation boundary, then through it.
-
-    Expected:
-        - BIGInfo retains the old map until the Instant event is prepared.
-        - The event at Instant uses the requested map.
-    """
+    """Preparing the next event must not publish its new channel map early."""
     establish(host)
     group = host.link.roles.broadcast.groups[0]
     old = group.info.channel_map
@@ -1279,16 +1035,7 @@ def test_channel_map_state_waits_for_its_instant(host):
 
 
 def test_channel_classification_during_a_pending_update_is_not_lost(host):
-    """A new Host classification is retained while a BIG map update is pending.
-
-    Steps:
-        1. Request two different classifications before the first Instant.
-        2. Execute both control procedures and inspect their advertised maps.
-
-    Expected:
-        - The procedures run in order, and the BIG eventually uses the latest
-          classification instead of retaining the first map indefinitely.
-    """
+    """A new Host classification is retained while a BIG map update is pending."""
     establish(host)
     maps = (0x0AAAAAAAAA, 0x1555555555)
     for channel_map in maps:
@@ -1309,19 +1056,7 @@ def test_channel_classification_during_a_pending_update_is_not_lost(host):
 def test_biginfo_coexists_with_periodic_channel_map_adi_and_chained_data(
     host, encrypted, adi, length
 ):
-    """ACAD scheduling respects ExtHdrLen while PA and BIG update their maps.
-
-    Steps:
-        1. Enable a periodic train, optionally including ADI and chained data.
-        2. Create a BIG and classify channels while both roles remain active.
-        3. Receive past both Instants, then shorten the periodic data.
-
-    Expected:
-        - Every periodic PDU fits its six-bit extended-header length.
-        - The periodic map indication takes priority when both AD structures
-          cannot fit; BIGInfo resumes when header space becomes available.
-        - Both trains remain active and use the requested channel map.
-    """
+    """ACAD scheduling respects ExtHdrLen while PA and BIG update their maps."""
     advertising(host)
     if length:
         operation = hci.HCI_LE_Set_Extended_Advertising_Data_Command.Operation
@@ -1365,19 +1100,7 @@ def test_biginfo_coexists_with_periodic_channel_map_adi_and_chained_data(
 
 
 def test_receiver_limits_pending_and_duplicate_big_synchronizations(host):
-    """The controller may establish only one BIG sync at a time.
-
-    Steps:
-        1. Request synchronization to BIG 0. While it is pending, try a
-           different PA and allocate a separate ACL handle.
-        2. After synchronization succeeds, request another BIG on the same PA.
-        3. Start a new synchronization using the other PA.
-
-    Expected:
-        - Concurrent acquisition and duplicate synchronization return 0x0C.
-          The pending BIS reserves its handle, and a different PA can be used
-          once the first synchronization is established.
-    """
+    """The controller may establish only one BIG sync at a time."""
     info = bis_info(offset_us=9990)
     receiver(host, info)
     host.link.syncs[4] = PeriodicSync(
@@ -1420,16 +1143,7 @@ def test_receiver_rejects_more_bises_than_advertised(host):
 def test_disabled_periodic_train_can_grow_within_host_interval_range(
     host, length, without_adi, with_adi
 ):
-    """Create BIG checks the maximum interval of a disabled PA train.
-
-    Steps:
-        1. Set a Coded PA interval of 7.5–20 ms and supply 63 or 93 octets.
-        2. Create a BIG, then enable PA with ADI and BIGInfo.
-
-    Expected:
-        - The 93-octet train needs 10 ms at creation. The 63-octet train
-          fits 7.5 ms until ADI requires 8.75 ms at enable.
-    """
+    """Create BIG checks the maximum interval of a disabled PA train."""
     host.cmd(extended_parameters(secondary_advertising_phy=Phy.LE_CODED))
     host.cmd(hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command(0, 6, 16, 0))
     host.cmd(hci.HCI_LE_Set_Periodic_Advertising_Data_Command(0, 3, bytes(length)))
@@ -1505,15 +1219,7 @@ def test_reset_and_handle_reuse_during_cis_subevent(host, wait):
 
 
 def test_reset_and_handle_reuse_during_control_subevent(host):
-    """A completed control TX cannot commit state to a replacement BIG.
-
-    Steps:
-        1. Create a two-BIS group and schedule its termination.
-        2. Reset during control transmission and recreate its handle with one BIS.
-
-    Expected:
-        - The replacement publishes its own completion and continues transmitting.
-    """
+    """A completed control TX cannot commit state to a replacement BIG."""
     establish(host, num_bis=2)
     host.cmd_status(hci.HCI_LE_Terminate_BIG_Command(0, 0x13))
     transmit = host.radio.transmit
@@ -1538,17 +1244,7 @@ def test_reset_and_handle_reuse_during_control_subevent(host):
 
 
 def test_framed_hci_timestamp_unwraps_at_the_controller_clock_boundary(host):
-    """A 32-bit Host timestamp is resolved around the full Controller clock.
-
-    Steps:
-        1. Start a framed BIG just after the 32-bit timestamp clock wraps.
-        2. Send a timestamped SDU with a reference just before the wrap.
-        3. Observe its Time_Offset and Read ISO TX Sync result.
-
-    Expected:
-        - The offset is positive and small, rather than about 2**32 us.
-        - The ISO payload bytes and Host sequence remain intact.
-    """
+    """A 32-bit Host timestamp is resolved around the full Controller clock."""
     host.radio.now_us = (1 << 32) + 100
     advertising(host)
     host.cmd_status(create_big(framing=1, max_sdu=19, max_pdu=37))
@@ -1578,16 +1274,7 @@ def test_framed_hci_timestamp_unwraps_at_the_controller_clock_boundary(host):
 
 
 def test_reset_during_bis_transmission_cannot_publish_old_state(host):
-    """Reset while an RF await is active releases the entire ISO lifetime.
-
-    Steps:
-        1. Create a BIG and inject HCI Reset while its next PDU is transmitting.
-        2. Advance beyond the old group's next event.
-
-    Expected:
-        - Reset completes, all groups/streams are gone and the old executor
-          produces no later packets or stale ISO events.
-    """
+    """Reset while an RF await is active releases the entire ISO lifetime."""
     establish(host)
     original = host.radio.transmit
     injected = False

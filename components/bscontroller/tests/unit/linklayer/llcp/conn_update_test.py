@@ -130,23 +130,10 @@ def test_peer_parameter_request_holds_slot_through_instant(peripheral):
 # Central, local
 # ---------------------------------------------------------------------------
 def test_central_loc_param_req(central):
-    """A Central local update negotiates via PARAM_REQ then UPDATE_IND.
-
-    Purpose: Verify that a Host connection-update request on a Central sends
-    LL_CONNECTION_PARAM_REQ, selects an interval from the intersection of the
-    Host and peer ranges, and applies it via UPDATE_IND at the Instant
-    (Vol 6, Part B, 5.1.7), reporting completion.
-
-    Steps:
-        1. Upper Tester requests interval 30..40, latency 1, timeout 200.
-        2. Lower Tester receives PARAM_REQ and answers PARAM_RSP 32..36.
-        3. Lower Tester receives UPDATE_IND and acknowledges.
-        4. Idle events run to the Instant.
-
-    Expected:
-        - PARAM_REQ carries (30, 40, 1, 200, 1) with the reference event counter.
-        - UPDATE_IND selects interval 32, latency 1, timeout 200, Instant +6.
-        - Host gets Connection Update Complete (SUCCESS, interval 32).
+    """Verify that a Host connection-update request on a Central sends
+    LL_CONNECTION_PARAM_REQ, selects an interval from the intersection of the Host and
+    peer ranges, and applies it via UPDATE_IND at the Instant (Vol 6, Part B, 5.1.7),
+    reporting completion.
     """
     request(central, 30, 40, 1, 200)
     central.event_prepare()
@@ -168,20 +155,7 @@ def test_central_loc_param_req(central):
 
 
 def test_central_loc_param_req_disjoint_peer_range(central):
-    """A disjoint peer range fails the update with unacceptable parameters.
-
-    Purpose: Verify that when the peer's PARAM_RSP range does not overlap the
-    Host range, the Central reports Connection Update Complete with unacceptable
-    connection parameters and no change.
-
-    Steps:
-        1. Upper Tester requests interval 30..40.
-        2. Lower Tester receives PARAM_REQ and answers PARAM_RSP 50..60.
-
-    Expected:
-        - Host gets Connection Update Complete (unacceptable parameters).
-        - The procedure is idle.
-    """
+    """A disjoint peer range fails the update with unacceptable parameters."""
     request(central, 30, 40)
     central.event_prepare()
     central.lt_rx(Opcode.LL_CONNECTION_PARAM_REQ)
@@ -194,19 +168,8 @@ def test_central_loc_param_req_disjoint_peer_range(central):
 
 
 def test_disconnect_completes_connection_update_waiting_for_subrate(central):
-    """Report failure for a Host update accepted while subrating is pending.
-
-    Purpose: Verify a successful Command Status is followed by completion
-    even when the connection closes before the update can start
-    (Core Vol 4, Part E, 7.8.18).
-
-    Steps:
-        1. The Host requests a subrate change and then a connection update.
-        2. The connection ends before the update can run.
-
-    Expected:
-        - The Host receives both failed procedure completions for this handle.
-        - The connection update did not send a PDU or change any parameters.
+    """Verify a successful Command Status is followed by completion even when the
+    connection closes before the update can start (Core Vol 4, Part E, 7.8.18).
     """
     central.set_peer_features(LeFeatureMask.CONNECTION_SUBRATING_HOST_SUPPORT)
     for command in (
@@ -245,25 +208,10 @@ def test_disconnect_completes_connection_update_waiting_for_subrate(central):
 def test_central_loc_unsupported_falls_back_to_update(
     central, response, known_features
 ):
-    """A Central falls back to UPDATE_IND when the peer lacks PARAM_REQ.
-
-    Purpose: Verify that when the peer refuses PARAM_REQ as unsupported (via
-    UNKNOWN_RSP or REJECT_EXT_IND), the Central falls back to UPDATE_IND with the
-    Host minimum, clears only the parameter-request feature bit, and uses
-    UPDATE_IND directly next time (Vol 6, Part B, 5.1.1), for each refusal kind
-    and for known/unknown peer features.
-
-    Steps:
-        1. Seed peer features (known or unknown) and request interval 30..40.
-        2. Lower Tester receives PARAM_REQ and replies with the refusal.
-        3. Lower Tester receives the fallback UPDATE_IND and acknowledges.
-        4. Issue a second Host request.
-
-    Expected:
-        - No Host event follows the refusal before the fallback.
-        - UPDATE_IND carries (30, 0, 300); the update completes at its Instant.
-        - The parameter-request support bit is cleared (only that bit).
-        - The next request goes straight to UPDATE_IND.
+    """Verify that when the peer refuses PARAM_REQ as unsupported (via UNKNOWN_RSP or
+    REJECT_EXT_IND), the Central falls back to UPDATE_IND with the Host minimum, clears
+    only the parameter-request feature bit, and uses UPDATE_IND directly next time (Vol
+    6, Part B, 5.1.1), for each refusal kind and for known/unknown peer features.
     """
     features = int(
         LeFeatureMask.CONNECTION_PARAMETERS_REQUEST_PROCEDURE | LeFeatureMask.LE_2M_PHY
@@ -296,21 +244,7 @@ def test_central_loc_unsupported_falls_back_to_update(
 
 
 def test_central_loc_known_unsupported_peer_uses_update_directly(central):
-    """A Central skips PARAM_REQ for a peer known to lack the feature.
-
-    Purpose: Verify that when the peer features are cached without the parameter
-    request procedure, a Host request goes straight to UPDATE_IND with no
-    response timer and completes at its Instant.
-
-    Steps:
-        1. Cache empty peer features and request interval 50..60, timeout 300.
-        2. Lower Tester receives UPDATE_IND and acknowledges.
-        3. Idle events run to the Instant.
-
-    Expected:
-        - UPDATE_IND carries interval 50 and no response timer is armed.
-        - Host gets Connection Update Complete (SUCCESS, interval 50).
-    """
+    """A Central skips PARAM_REQ for a peer known to lack the feature."""
     central.set_peer_features(0)
     request(central, 50, 60, 0, 300)
     central.event_prepare()
@@ -345,22 +279,7 @@ def test_central_loc_known_unsupported_peer_uses_update_directly(central):
 )
 @pytest.mark.parametrize('role', [CENTRAL, PERIPHERAL])
 def test_loc_param_req_rejected(iut, role, response, status):
-    """A rejected PARAM_REQ completes the update with the refusal's status.
-
-    Purpose: Verify that a peer rejection of PARAM_REQ (reject-ext, legacy
-    reject, or collision) completes the local update with the matching status,
-    keeps the current interval and leaves no tracked exchange, for each refusal
-    kind and both roles.
-
-    Steps:
-        1. Upper Tester requests interval 30.
-        2. Lower Tester receives PARAM_REQ and replies with the refusal.
-
-    Expected:
-        - Host gets Connection Update Complete with the expected status,
-          interval 24 (unchanged).
-        - The procedure is idle; no local exchange remains tracked.
-    """
+    """A rejected PARAM_REQ completes the update with the refusal's status."""
     dut = iut(role)
     request(dut, 30)
     dut.event_prepare()
@@ -374,21 +293,7 @@ def test_loc_param_req_rejected(iut, role, response, status):
 
 
 def test_loc_rejection_for_other_procedure_is_not_ours(central):
-    """A rejection naming a different opcode does not end our update.
-
-    Purpose: Verify that a REJECT_EXT_IND referencing LL_PHY_REQ is not taken as
-    the answer to the outstanding PARAM_REQ: the parameter request stays pending
-    and its deadline is unchanged.
-
-    Steps:
-        1. Upper Tester requests interval 30 and record the deadline.
-        2. Lower Tester receives PARAM_REQ.
-        3. Lower Tester sends REJECT_EXT_IND(LL_PHY_REQ, ...).
-
-    Expected:
-        - No Host notification is produced.
-        - The parameter request is still pending with the same deadline.
-    """
+    """A rejection naming a different opcode does not end our update."""
     request(central, 30)
     deadline = central.connection.llcp.response_deadline_us
     central.event_prepare()
@@ -406,21 +311,7 @@ def test_loc_rejection_for_other_procedure_is_not_ours(central):
 
 @pytest.mark.parametrize('role', [CENTRAL, PERIPHERAL])
 def test_loc_param_req_response_timeout(iut, role):
-    """A PARAM_REQ response timeout disconnects the link.
-
-    Purpose: Verify that when the peer acknowledges PARAM_REQ but never answers,
-    the procedure timer expiry closes the connection with the response-timeout
-    reason, for both roles.
-
-    Steps:
-        1. Upper Tester requests interval 30.
-        2. Lower Tester acknowledges PARAM_REQ but sends no response.
-        3. Advance to just before, then past, the procedure deadline.
-
-    Expected:
-        - No timeout fires one microsecond early; it fires at the deadline.
-        - Host gets Disconnection Complete (response timeout).
-    """
+    """A PARAM_REQ response timeout disconnects the link."""
     dut = iut(role)
     request(dut, 30)
     dut.event_prepare()
@@ -433,19 +324,7 @@ def test_loc_param_req_response_timeout(iut, role):
 
 
 def test_central_loc_update_has_no_response_timer(central):
-    """A Central-only UPDATE_IND path arms no response timer.
-
-    Purpose: Verify that when the Central goes directly to UPDATE_IND (peer lacks
-    the parameter request procedure), no response timer is running even after an
-    intervening channel classification.
-
-    Steps:
-        1. Cache empty peer features and request interval 40.
-        2. Classify channels on the Central.
-
-    Expected:
-        - The procedure deadline is zero.
-    """
+    """A Central-only UPDATE_IND path arms no response timer."""
     central.set_peer_features(0)
     request(central, 40)
     central.controller.le_procedures.ll.classify_channels(0x0F)
@@ -462,35 +341,13 @@ def test_central_loc_update_has_no_response_timer(central):
     ],
 )
 def test_host_admission_rejects_invalid_parameters(central, arguments, status):
-    """Invalid update parameters are rejected at admission.
-
-    Purpose: Verify that out-of-range interval, min>max, excessive latency or
-    too-short timeout are rejected with Invalid Command Parameters and never
-    queue a PDU, across several invalid argument sets.
-
-    Steps:
-        1. Upper Tester requests an update with the invalid arguments.
-
-    Expected:
-        - The admission returns the expected error status.
-        - Nothing is queued on the connection.
-    """
+    """Invalid update parameters are rejected at admission."""
     request(central, *arguments, status=status)
     assert not central.connection.event.queue
 
 
 def test_host_admission_rejects_invalid_ce_lengths(central):
-    """Invalid connection-event-length hints are rejected at admission.
-
-    Purpose: Verify that a prepare with invalid CE length hints is refused with
-    Invalid Command Parameters.
-
-    Steps:
-        1. Call request_connection_update with min_ce_length=1, max_ce_length=0.
-
-    Expected:
-        - The status is Invalid Command Parameters.
-    """
+    """Invalid connection-event-length hints are rejected at admission."""
     status = central.host(
         'request_connection_update', 24, 24, 0, 100, min_ce_length=1, max_ce_length=0
     )
@@ -498,36 +355,14 @@ def test_host_admission_rejects_invalid_ce_lengths(central):
 
 
 def test_host_admission_busy(central):
-    """A second update request while one is outstanding is disallowed.
-
-    Purpose: Verify that the Host cannot start a second connection update while a
-    request is still pending.
-
-    Steps:
-        1. Upper Tester requests interval 30.
-        2. Upper Tester requests interval 40 before completion.
-
-    Expected:
-        - The second request returns Command Disallowed.
-        - Only one PDU is queued.
-    """
+    """A second update request while one is outstanding is disallowed."""
     request(central, 30)
     request(central, 40, status=ErrorCode.COMMAND_DISALLOWED_ERROR)
     assert len(central.connection.event.queue) == 1
 
 
 def test_host_admission_unknown_handle(central):
-    """A connection update on an unknown handle is refused.
-
-    Purpose: Verify that requesting a connection update for a non-existent handle
-    fails with Unknown Connection Identifier.
-
-    Steps:
-        1. Call request_connection_update with handle 0x0EFF.
-
-    Expected:
-        - The status is Unknown Connection Identifier.
-    """
+    """A connection update on an unknown handle is refused."""
     status = central.controller.le_procedures.ll.connections.request_connection_update(
         0x0EFF, 24, 24, 0, 100
     )
@@ -535,19 +370,7 @@ def test_host_admission_unknown_handle(central):
 
 
 def test_periph_loc_rejected_for_known_unsupported_peer(peripheral):
-    """A Peripheral cannot update a peer known to lack the feature.
-
-    Purpose: Verify that a Peripheral, which cannot fall back to UPDATE_IND,
-    refuses a Host update request when the peer is known not to support the
-    parameter request procedure.
-
-    Steps:
-        1. Cache empty peer features on the Peripheral.
-        2. Upper Tester requests interval 30.
-
-    Expected:
-        - The admission returns Unsupported Remote Feature.
-    """
+    """A Peripheral cannot update a peer known to lack the feature."""
     peripheral.set_peer_features(0)
     request(peripheral, 30, status=ErrorCode.UNSUPPORTED_REMOTE_FEATURE_ERROR)
 
@@ -556,22 +379,9 @@ def test_periph_loc_rejected_for_known_unsupported_peer(peripheral):
 # Peripheral, local
 # ---------------------------------------------------------------------------
 def test_periph_loc(peripheral):
-    """A Peripheral local update completes when the Central's UPDATE_IND applies.
-
-    Purpose: Verify that a Host update on a Peripheral sends PARAM_REQ, waits for
-    the Central's UPDATE_IND, and completes only once the Instant has passed
-    (Vol 6, Part B, 5.1.7.2).
-
-    Steps:
-        1. Upper Tester requests interval 30..40, timeout 200.
-        2. Lower Tester receives PARAM_REQ and acknowledges.
-        3. Lower Tester sends UPDATE_IND with interval 36, Instant +6.
-        4. Idle events run to the Instant.
-
-    Expected:
-        - PARAM_REQ carries (30, 40, 0, 200); a response timer stays armed.
-        - The interval becomes 36 at the Instant.
-        - Host gets Connection Update Complete (SUCCESS, interval 36); idle after.
+    """Verify that a Host update on a Peripheral sends PARAM_REQ, waits for the
+    Central's UPDATE_IND, and completes only once the Instant has passed (Vol 6, Part B,
+    5.1.7.2).
     """
     request(peripheral, 30, 40, 0, 200)
     peripheral.event_prepare()
@@ -594,22 +404,7 @@ def test_periph_loc(peripheral):
 
 
 def test_periph_loc_central_rejects(peripheral):
-    """A Peripheral reports failure when the Central rejects PARAM_REQ.
-
-    Purpose: Verify that a Peripheral, unable to fall back to UPDATE_IND,
-    reports the Central's rejection as the update failure and learns the peer
-    lacks the feature for subsequent requests.
-
-    Steps:
-        1. Upper Tester requests interval 30.
-        2. Lower Tester receives PARAM_REQ and sends REJECT_EXT_IND
-           (unsupported remote feature).
-        3. Upper Tester requests interval 30 again.
-
-    Expected:
-        - Host gets Connection Update Complete (unsupported remote feature).
-        - The second request is refused with Unsupported Remote Feature.
-    """
+    """A Peripheral reports failure when the Central rejects PARAM_REQ."""
     request(peripheral, 30)
     peripheral.event_prepare()
     peripheral.lt_rx(Opcode.LL_CONNECTION_PARAM_REQ)
@@ -629,22 +424,9 @@ def test_periph_loc_central_rejects(peripheral):
 # Central, remote
 # ---------------------------------------------------------------------------
 def test_central_rem_host_accepts(central):
-    """A Central answers a peer PARAM_REQ the Host accepts with UPDATE_IND.
-
-    Purpose: Verify that a peer-initiated PARAM_REQ is surfaced to the Host, and
-    once the Host replies with accepted parameters the Central issues UPDATE_IND
-    and completes at the Instant (Vol 6, Part B, 5.1.7).
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ 30..40, latency 1, timeout 200.
-        2. Host receives the Remote Connection Parameter Request event.
-        3. Host replies with reply_parameters(34, 40, 1, 200).
-        4. Lower Tester receives UPDATE_IND and acknowledges; run to Instant.
-
-    Expected:
-        - A response timer is armed while awaiting the Host reply.
-        - UPDATE_IND carries interval 34, latency 1, timeout 200.
-        - Host gets Connection Update Complete (SUCCESS, interval 34).
+    """Verify that a peer-initiated PARAM_REQ is surfaced to the Host, and once the Host
+    replies with accepted parameters the Central issues UPDATE_IND and completes at the
+    Instant (Vol 6, Part B, 5.1.7).
     """
     central.event_prepare()
     central.lt_tx(connection_param_req(30, 40, latency=1, timeout=200))
@@ -663,23 +445,9 @@ def test_central_rem_host_accepts(central):
 
 
 def test_central_rem_host_rejects(central):
-    """A Host rejection of a peer PARAM_REQ is sent as REJECT_EXT_IND.
-
-    Purpose: Verify that when the Host rejects a peer PARAM_REQ, the Central
-    sends REJECT_EXT_IND with the Host's reason, and further Host replies for the
-    answered request are disallowed.
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ 30.
-        2. Host receives the Remote Connection Parameter Request event.
-        3. Host rejects with unacceptable connection parameters.
-        4. Lower Tester receives REJECT_EXT_IND and acknowledges.
-        5. Host attempts another reject and another reply.
-
-    Expected:
-        - REJECT_EXT_IND carries (LL_CONNECTION_PARAM_REQ, the Host reason).
-        - The procedure is idle; no further Host event.
-        - Both the later reject and reply return Command Disallowed.
+    """Verify that when the Host rejects a peer PARAM_REQ, the Central sends
+    REJECT_EXT_IND with the Host's reason, and further Host replies for the answered
+    request are disallowed.
     """
     central.event_prepare()
     central.lt_tx(connection_param_req(30))
@@ -707,20 +475,7 @@ def test_central_rem_host_rejects(central):
 
 
 def test_central_rem_host_reply_is_validated(central):
-    """An invalid Host reply to a peer PARAM_REQ is rejected, request kept.
-
-    Purpose: Verify that a reply_parameters call with min>max is rejected with
-    Invalid Command Parameters and leaves the remote request still awaiting a
-    valid answer.
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ 30 and the Host sees the request event.
-        2. Host replies with reply_parameters(30, 20, 0, 100).
-
-    Expected:
-        - The reply returns Invalid Command Parameters.
-        - The remote parameters are still recorded (request not consumed).
-    """
+    """An invalid Host reply to a peer PARAM_REQ is rejected, request kept."""
     central.event_prepare()
     central.lt_tx(connection_param_req(30))
     central.event_done()
@@ -733,19 +488,7 @@ def test_central_rem_host_reply_is_validated(central):
 
 
 def test_central_rem_host_does_not_answer(central):
-    """A Host that never answers a peer PARAM_REQ triggers a timeout.
-
-    Purpose: Verify that if the Host never replies to a surfaced peer PARAM_REQ,
-    the procedure timer expiry closes the connection with the response-timeout
-    reason.
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ 30 and the Host sees the request event.
-        2. Expire the procedure timer with no Host reply.
-
-    Expected:
-        - Host gets Disconnection Complete (response timeout).
-    """
+    """A Host that never answers a peer PARAM_REQ triggers a timeout."""
     central.event_prepare()
     central.lt_tx(connection_param_req(30))
     central.event_done()
@@ -756,22 +499,8 @@ def test_central_rem_host_does_not_answer(central):
 
 @pytest.mark.parametrize('mask', REMOTE_REQUEST_MASKS)
 def test_central_rem_masked_event_rejects_automatically(central, mask):
-    """A masked remote-request event makes the Central reject automatically.
-
-    Purpose: Verify that when the LE Meta event or the LE Remote Connection
-    Parameter Request subevent is masked off, the Central does not surface the
-    request to the Host and instead rejects PARAM_REQ with unsupported remote
-    feature (Core Vol 6, Part B, 5.1.7.2).
-
-    Steps:
-        1. Mask off the LE Meta event or the remote request subevent.
-        2. Lower Tester sends PARAM_REQ 30.
-        3. Lower Tester receives the Central's response.
-
-    Expected:
-        - No Host notification is produced.
-        - The IUT transmits REJECT_EXT_IND(LL_CONNECTION_PARAM_REQ, unsupported
-          remote feature).
+    """A masked remote-request event makes the Central reject automatically (Core Vol 6,
+    Part B, 5.1.7.2).
     """
     mask_remote_request(central.controller, mask)
     central.event_prepare()
@@ -788,19 +517,9 @@ def test_central_rem_masked_event_rejects_automatically(central, mask):
 
 
 def test_central_rem_identical_parameters_need_no_host(central):
-    """A peer PARAM_REQ for the current parameters needs no Host involvement.
-
-    Purpose: Verify that when the peer requests the parameters already in use,
-    the Central issues UPDATE_IND without surfacing the request to the Host and
-    reports no completion because nothing changes.
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ for the current interval/latency/timeout.
-        2. Lower Tester receives UPDATE_IND and acknowledges; run to Instant.
-
-    Expected:
-        - No Host notification is produced at any point.
-        - The update completes at its Instant with no completion event.
+    """Verify that when the peer requests the parameters already in use, the Central
+    issues UPDATE_IND without surfacing the request to the Host and reports no
+    completion because nothing changes.
     """
     parameters = central.connection.parameters
     central.event_prepare()
@@ -829,22 +548,9 @@ def test_central_rem_identical_parameters_need_no_host(central):
     ids=['periodicity', 'first-offset', 'skip-oversized-offset'],
 )
 def test_central_rem_preferences(central, periodicity, offsets, expected_interval):
-    """The Central honours the peer's periodicity and offset preferences.
-
-    Purpose: Verify that the interval chosen for UPDATE_IND respects the peer's
-    preferred periodicity and that the window offset follows the first usable
-    anchor offset, across periodicity-only, first-offset and oversized-offset
-    cases.
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ 34..40 with the preferences.
-        2. Host accepts with reply_parameters(34, 40, 0, 100).
-        3. Lower Tester receives UPDATE_IND.
-
-    Expected:
-        - The selected interval equals the expected value.
-        - The window offset equals the computed anchor offset for the first
-          usable offset, or 0 when none is usable.
+    """Verify that the interval chosen for UPDATE_IND respects the peer's preferred
+    periodicity and that the window offset follows the first usable anchor offset,
+    across periodicity-only, first-offset and oversized-offset cases.
     """
     central.event_prepare()
     central.lt_tx(
@@ -882,20 +588,9 @@ def test_central_rem_preferences(central, periodicity, offsets, expected_interva
 )
 @pytest.mark.parametrize('role', [CENTRAL, PERIPHERAL])
 def test_rem_invalid_param_req(iut, role, fields):
-    """An out-of-range peer PARAM_REQ is rejected as invalid parameters.
-
-    Purpose: Verify that a peer PARAM_REQ violating interval, min<=max, latency
-    or timeout bounds is answered with REJECT_EXT_IND (invalid parameters) and
-    never reaches the Host, for both roles across several invalid field sets.
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ with the invalid fields.
-        2. Lower Tester receives the IUT's rejection.
-
-    Expected:
-        - The IUT transmits REJECT_EXT_IND(LL_CONNECTION_PARAM_REQ, invalid
-          parameters).
-        - No Host notification is produced.
+    """Verify that a peer PARAM_REQ violating interval, min<=max, latency or timeout
+    bounds is answered with REJECT_EXT_IND (invalid parameters) and never reaches the
+    Host, for both roles across several invalid field sets.
     """
     dut = iut(role)
     fields = dict(fields)
@@ -915,20 +610,7 @@ def test_rem_invalid_param_req(iut, role, fields):
 
 
 def test_central_invalid_param_rsp_is_rejected(central):
-    """An out-of-range PARAM_RSP is rejected as invalid parameters.
-
-    Purpose: Verify that a Central rejects a PARAM_RSP with an out-of-range
-    interval using REJECT_EXT_IND referencing LL_CONNECTION_PARAM_RSP.
-
-    Steps:
-        1. Upper Tester requests interval 30.
-        2. Lower Tester receives PARAM_REQ and answers PARAM_RSP 5.
-        3. Lower Tester receives the IUT's rejection.
-
-    Expected:
-        - The IUT transmits REJECT_EXT_IND(LL_CONNECTION_PARAM_RSP, invalid
-          parameters).
-    """
+    """An out-of-range PARAM_RSP is rejected as invalid parameters."""
     request(central, 30)
     central.event_prepare()
     central.lt_rx(Opcode.LL_CONNECTION_PARAM_REQ)
@@ -945,18 +627,7 @@ def test_central_invalid_param_rsp_is_rejected(central):
 
 
 def test_central_receives_update_ind_answers_unsupported(central):
-    """A Central answers a received CONNECTION_UPDATE_IND with UNKNOWN_RSP.
-
-    Purpose: Verify that CONNECTION_UPDATE_IND is only legal from a Central, so a
-    Central IUT that receives one replies UNKNOWN_RSP.
-
-    Steps:
-        1. Lower Tester sends CONNECTION_UPDATE_IND to the Central.
-        2. Lower Tester receives the Central's response.
-
-    Expected:
-        - The IUT transmits UNKNOWN_RSP(LL_CONNECTION_UPDATE_IND).
-    """
+    """A Central answers a received CONNECTION_UPDATE_IND with UNKNOWN_RSP."""
     central.event_prepare()
     central.lt_tx(connection_update_ind(30, 10))
     central.event_done()
@@ -965,18 +636,7 @@ def test_central_receives_update_ind_answers_unsupported(central):
 
 
 def test_central_unsolicited_param_rsp_is_ignored(central):
-    """A Central silently ignores an unsolicited PARAM_RSP.
-
-    Purpose: Verify that a PARAM_RSP with no outstanding PARAM_REQ is ignored:
-    no reply and no Host event.
-
-    Steps:
-        1. Lower Tester sends PARAM_RSP 30.
-        2. Run two idle connection events.
-
-    Expected:
-        - No Host notification is produced.
-    """
+    """A Central silently ignores an unsolicited PARAM_RSP."""
     central.event_prepare()
     central.lt_tx(connection_param_rsp(30))
     central.event_done()
@@ -988,21 +648,9 @@ def test_central_unsolicited_param_rsp_is_ignored(central):
 # Peripheral, remote
 # ---------------------------------------------------------------------------
 def test_periph_rem_param_req(peripheral):
-    """A Peripheral answers a peer PARAM_REQ with PARAM_RSP then awaits UPDATE_IND.
-
-    Purpose: Verify that a Peripheral surfaces a peer PARAM_REQ to the Host,
-    answers with PARAM_RSP keeping the Central's periodicity preference, and
-    completes when the Central's UPDATE_IND applies at the Instant.
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ 30..40 with periodicity 10.
-        2. Host accepts with reply_parameters(30, 40, 0, 100).
-        3. Lower Tester receives PARAM_RSP and acknowledges.
-        4. Lower Tester sends UPDATE_IND interval 40, Instant +6; run to Instant.
-
-    Expected:
-        - PARAM_RSP carries (30, 40, 0, 100, 10); a response timer stays armed.
-        - Host gets Connection Update Complete (SUCCESS, interval 40); idle after.
+    """Verify that a Peripheral surfaces a peer PARAM_REQ to the Host, answers with
+    PARAM_RSP keeping the Central's periodicity preference, and completes when the
+    Central's UPDATE_IND applies at the Instant.
     """
     peripheral.event_prepare()
     peripheral.lt_tx(connection_param_req(30, 40, periodicity=10))
@@ -1028,20 +676,7 @@ def test_periph_rem_param_req(peripheral):
 
 
 def test_periph_rem_param_req_no_update_ind(peripheral):
-    """A missing UPDATE_IND after PARAM_RSP times out and disconnects.
-
-    Purpose: Verify that after a Peripheral answers a peer PARAM_REQ with
-    PARAM_RSP, the Central failing to send UPDATE_IND expires the procedure timer
-    and closes the link with the response-timeout reason.
-
-    Steps:
-        1. Lower Tester sends PARAM_REQ 30 and the Host accepts.
-        2. Lower Tester receives PARAM_RSP and acknowledges.
-        3. Expire the procedure timer with no UPDATE_IND.
-
-    Expected:
-        - Host gets Disconnection Complete (response timeout).
-    """
+    """A missing UPDATE_IND after PARAM_RSP times out and disconnects."""
     peripheral.event_prepare()
     peripheral.lt_tx(connection_param_req(30))
     peripheral.event_done()
@@ -1061,20 +696,9 @@ def test_periph_rem_param_req_no_update_ind(peripheral):
     ids=['changed', 'unchanged'],
 )
 def test_periph_rem_update_ind(peripheral, notify):
-    """A direct peer UPDATE_IND applies and notifies only on a change.
-
-    Purpose: Verify that a Peripheral applies a Central UPDATE_IND at its Instant
-    and reports completion only when the interval actually changes, for the
-    changed and unchanged cases.
-
-    Steps:
-        1. Lower Tester sends UPDATE_IND with the chosen interval, Instant +6.
-        2. Idle events run to the Instant.
-
-    Expected:
-        - The interval becomes the requested value at the Instant.
-        - Host gets Connection Update Complete (SUCCESS) only when it changed.
-        - No further Host notification.
+    """Verify that a Peripheral applies a Central UPDATE_IND at its Instant and reports
+    completion only when the interval actually changes, for the changed and unchanged
+    cases.
     """
     parameters = peripheral.connection.parameters
     interval = 40 if notify else parameters.interval
@@ -1095,21 +719,9 @@ def test_periph_rem_update_ind(peripheral, notify):
 
 
 def test_periph_rem_update_applies_window_and_restarts_supervision(peripheral):
-    """A peer UPDATE_IND shifts the anchor and restarts supervision.
-
-    Purpose: Verify that applying a Central UPDATE_IND with a transmit-window
-    offset moves the anchor by the offset, restarts the supervision timer from
-    the new anchor, and opens a receive window of the window size.
-
-    Steps:
-        1. Set the anchor and counter, then send UPDATE_IND interval 40, Instant 1,
-           window size 3, offset 2, timeout 200.
-        2. Advance to the Instant event.
-
-    Expected:
-        - The anchor and supervision-restart time move to anchor + offset units.
-        - The supervision deadline is the new anchor plus the timeout.
-        - An update window is open with a receive window of 3 interval units.
+    """Verify that applying a Central UPDATE_IND with a transmit-window offset moves the
+    anchor by the offset, restarts the supervision timer from the new anchor, and opens
+    a receive window of the window size.
     """
     peripheral.connection.anchor_us = 40_000
     peripheral.connection.event_counter = 0
@@ -1128,20 +740,7 @@ def test_periph_rem_update_applies_window_and_restarts_supervision(peripheral):
 
 
 def test_periph_rem_update_at_current_instant_has_no_window_offset(peripheral):
-    """A peer UPDATE_IND at the current Instant applies with no window shift.
-
-    Purpose: Verify that a Central UPDATE_IND whose Instant equals the current
-    event applies immediately, keeping the anchor and opening no update window.
-
-    Steps:
-        1. Record the current anchor.
-        2. Send UPDATE_IND interval 40 at the current counter, size 1, offset 2.
-
-    Expected:
-        - The interval becomes 40 and the anchor is unchanged.
-        - No update window is opened.
-        - Host gets Connection Update Complete (SUCCESS).
-    """
+    """A peer UPDATE_IND at the current Instant applies with no window shift."""
     old_anchor = peripheral.connection.anchor_us
     peripheral.event_prepare()
     peripheral.lt_tx(
@@ -1166,19 +765,7 @@ def test_periph_rem_update_at_current_instant_has_no_window_offset(peripheral):
     ids=['interval', 'window-zero', 'window-ge-interval', 'offset', 'latency', 'to'],
 )
 def test_periph_rem_invalid_update_closes_link(peripheral, kw):
-    """A peer UPDATE_IND with invalid fields closes the link.
-
-    Purpose: Verify that a Central UPDATE_IND violating interval, window size,
-    window offset, latency or timeout bounds closes the connection with invalid
-    parameters, across several malformed field sets.
-
-    Steps:
-        1. Lower Tester sends UPDATE_IND with the malformed fields, Instant 10.
-
-    Expected:
-        - The connection is closed.
-        - Host gets Disconnection Complete (invalid parameters).
-    """
+    """A peer UPDATE_IND with invalid fields closes the link."""
     kw = dict(kw)
     interval = kw.pop('interval')
     peripheral.event_prepare()
@@ -1189,19 +776,7 @@ def test_periph_rem_invalid_update_closes_link(peripheral, kw):
 
 @pytest.mark.parametrize('distance', [-1, 0x8000])
 def test_periph_rem_update_instant_passed(peripheral, distance):
-    """A peer UPDATE_IND with a past Instant closes the link.
-
-    Purpose: Verify that a Central UPDATE_IND whose Instant has already passed
-    (just behind or across the wrap boundary) closes the connection with
-    instant-passed.
-
-    Steps:
-        1. Set the event counter to 10.
-        2. Lower Tester sends UPDATE_IND with the past Instant.
-
-    Expected:
-        - Host gets Disconnection Complete (instant passed).
-    """
+    """A peer UPDATE_IND with a past Instant closes the link."""
     peripheral.connection.event_counter = 10
     peripheral.event_prepare()
     peripheral.lt_tx(connection_update_ind(40, (10 + distance) & 0xFFFF))
@@ -1209,19 +784,7 @@ def test_periph_rem_update_instant_passed(peripheral, distance):
 
 
 def test_periph_rem_second_instant_while_pending_closes_link(peripheral):
-    """A second UPDATE_IND while one is pending closes the link.
-
-    Purpose: Verify that a Peripheral cannot hold two pending connection updates:
-    a second UPDATE_IND arriving before the first Instant is invalid and closes
-    the connection.
-
-    Steps:
-        1. Lower Tester sends UPDATE_IND interval 40, Instant 20.
-        2. Lower Tester sends UPDATE_IND interval 50, Instant 22.
-
-    Expected:
-        - Host gets Disconnection Complete (invalid parameters).
-    """
+    """A second UPDATE_IND while one is pending closes the link."""
     peripheral.event_prepare()
     peripheral.lt_tx(connection_update_ind(40, 20))
     peripheral.event_done()
@@ -1232,22 +795,8 @@ def test_periph_rem_second_instant_while_pending_closes_link(peripheral):
 
 @pytest.mark.parametrize('mask', REMOTE_REQUEST_MASKS)
 def test_periph_rem_masked_event_rejects_automatically(peripheral, mask):
-    """A masked remote-request event makes the Peripheral reject automatically.
-
-    Purpose: Verify that when the LE Meta event or the LE Remote Connection
-    Parameter Request subevent is masked off, a Peripheral rejects a peer
-    PARAM_REQ with unsupported remote feature without surfacing it to the Host
-    (Core Vol 6, Part B, 5.1.7.2).
-
-    Steps:
-        1. Mask off the LE Meta event or the remote request subevent.
-        2. Lower Tester sends PARAM_REQ 30.
-        3. Lower Tester receives the Peripheral's response.
-
-    Expected:
-        - The IUT transmits REJECT_EXT_IND(LL_CONNECTION_PARAM_REQ, unsupported
-          remote feature).
-        - No Host notification is produced.
+    """A masked remote-request event makes the Peripheral reject automatically (Core Vol
+    6, Part B, 5.1.7.2).
     """
     mask_remote_request(peripheral.controller, mask)
     peripheral.event_prepare()
@@ -1267,20 +816,9 @@ def test_periph_rem_masked_event_rejects_automatically(peripheral, mask):
 # Central local update: Instant and anchor at first transmission
 # ---------------------------------------------------------------------------
 def test_central_loc_update_instant_assigned_at_first_transmission(central):
-    """The UPDATE_IND Instant is fixed at first transmission, not at request.
-
-    Purpose: Verify that when queued ACL data delays the UPDATE_IND, its Instant
-    is computed from the event counter at the actual first transmission, and a
-    retransmission keeps that value.
-
-    Steps:
-        1. Cache empty peer features and enqueue two ACL packets.
-        2. Request interval 40; drain the two data events with acks.
-        3. Transmit UPDATE_IND, then retransmit it without a new ack.
-
-    Expected:
-        - The Instant equals the counter at first transmission plus 6.
-        - The retransmission carries the identical UPDATE_IND.
+    """Verify that when queued ACL data delays the UPDATE_IND, its Instant is computed
+    from the event counter at the actual first transmission, and a retransmission keeps
+    that value.
     """
     central.set_peer_features(0)
     # Older ACL data delays the control PDU by two connection events.
@@ -1303,21 +841,7 @@ def test_central_loc_update_instant_assigned_at_first_transmission(central):
 
 
 def test_central_rem_offset_is_recomputed_when_indication_is_delayed(central):
-    """The window offset is recomputed when the UPDATE_IND is delayed.
-
-    Purpose: Verify that preparing a delayed UPDATE_IND recomputes the window
-    offset from the reference against the new Instant, and records it on the
-    pending update.
-
-    Steps:
-        1. Request an update with a reference anchor and read the queued payload.
-        2. Advance the event counter by one and prepare the payload again.
-
-    Expected:
-        - The rewritten UPDATE_IND keeps interval 18.
-        - The offset equals (reference - Instant * old interval) mod interval.
-        - The pending update records that offset and Instant.
-    """
+    """The window offset is recomputed when the UPDATE_IND is delayed."""
     controls = central.controls
     controls.connection_parameters.request_update(
         18, 0, 300, reference=(central.event_counter, 1)
@@ -1333,19 +857,7 @@ def test_central_rem_offset_is_recomputed_when_indication_is_delayed(central):
 
 
 def test_central_loc_update_unacked_at_instant_closes_link(central):
-    """An unacknowledged UPDATE_IND at its Instant closes the link.
-
-    Purpose: Verify that if the peer never acknowledges the Central's UPDATE_IND
-    before the Instant, the connection closes with instant-passed.
-
-    Steps:
-        1. Cache empty peer features and request interval 40.
-        2. Lower Tester receives UPDATE_IND but never acknowledges.
-        3. Advance the counter to the Instant and prepare that event.
-
-    Expected:
-        - Host gets Disconnection Complete (instant passed).
-    """
+    """An unacknowledged UPDATE_IND at its Instant closes the link."""
     central.set_peer_features(0)
     request(central, 40)
     central.event_prepare()
@@ -1357,20 +869,7 @@ def test_central_loc_update_unacked_at_instant_closes_link(central):
 
 
 def test_central_loc_update_not_yet_sent_waits(central):
-    """An Instant reached before UPDATE_IND is sent does not close the link.
-
-    Purpose: Verify that if the connection reaches the pending update's Instant
-    before the UPDATE_IND has actually been transmitted, the link stays open and
-    the pending update is retained (no premature instant-passed).
-
-    Steps:
-        1. Cache empty peer features and request interval 40.
-        2. Set the event counter to the pending Instant and prepare the event.
-
-    Expected:
-        - The connection is not closed.
-        - The same pending update is still held.
-    """
+    """An Instant reached before UPDATE_IND is sent does not close the link."""
     central.set_peer_features(0)
     request(central, 40)
     pending = central.controls.pending
@@ -1380,19 +879,7 @@ def test_central_loc_update_not_yet_sent_waits(central):
 
 
 def test_central_loc_update_applies_window_offset(central):
-    """A Central applies its own UPDATE_IND window offset at the Instant.
-
-    Purpose: Verify that a Central-driven update with a window offset shifts the
-    anchor by that offset at the Instant and reports completion.
-
-    Steps:
-        1. Cache empty peer features and request an update with reference (0, 5).
-        2. Lower Tester receives UPDATE_IND and acknowledges; run to Instant.
-
-    Expected:
-        - The anchor moves by the UPDATE_IND offset in interval units.
-        - Host gets Connection Update Complete (SUCCESS, interval 40).
-    """
+    """A Central applies its own UPDATE_IND window offset at the Instant."""
     central.set_peer_features(0)
     central.controls.connection_parameters.request_update(40, 0, 100, reference=(0, 5))
     central.event_prepare()
@@ -1417,18 +904,7 @@ def test_central_loc_update_applies_window_offset(central):
 def test_preferred_interval_respects_accepted_bounds(
     minimum, maximum, periodicity, selected
 ):
-    """preferred_interval picks a value honouring bounds and periodicity.
-
-    Purpose: Verify that the pure selection function chooses an interval inside
-    the accepted bounds that respects the periodicity preference, falling back to
-    the minimum when no multiple fits, across several cases.
-
-    Steps:
-        1. Call preferred_interval(minimum, maximum, periodicity) per case.
-
-    Expected:
-        - The returned interval equals the expected selected value.
-    """
+    """preferred_interval picks a value honouring bounds and periodicity."""
     assert preferred_interval(minimum, maximum, periodicity) == selected
 
 
@@ -1444,18 +920,7 @@ def test_preferred_interval_respects_accepted_bounds(
 def test_preferred_anchor_uses_reference_counter_and_wrap(
     reference, instant, old_interval, interval, expected
 ):
-    """anchor_offset computes the window offset with counter wrap.
-
-    Purpose: Verify that the pure anchor_offset function derives the window
-    offset from the reference anchor, the Instant and the old/new intervals,
-    including event-counter wrap, across several cases.
-
-    Steps:
-        1. Call anchor_offset(reference, instant, old_interval, interval).
-
-    Expected:
-        - The returned offset equals the expected value.
-    """
+    """anchor_offset computes the window offset with counter wrap."""
     assert anchor_offset(reference, instant, old_interval, interval) == expected
 
 
@@ -1466,16 +931,8 @@ def test_preferred_anchor_uses_reference_counter_and_wrap(
 def test_periodicity_prefers_peer_value_only_for_a_range(
     minimum, maximum, preference, expected
 ):
-    """preferred_periodicity uses the peer value only when a range allows it.
-
-    Purpose: Verify that the pure preferred_periodicity function honours the
-    peer's periodicity preference only when the accepted interval range leaves
-    room, otherwise falling back to 1, across several cases.
-
-    Steps:
-        1. Call preferred_periodicity(minimum, maximum, preference) per case.
-
-    Expected:
-        - The returned periodicity equals the expected value.
+    """Verify that the pure preferred_periodicity function honours the peer's
+    periodicity preference only when the accepted interval range leaves room, otherwise
+    falling back to 1, across several cases.
     """
     assert preferred_periodicity(minimum, maximum, preference) == expected

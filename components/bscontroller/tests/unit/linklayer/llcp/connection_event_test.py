@@ -77,22 +77,9 @@ def unestablished(dut, role=PERIPHERAL):
     'interval_change', [False, True], ids=['channel-map', 'connection-update']
 )
 def test_subrated_peripheral_listens_for_instant_ack(peripheral, interval_change):
-    """Listen at underlying events until the Central confirms an Instant PDU.
-
-    Purpose: Verify the Peripheral listens outside its subrated schedule when
-    returning an Instant acknowledgment (Vol 6, Part B, 5.5.1). A Connection
-    Update also requires listening at the preceding event and Instant (5.1.1).
-
-    Steps:
-        1. Set factor 5 and continuation zero.
-        2. Receive an Instant PDU on event zero, acknowledging it with no reply.
-        3. Receive the Central's retransmission at event one.
-        4. Receive a valid new packet with the incremented SN.
-
-    Expected:
-        - Event one and the event after the retransmission are scheduled.
-        - The new packet restores the subrated schedule, with the Connection
-          Update exception for the event preceding the Instant.
+    """Verify the Peripheral listens outside its subrated schedule when returning an
+    Instant acknowledgment (Vol 6, Part B, 5.5.1). A Connection Update also requires
+    listening at the preceding event and Instant (5.1.1).
     """
     connection = peripheral.connection
     peripheral.lt_tx(pack('<B5H', Opcode.LL_SUBRATE_IND, 5, 0, 0, 0, 100))
@@ -127,20 +114,9 @@ def test_subrated_peripheral_listens_for_instant_ack(peripheral, interval_change
 # Establishment (4.5.2, 4.5.5)
 # ---------------------------------------------------------------------------
 def test_establishment_failure_is_reported_as_connection_complete(peripheral):
-    """A never-heard peer is reported as Connection Complete with failure status.
-
-    Purpose: Verify that a connection created by CONNECT_IND that never hears its
-    peer before the first-anchor deadline is reported to the Host as LE Enhanced
-    Connection Complete with CONNECTION_FAILED_TO_BE_ESTABLISHED, not a
-    disconnection (4.5.2, 4.5.5).
-
-    Steps:
-        1. Build an unestablished Peripheral connection with anchor at 200 ms.
-        2. Advance the event loop to just before the anchor.
-
-    Expected:
-        - Host gets LE Enhanced Connection Complete
-          (CONNECTION_FAILED_TO_BE_ESTABLISHED).
+    """Verify that a connection created by CONNECT_IND that never hears its peer before
+    the first-anchor deadline is reported to the Host as LE Enhanced Connection Complete
+    with CONNECTION_FAILED_TO_BE_ESTABLISHED, not a disconnection (4.5.2, 4.5.5).
     """
     connection = unestablished(peripheral)
     connection.anchor_us = 200_000
@@ -152,20 +128,10 @@ def test_establishment_failure_is_reported_as_connection_complete(peripheral):
 
 
 def test_establishment_failure_after_creation_is_a_disconnection(peripheral):
-    """After the connection was reported created, a setup failure is a disconnect.
-
-    Purpose: Verify that once the connection has already been reported to the Host
-    as created, a later establishment failure is surfaced as Disconnection
-    Complete (reason CONNECTION_FAILED_TO_BE_ESTABLISHED) rather than a second
-    Connection Complete (4.5.2, 4.5.5).
-
-    Steps:
-        1. Build an unestablished Peripheral connection and report it created.
-        2. Set the anchor and advance the event loop to just before it.
-
-    Expected:
-        - Host gets Disconnection Complete (status SUCCESS, reason
-          CONNECTION_FAILED_TO_BE_ESTABLISHED).
+    """Verify that once the connection has already been reported to the Host as created,
+    a later establishment failure is surfaced as Disconnection Complete (reason
+    CONNECTION_FAILED_TO_BE_ESTABLISHED) rather than a second Connection Complete
+    (4.5.2, 4.5.5).
     """
     connection = unestablished(peripheral)
     connection.report_created()
@@ -180,21 +146,10 @@ def test_establishment_failure_after_creation_is_a_disconnection(peripheral):
 
 
 def test_creation_is_reported_once(peripheral):
-    """Connection creation is reported exactly once, with no extra CSA event.
-
-    Purpose: Verify that repeated report_created calls and a later establish do
-    not emit a second LE Enhanced Connection Complete, and that no LE Channel
-    Selection Algorithm event is produced for this path; a connection snapshot is
-    available in between (4.5.5).
-
-    Steps:
-        1. Build an unestablished Peripheral connection and report it created.
-        2. Take a connection snapshot, then report created again and establish.
-
-    Expected:
-        - The snapshot's handle matches the connection.
-        - Exactly one LE Enhanced Connection Complete event is present.
-        - No LE Channel Selection Algorithm event is present.
+    """Verify that repeated report_created calls and a later establish do not emit a
+    second LE Enhanced Connection Complete, and that no LE Channel Selection Algorithm
+    event is produced for this path; a connection snapshot is available in between
+    (4.5.5).
     """
     connection = unestablished(peripheral)
     connection.report_created()
@@ -217,19 +172,8 @@ def test_creation_is_reported_once(peripheral):
 
 
 def test_bad_crc_reception_establishes_without_accepting_payload(peripheral):
-    """A first bad-CRC reception establishes the link but accepts no payload.
-
-    Purpose: Verify that the Peripheral's first reception, even with a failing
-    CRC, establishes the connection without acknowledging or delivering the
-    payload (4.5.5).
-
-    Steps:
-        1. Build an unestablished Peripheral connection and report it created.
-        2. Queue a bad-CRC START PDU carrying 'abc' and run one receive window.
-
-    Expected:
-        - The connection becomes established with rx_nesn still 0.
-        - No ACL data is delivered to the Host.
+    """Verify that the Peripheral's first reception, even with a failing CRC,
+    establishes the connection without acknowledging or delivering the payload (4.5.5).
     """
     connection = unestablished(peripheral)
     connection.report_created()
@@ -243,20 +187,9 @@ def test_bad_crc_reception_establishes_without_accepting_payload(peripheral):
 
 @pytest.mark.parametrize('pdu', [b'', b'\x01', b'\x02\x02x', b'\x02\x1c' + bytes(28)])
 def test_invalid_data_pdu_does_not_establish(peripheral, pdu):
-    """A malformed first data PDU neither establishes the link nor reaches the Host.
-
-    Purpose: Verify that a structurally invalid first data PDU does not establish
-    the Peripheral connection and delivers nothing to the Host (4.5.5). Runs over
-    an empty PDU, a one-byte PDU, a length/payload mismatch and an over-length
-    PDU.
-
-    Steps:
-        1. Build an unestablished Peripheral connection.
-        2. Feed the malformed PDU into Connection.accept with a valid CRC.
-
-    Expected:
-        - The connection is still not established.
-        - Nothing reaches the Host.
+    """Verify that a structurally invalid first data PDU does not establish the
+    Peripheral connection and delivers nothing to the Host (4.5.5). Runs over an empty
+    PDU, a one-byte PDU, a length/payload mismatch and an over-length PDU.
     """
     connection = unestablished(peripheral)
     connection.accept(pdu, True)
@@ -265,18 +198,8 @@ def test_invalid_data_pdu_does_not_establish(peripheral, pdu):
 
 
 def test_rssi_is_recorded_from_valid_reception(central):
-    """A valid reception records RSSI, clamped to the reportable minimum.
-
-    Purpose: Verify that a valid reception updates the connection's RSSI, and that
-    an out-of-range value is clamped to the minimum reportable level (-127)
-    (4.5.2).
-
-    Steps:
-        1. Queue a valid reception with an RSSI of -200.
-        2. Run one receive window.
-
-    Expected:
-        - connection.rssi is -127.
+    """Verify that a valid reception updates the connection's RSSI, and that an
+    out-of-range value is clamped to the minimum reportable level (-127) (4.5.2).
     """
     central.radio.incoming.append(Received(b'\x01\x00', -200, 1300, 1380, True))
     central.loop.run_until_complete(central.connection.receive(7, 2000))
@@ -287,18 +210,8 @@ def test_rssi_is_recorded_from_valid_reception(central):
 # Supervision (4.5.2)
 # ---------------------------------------------------------------------------
 def test_supervision_timeout_uses_last_valid_rx(peripheral):
-    """Supervision timeout is measured from the last valid reception.
-
-    Purpose: Verify that the supervision timer is anchored on the last valid RX
-    time, so the link closes when that interval elapses with a Connection Timeout
-    (4.5.2).
-
-    Steps:
-        1. Set the last valid RX time and a later anchor.
-        2. Advance the event loop to the supervision deadline.
-
-    Expected:
-        - Host gets Disconnection Complete (CONNECTION_TIMEOUT).
+    """Verify that the supervision timer is anchored on the last valid RX time, so the
+    link closes when that interval elapses with a Connection Timeout (4.5.2).
     """
     connection = peripheral.connection
     connection.last_rx_us = 80
@@ -309,22 +222,10 @@ def test_supervision_timeout_uses_last_valid_rx(peripheral):
 
 @pytest.mark.parametrize('established', [False, True])
 def test_earlier_software_timer_does_not_expire_connection(peripheral, established):
-    """An earlier software-timer boundary does not prematurely close the link.
-
-    Purpose: Verify that when the radio returns early at an unrelated software
-    timer boundary, the connection (established or still being set up) is not
-    closed before its real deadline; it only closes once time reaches that
-    deadline (4.5.2). Runs for the established and unestablished cases.
-
-    Steps:
-        1. Pick the established connection or build an unestablished one, with the
-           matching deadline.
-        2. Wrap the radio idle step so it stops at 1000 us; run the event.
-        3. Restore the idle step and run the event again.
-
-    Expected:
-        - After the early return the connection is open and still registered.
-        - After the real advance the connection is closed.
+    """Verify that when the radio returns early at an unrelated software timer boundary,
+    the connection (established or still being set up) is not closed before its real
+    deadline; it only closes once time reaches that deadline (4.5.2). Runs for the
+    established and unestablished cases.
     """
     connection = peripheral.connection if established else unestablished(peripheral)
     deadline = 1_000_000 if established else 180_000
@@ -343,18 +244,9 @@ def test_earlier_software_timer_does_not_expire_connection(peripheral, establish
 
 
 def test_widened_rx_search_stops_at_supervision_deadline(peripheral):
-    """The widened RX search never runs past the supervision deadline.
-
-    Purpose: Verify that the Peripheral's window-widened receive search is bounded
-    by the supervision deadline: time stops exactly at the deadline and the link
-    closes (4.5.2).
-
-    Steps:
-        1. Set the anchor just before the supervision deadline.
-        2. Run the event loop to that anchor.
-
-    Expected:
-        - Time advances to the supervision deadline and the connection is closed.
+    """Verify that the Peripheral's window-widened receive search is bounded by the
+    supervision deadline: time stops exactly at the deadline and the link closes
+    (4.5.2).
     """
     connection = peripheral.connection
     deadline = connection.supervision_deadline_us
@@ -367,22 +259,9 @@ def test_widened_rx_search_stops_at_supervision_deadline(peripheral):
 # T_terminate (5.1.6)
 # ---------------------------------------------------------------------------
 def test_termination_timer_is_not_restarted(peripheral):
-    """T_terminate is set once and never restarted by later events.
-
-    Purpose: Verify that after terminate(), the termination deadline is fixed from
-    the first call and is not moved by a second terminate() or by a later valid
-    reception, so the link closes at the original deadline (5.1.6).
-
-    Steps:
-        1. At t=100 call terminate(); record the deadline.
-        2. At t=200 call terminate() again and accept a valid Empty PDU.
-        3. Advance to the deadline and check the timeout.
-
-    Expected:
-        - The deadline equals 100 + supervision timeout and is unchanged by the
-          second terminate and the reception (last_rx_us tracks the reception).
-        - The next operation is at the deadline; check_timeout fires there.
-        - Host gets Disconnection Complete (CONNECTION_TERMINATED_BY_LOCAL_HOST).
+    """Verify that after terminate(), the termination deadline is fixed from the first
+    call and is not moved by a second terminate() or by a later valid reception, so the
+    link closes at the original deadline (5.1.6).
     """
     connection = peripheral.connection
     peripheral.radio.now_us = 100
@@ -404,20 +283,9 @@ def test_termination_timer_is_not_restarted(peripheral):
 
 
 def test_earlier_software_timer_does_not_expire_termination(peripheral):
-    """An early software-timer return does not close a terminating link early.
-
-    Purpose: Verify that during local termination, a radio returning early at an
-    unrelated software timer boundary does not close the link before T_terminate;
-    it closes only once time reaches the termination deadline (5.1.6).
-
-    Steps:
-        1. Call terminate() and record the termination deadline.
-        2. Wrap the radio idle step so it stops at 1000 us; run the event.
-        3. Restore the idle step and run the event again.
-
-    Expected:
-        - After the early return the link is not closed.
-        - After the real advance the link is closed.
+    """Verify that during local termination, a radio returning early at an unrelated
+    software timer boundary does not close the link before T_terminate; it closes only
+    once time reaches the termination deadline (5.1.6).
     """
     connection = peripheral.connection
     connection.terminate(REMOTE)
@@ -436,19 +304,9 @@ def test_earlier_software_timer_does_not_expire_termination(peripheral):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_remote_termination_inside_event(iut, role):
-    """The event loop closes the link right after acknowledging TERMINATE_IND.
-
-    Purpose: Verify, through the real event loop, that a peer TERMINATE_IND is
-    acknowledged and the link is then closed, for both Central and Peripheral
-    roles (5.1.6). Runs for both roles.
-
-    Steps:
-        1. Queue a TERMINATE_IND reception at the appropriate anchor for the role.
-        2. Run the event loop over the event(s) needed to acknowledge it.
-
-    Expected:
-        - The connection is closed.
-        - Host gets Disconnection Complete (REMOTE_USER_TERMINATED).
+    """Verify, through the real event loop, that a peer TERMINATE_IND is acknowledged
+    and the link is then closed, for both Central and Peripheral roles (5.1.6). Runs for
+    both roles.
     """
     dut = iut(role)
     connection = dut.connection
@@ -470,22 +328,9 @@ def test_remote_termination_inside_event(iut, role):
 # Peripheral event (4.5.5, 4.5.6)
 # ---------------------------------------------------------------------------
 def test_peripheral_listens_from_widening_and_adopts_anchor(peripheral):
-    """The Peripheral adopts the received packet start as its new anchor.
-
-    Purpose: Verify that the Peripheral listens from a window-widened start, and
-    on receiving a packet adopts that packet's start as the event anchor, with the
-    reply following after T_IFS (4.5.5, 4.5.6).
-
-    Steps:
-        1. Compute the widened window for the current anchor.
-        2. Queue a valid reception a few microseconds after the anchor.
-        3. Run the event loop over the anchor.
-
-    Expected:
-        - The next anchor is the packet start plus one connection interval.
-        - The reply is sent 150 us (T_IFS) after the packet ends.
-        - event_counter is 1, no update window pending, and widening is
-          non-negative.
+    """Verify that the Peripheral listens from a window-widened start, and on receiving
+    a packet adopts that packet's start as the event anchor, with the reply following
+    after T_IFS (4.5.5, 4.5.6).
     """
     connection = peripheral.connection
     anchor = connection.anchor_us
@@ -529,19 +374,9 @@ def test_peripheral_clock_correction_moves_only_its_cis(
 
 
 def test_peripheral_two_crc_errors_close_the_event(peripheral):
-    """Two CRC errors in one event stop the Peripheral from replying again.
-
-    Purpose: Verify that the Peripheral replies after the first CRC-failed
-    reception but, on a second CRC error in the same event, closes the event
-    without a further reply (4.5.6).
-
-    Steps:
-        1. Queue three bad-CRC receptions within the event.
-        2. Run the event loop over the anchor.
-
-    Expected:
-        - Only one reply is sent.
-        - One queued reception remains unconsumed (the event ended early).
+    """Verify that the Peripheral replies after the first CRC-failed reception but, on a
+    second CRC error in the same event, closes the event without a further reply
+    (4.5.6).
     """
     connection = peripheral.connection
     anchor = connection.anchor_us
@@ -557,18 +392,8 @@ def test_peripheral_two_crc_errors_close_the_event(peripheral):
 
 
 def test_peripheral_md_continues_the_event(peripheral):
-    """A peer MD bit keeps the Peripheral event open for a second exchange.
-
-    Purpose: Verify that when a received PDU sets the More Data bit, the
-    Peripheral continues the event and transmits again for the following reception
-    (4.5.6).
-
-    Steps:
-        1. Queue a reception with MD set, then a second valid reception.
-        2. Run the event loop over the anchor.
-
-    Expected:
-        - Two replies are sent (the event stayed open for the MD exchange).
+    """Verify that when a received PDU sets the More Data bit, the Peripheral continues
+    the event and transmits again for the following reception (4.5.6).
     """
     from bscontroller.linklayer import PDU_DATA_MD_MASK
 
@@ -592,21 +417,10 @@ def test_peripheral_md_continues_the_event(peripheral):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_update_receive_window_survives_missed_events(iut, role, monkeypatch):
-    """A pending receive-window update persists across missed events.
-
-    Purpose: Verify that while an update_window is pending, missed events do not
-    clear it or advance the last valid RX time, and each listen uses the correct
-    window-widened start and bounded end derived from the anchor (4.5.5, 4.5.6).
-    The IUT is forced to the Peripheral role regardless of the parametrized role.
-
-    Steps:
-        1. Build a Peripheral connection with update_window set.
-        2. Patch receive to miss (recording the window) and advance; repeat twice.
-
-    Expected:
-        - After each miss the update_window stays set and last_rx_us is unchanged.
-        - Each recorded start equals anchor minus widening, and each end equals
-          the widened window end bound.
+    """Verify that while an update_window is pending, missed events do not clear it or
+    advance the last valid RX time, and each listen uses the correct window-widened
+    start and bounded end derived from the anchor (4.5.5, 4.5.6). The IUT is forced to
+    the Peripheral role regardless of the parametrized role.
     """
     dut = iut(PERIPHERAL)
     connection = dut.connection
@@ -639,20 +453,9 @@ def test_update_receive_window_survives_missed_events(iut, role, monkeypatch):
 # Missed events and radio conflicts
 # ---------------------------------------------------------------------------
 def test_skipped_events_apply_instant_and_advance_csa1(central):
-    """Skipping missed events applies a pending Instant and advances CSA#1 state.
-
-    Purpose: Verify that skip_missed_events fast-forwards the event counter,
-    applies a pending channel-map InstantUpdate at its Instant, and advances the
-    CSA#1 unmapped-channel state consistently, without transmitting (4.5.6).
-
-    Steps:
-        1. Accept a channel-map InstantUpdate at event 1.
-        2. Move time two intervals past the anchor and skip missed events.
-
-    Expected:
-        - event_counter becomes 3 and the unmapped channel follows CSA#1 hop.
-        - The channel map reflects the applied Instant.
-        - No pending update remains and nothing was transmitted.
+    """Verify that skip_missed_events fast-forwards the event counter, applies a pending
+    channel-map InstantUpdate at its Instant, and advances the CSA#1 unmapped-channel
+    state consistently, without transmitting (4.5.6).
     """
     connection = central.connection
     connection.controls.accept_instant(
@@ -667,19 +470,9 @@ def test_skipped_events_apply_instant_and_advance_csa1(central):
 
 
 def test_peripheral_skips_only_after_its_widened_window(peripheral):
-    """The Peripheral counts an event as missed only past its widened window.
-
-    Purpose: Verify that the Peripheral does not treat an event as missed while
-    time is still within its window-widened listen; it only advances the event
-    counter once time is well past the anchor (4.5.6).
-
-    Steps:
-        1. Move time just past the anchor and skip missed events.
-        2. Move time half an interval past the anchor and skip again.
-
-    Expected:
-        - Just past the anchor the event_counter stays 0.
-        - Half an interval later the event_counter is 1.
+    """Verify that the Peripheral does not treat an event as missed while time is still
+    within its window-widened listen; it only advances the event counter once time is
+    well past the anchor (4.5.6).
     """
     connection = peripheral.connection
     peripheral.radio.now_us = connection.anchor_us + 1
@@ -691,19 +484,9 @@ def test_peripheral_skips_only_after_its_widened_window(peripheral):
 
 
 def test_radio_conflict_skips_without_consuming_pending_acl(central):
-    """A radio conflict skips the event without losing queued ACL data.
-
-    Purpose: Verify that when the radio is unavailable for the event window, the
-    Central skips the event (advancing the event counter) without transmitting or
-    consuming its queued ACL data (4.5.6).
-
-    Steps:
-        1. Queue ACL data 'keep'.
-        2. Advance with the radio reserved until just past the anchor.
-
-    Expected:
-        - Nothing is transmitted and event_counter is 1.
-        - The queued 'keep' data is still at the tail of the queue.
+    """Verify that when the radio is unavailable for the event window, the Central skips
+    the event (advancing the event counter) without transmitting or consuming its queued
+    ACL data (4.5.6).
     """
     connection = central.connection
     connection.enqueue_acl(False, b'keep')
@@ -713,18 +496,9 @@ def test_radio_conflict_skips_without_consuming_pending_acl(central):
 
 
 def test_busy_radio_at_anchor_skips_central_event(central):
-    """A radio busy past the anchor makes the Central skip the event.
-
-    Purpose: Verify that when the earliest possible start is after the anchor, the
-    Central cannot start the event and skips it, advancing the event counter
-    without transmitting (4.5.6).
-
-    Steps:
-        1. Force earliest_start_us to return just after the anchor.
-        2. Run the event loop over the anchor.
-
-    Expected:
-        - Nothing is transmitted and event_counter is 1.
+    """Verify that when the earliest possible start is after the anchor, the Central
+    cannot start the event and skips it, advancing the event counter without
+    transmitting (4.5.6).
     """
     connection = central.connection
     central.radio.earliest_start_us = lambda *a, **k: connection.anchor_us + 1
@@ -736,22 +510,11 @@ def test_busy_radio_at_anchor_skips_central_event(central):
     'role,offset', [(CENTRAL, 4), (PERIPHERAL, 4), (PERIPHERAL, 1)]
 )
 def test_update_instant_rechecks_new_window_before_skipping(iut, role, offset):
-    """A parameter-update Instant re-anchors the window before any further skip.
-
-    Purpose: Verify that when a connection-parameter InstantUpdate (new window
-    size/offset) is applied during skip_missed_events, the new window is adopted
-    and re-checked before skipping continues, so the anchor moves by the offset
-    and the receive window is re-armed without transmitting (4.5.6). Runs for
-    Central (offset 4) and Peripheral (offsets 4 and 1).
-
-    Steps:
-        1. Accept a parameter InstantUpdate at event 1 and set event_counter to 1.
-        2. Move time two intervals past the old anchor and skip missed events.
-
-    Expected:
-        - No pending update remains and event_counter stays 1.
-        - The new anchor equals the old anchor plus offset intervals.
-        - update_window is set and nothing was transmitted.
+    """Verify that when a connection-parameter InstantUpdate (new window size/offset) is
+    applied during skip_missed_events, the new window is adopted and re-checked before
+    skipping continues, so the anchor moves by the offset and the receive window is
+    re-armed without transmitting (4.5.6). Runs for Central (offset 4) and Peripheral
+    (offsets 4 and 1).
     """
     dut = iut(role)
     connection = dut.connection
@@ -767,18 +530,9 @@ def test_update_instant_rechecks_new_window_before_skipping(iut, role, offset):
 
 
 def test_procedure_timeout_inside_skip_stops_the_loop(central):
-    """A procedure timeout reached while skipping closes the connection.
-
-    Purpose: Verify that if a procedure response timer (LLCP next deadline) has
-    already expired when skip_missed_events runs, the skip detects the timeout and
-    closes the connection (5.1.6, 4.5.6).
-
-    Steps:
-        1. Start a Version Exchange and move time past the LLCP deadline.
-        2. Set last_rx_us to now and the anchor to 0, then skip missed events.
-
-    Expected:
-        - The connection is closed.
+    """Verify that if a procedure response timer (LLCP next deadline) has already
+    expired when skip_missed_events runs, the skip detects the timeout and closes the
+    connection (5.1.6, 4.5.6).
     """
     connection = central.connection
     central.host_start('read_remote_version')
@@ -790,18 +544,8 @@ def test_procedure_timeout_inside_skip_stops_the_loop(central):
 
 
 def test_closed_during_prepare_ends_event(central):
-    """A connection closed during prepare ends the event without transmitting.
-
-    Purpose: Verify that when a procedure timeout closes the connection during the
-    event's prepare phase, the event loop ends without transmitting (5.1.6,
-    4.5.6).
-
-    Steps:
-        1. Start a Version Exchange and set the anchor just past the LLCP deadline.
-        2. Set last_rx_us and time to the deadline, then run the event loop.
-
-    Expected:
-        - The connection is closed and nothing was transmitted.
+    """Verify that when a procedure timeout closes the connection during the event's
+    prepare phase, the event loop ends without transmitting (5.1.6, 4.5.6).
     """
     connection = central.connection
     central.host_start('read_remote_version')
@@ -824,19 +568,9 @@ def test_closed_during_prepare_ends_event(central):
     ],
 )
 def test_csa1_uses_live_channel_state(central, channel_map, expected):
-    """CSA#1 selects channels from the live channel map and hop state.
-
-    Purpose: Verify that Channel Selection Algorithm #1 produces the expected data
-    channel sequence from the connection's current channel map, including remapping
-    when only a subset of channels is enabled (4.5.8). Runs for a full map and a
-    two-channel map.
-
-    Steps:
-        1. Set the connection's channel map.
-        2. Run one event per expected channel.
-
-    Expected:
-        - The transmitted channels equal the expected CSA#1 sequence.
+    """Verify that Channel Selection Algorithm #1 produces the expected data channel
+    sequence from the connection's current channel map, including remapping when only a
+    subset of channels is enabled (4.5.8). Runs for a full map and a two-channel map.
     """
     central.set_parameters(channel_map=channel_map)
     for _ in expected:
@@ -845,19 +579,9 @@ def test_csa1_uses_live_channel_state(central, channel_map, expected):
 
 
 def test_csa2_uses_event_counter(central):
-    """CSA#2 derives the channel from the event counter and access address.
-
-    Purpose: Verify that with Channel Selection Algorithm #2 enabled the first
-    event's channel equals channel_selection_2 for event 0, the access address and
-    the channel map (4.5.8).
-
-    Steps:
-        1. Enable CSA#2 on the connection.
-        2. Run one event.
-
-    Expected:
-        - The transmitted channel equals channel_selection_2(0, access_address,
-          channel_map).
+    """Verify that with Channel Selection Algorithm #2 enabled the first event's channel
+    equals channel_selection_2 for event 0, the access address and the channel map
+    (4.5.8).
     """
     from bscontroller.linklayer.channel_selection import channel_selection_2
 
@@ -878,19 +602,9 @@ def test_csa2_uses_event_counter(central):
     ],
 )
 def test_exchange_reserves_complete_phy_exchange(central, phy, coding, expected):
-    """The reserved exchange duration matches the PHY and coding in use.
-
-    Purpose: Verify that first_exchange_us returns the full time for a complete
-    packet exchange on the connection's PHY and coding, so an event is only
-    started when it fits (4.5.6). Runs for 1M, 2M and Coded (S8 and S2).
-
-    Steps:
-        1. Set the connection's TX/RX PHY and TX coding.
-        2. Queue a 27-byte ACL fragment and read first_exchange_us.
-
-    Expected:
-        - first_exchange_us equals the expected microsecond value for that PHY and
-          coding.
+    """Verify that first_exchange_us returns the full time for a complete packet
+    exchange on the connection's PHY and coding, so an event is only started when it
+    fits (4.5.6). Runs for 1M, 2M and Coded (S8 and S2).
     """
     connection = central.connection
     connection.tx_phy = connection.rx_phy = phy
@@ -901,21 +615,10 @@ def test_exchange_reserves_complete_phy_exchange(central, phy, coding, expected)
 
 @pytest.mark.parametrize('encrypted', [False, True])
 def test_initial_exchange_does_not_reserve_maximum_ack(central, encrypted):
-    """An exchange with max_rx=False does not reserve the maximum acknowledgment.
-
-    Purpose: Verify that budgeting an exchange without reserving a maximum-size RX
-    (max_rx=False) stays at the minimal duration even when data-length limits are
-    raised and RX encryption is toggled, while the full-RX budget is larger
-    (4.5.6). Runs with RX encryption off and on.
-
-    Steps:
-        1. Record the minimal exchange with max_rx=False.
-        2. Raise local/remote data lengths to the maximum and set RX encryption.
-        3. Compare minimal and full-RX exchange durations.
-
-    Expected:
-        - first_exchange_us(max_rx=False) still equals the recorded minimal value.
-        - first_exchange_us() (full RX) is strictly larger.
+    """Verify that budgeting an exchange without reserving a maximum-size RX
+    (max_rx=False) stays at the minimal duration even when data-length limits are raised
+    and RX encryption is toggled, while the full-RX budget is larger (4.5.6). Runs with
+    RX encryption off and on.
     """
     connection = central.connection
     minimal = connection.first_exchange_us(max_rx=False)
@@ -932,18 +635,8 @@ def test_initial_exchange_does_not_reserve_maximum_ack(central, encrypted):
 
 
 def test_event_without_room_for_exchange_is_skipped(central):
-    """An event with no room for a full exchange is skipped.
-
-    Purpose: Verify that when the radio is available only for less than one full
-    exchange, the Central skips the event without transmitting its queued data
-    (4.5.6).
-
-    Steps:
-        1. Record the duration of an exchange of two Empty PDUs at the anchor.
-        2. Queue a 27-byte ACL fragment and advance with less airtime available.
-
-    Expected:
-        - Nothing is transmitted and event_counter is 1.
+    """Verify that when the radio is available only for less than one full exchange, the
+    Central skips the event without transmitting its queued data (4.5.6).
     """
     connection = central.connection
     minimum_exchange_us = connection.first_exchange_us(max_rx=False)
@@ -953,20 +646,9 @@ def test_event_without_room_for_exchange_is_skipped(central):
 
 
 def test_central_md_exchange_stops_at_event_end(central):
-    """A Central MD burst stops at the end of the connection event.
-
-    Purpose: Verify that the Central keeps exchanging while both sides set More
-    Data but stops before the connection interval ends, so it neither drains the
-    whole queue nor runs past the event boundary (4.5.6).
-
-    Steps:
-        1. Shorten the interval and queue 20 large ACL fragments.
-        2. Queue 20 MD-bearing receptions spaced through the event.
-        3. Run the event loop over the anchor.
-
-    Expected:
-        - More than one but fewer than 20 PDUs are sent.
-        - Time stays within the connection interval from the start anchor.
+    """Verify that the Central keeps exchanging while both sides set More Data but stops
+    before the connection interval ends, so it neither drains the whole queue nor runs
+    past the event boundary (4.5.6).
     """
     from bscontroller.linklayer import PDU_DATA_MD_MASK
 
