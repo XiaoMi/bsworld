@@ -47,6 +47,7 @@ class PhySimulation:
         self._dump = dump
         self._crc_error_data = crc_error_data
         self._device_count = 0
+        self._endpoints: dict[int, PhyEndpoint] = {}
         self._interference: list[tuple[int, InterferenceSource]] = []
         self._interference_processes: dict[int, tuple[subprocess.Popen, Path]] = {}
         self._started = False
@@ -78,7 +79,14 @@ class PhySimulation:
 
     def add_device(self) -> PhyEndpoint:
         """Reserve and return an endpoint for a caller-managed participant."""
-        return PhyEndpoint(self._reserve_device_id(), self.state_dir)
+        dev_id = self._reserve_device_id()
+        endpoint = PhyEndpoint(dev_id, self.state_dir)
+        self._endpoints[dev_id] = endpoint
+        return endpoint
+
+    def owns_endpoint(self, endpoint: PhyEndpoint) -> bool:
+        """Return whether ``endpoint`` was reserved by this simulation instance."""
+        return self._endpoints.get(endpoint.dev_id) is endpoint
 
     def add_interference(self, source: InterferenceSource) -> int:
         """Register a managed interference process and return its device ID."""

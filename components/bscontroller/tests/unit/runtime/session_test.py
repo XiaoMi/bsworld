@@ -203,3 +203,31 @@ def test_session_cleanup_preserves_keyboard_interrupt(simulation, monkeypatch):
             raise ValueError('scenario failed')
 
     assert interrupted.value is interrupt
+
+
+def test_session_rejects_endpoint_from_another_simulation_with_same_sim_id(
+    tmp_path,
+):
+    first = PhySimulation('shared', log_dir=tmp_path / 'a')
+    second = PhySimulation('shared', log_dir=tmp_path / 'b')
+    foreign = first.add_device()
+
+    with pytest.raises(ValueError, match='belong to the simulation'):
+        RadioSession(second, [worker()], controller_endpoints=[foreign])
+    with pytest.raises(ValueError, match='belong to the simulation'):
+        RadioSession(second, [worker()], clock_endpoint=foreign)
+
+
+def test_session_allows_mixed_reserved_and_auto_allocated_endpoints_from_same_sim(
+    simulation,
+):
+    reserved_ctl = simulation.add_device()
+    session = RadioSession(simulation, [worker()], controller_endpoints=[reserved_ctl])
+    assert session.controllers[0][0] is reserved_ctl
+    assert session.clock.dev_id == 1
+
+    sim2 = PhySimulation('mix2', log_dir=simulation.log_dir / 'mix2')
+    reserved_clock = sim2.add_device()
+    session2 = RadioSession(sim2, [worker()], clock_endpoint=reserved_clock)
+    assert session2.clock.dev_id == 0
+    assert session2.controllers[0][0].dev_id == 1
