@@ -502,6 +502,63 @@ def test_interleaved_advertising_and_periodic_fragments_stay_separate(host):
     host.cmd(enable)
 
 
+def test_extended_enable_rejects_incomplete_advertising_or_scan_fragments(host):
+    """Vol 4, Part E, 7.8.56: reject enabling sets with incomplete fragments."""
+    host.cmd(extended_parameters(advertising_handle=0, advertising_event_properties=0))
+    host.cmd(extended_parameters(advertising_handle=1, advertising_event_properties=0))
+    host.cmd(
+        extended_parameters(
+            advertising_handle=2,
+            advertising_event_properties=Properties.SCANNABLE_ADVERTISING,
+        )
+    )
+    host.cmd(hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command(0, 80, 80, 0))
+    host.cmd(data(0, Operation.COMPLETE_DATA, b'ready'))
+    host.cmd(data(1, Operation.FIRST_FRAGMENT, b'part1-'))
+    host.cmd(data(2, Operation.FIRST_FRAGMENT, b'scan1-', field='scan'))
+
+    # Single set with only FIRST_FRAGMENT fails and stays disabled.
+    host.cmd(
+        hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [1], [0], [0]),
+        ErrorCode.COMMAND_DISALLOWED_ERROR,
+    )
+    assert not host.controller.advertising_sets[1].enabled
+
+    # Batch enable fails atomically in both handle orders.
+    for order in ([0, 1], [1, 0]):
+        host.cmd(
+            hci.HCI_LE_Set_Extended_Advertising_Enable_Command(
+                1, order, [0, 0], [0, 0]
+            ),
+            ErrorCode.COMMAND_DISALLOWED_ERROR,
+        )
+        assert not host.controller.advertising_sets[0].enabled
+        assert not host.controller.advertising_sets[1].enabled
+
+    # Incomplete scan response data also blocks enabling its set.
+    host.cmd(
+        hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [2], [0], [0]),
+        ErrorCode.COMMAND_DISALLOWED_ERROR,
+    )
+    assert not host.controller.advertising_sets[2].enabled
+
+    # Unrelated incomplete handles and periodic fragments do not block set 0.
+    host.cmd(periodic_data(0, Operation.FIRST_FRAGMENT, b'per-'))
+    host.cmd(hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0], [0], [0]))
+    assert host.controller.advertising_sets[0].enabled
+    host.cmd(hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [0], [0], [0]))
+    assert not host.controller.advertising_sets[0].enabled
+
+    # Completing LAST_FRAGMENT allows enabling sets 1 and 2.
+    host.cmd(data(1, Operation.LAST_FRAGMENT, b'part2'))
+    host.cmd(data(2, Operation.LAST_FRAGMENT, b'scan2', field='scan'))
+    host.cmd(
+        hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [1, 2], [0, 0], [0, 0])
+    )
+    assert host.controller.advertising_sets[1].enabled
+    assert host.controller.advertising_sets[2].enabled
+
+
 def test_oversize_sequence_discards_all_data(host):
     """An oversize fragment sequence is rejected and discards all data.
 
