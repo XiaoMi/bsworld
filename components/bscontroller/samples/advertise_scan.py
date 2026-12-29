@@ -42,7 +42,7 @@ async def advertiser(device, addresses):
     await advertising_set.start(max_advertising_events=ADVERTISING_EVENTS)
     status = await terminated
     await advertising_set.remove()
-    assert status == hci.HCI_LIMIT_REACHED_ERROR
+    assert status == hci.HCI_ErrorCode.LIMIT_REACHED_ERROR
 
 
 async def observer(device, addresses):

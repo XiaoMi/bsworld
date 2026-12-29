@@ -72,7 +72,7 @@ async def advertise_and_scan(device, addresses):
     finally:
         await device.stop_scanning()
     await advertising_set.remove()
-    assert status == hci.HCI_LIMIT_REACHED_ERROR
+    assert status == hci.HCI_ErrorCode.LIMIT_REACHED_ERROR
     return {'advertisements': dict(seen)}
 
 

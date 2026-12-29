@@ -91,7 +91,7 @@ Follow the [sample setup](https://github.com/XiaoMi/bsworld/tree/main/components
 
 ### Advanced use
 
-The docstrings describe the lower-level APIs. `RadioController` covers the in-thread Host (`host_port()`, `call()` and `post()`), the blocking `start()` and `close()`, and topologies that reserve PHY endpoints themselves. A Host in the Controller's thread keeps its timers during a long TX or RX: the PHY pauses the transaction at the Host's next timer, and HCI the Host sends there reaches the Controller at once. `RadioSession` covers endpoint reservation, the Host clock and `run(max_idle_step_us=...)`. Topologies with a preallocated layout can pass `controller_endpoints` and `clock_endpoint`. `bscontroller.hci` holds the HCI packet classes, `H4Parser`, `LeFeature` and `LeFeatureMask`.
+The docstrings describe the lower-level APIs. `RadioController` covers the in-thread Host (`host_port()`, `call()` and `post()`), the blocking `start()` and `close()`, and topologies that reserve PHY endpoints themselves. A Host in the Controller's thread keeps its timers during a long TX or RX: the PHY pauses the transaction at the Host's next timer, and HCI the Host sends there reaches the Controller at once. `RadioSession` covers endpoint reservation, the Host clock and `run(max_idle_step_us=...)`. Topologies with a preallocated layout can pass `controller_endpoints` and `clock_endpoint`. `bscontroller.hci` holds the HCI packet classes, `H4Parser`, `LeFeature` and `LeFeatureMask`. Use `hci.HCI_ErrorCode` for HCI status values, including `hci.HCI_ErrorCode.SUCCESS`.
 
 ## HCI and radio captures
 

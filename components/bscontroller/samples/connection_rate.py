@@ -28,7 +28,7 @@ async def enable_short_intervals(device):
             ),
         )
     )
-    assert bytes(response)[6] == hci.HCI_SUCCESS
+    assert bytes(response)[6] == hci.HCI_ErrorCode.SUCCESS
     await device.send_sync_command(
         hci.HCI_LE_Set_Default_Rate_Parameters_Command(
             connection_interval_min=10,

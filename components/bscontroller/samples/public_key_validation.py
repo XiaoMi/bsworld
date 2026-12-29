@@ -22,7 +22,11 @@ async def controller(device, addresses):
     await device.send_async_command(hci.HCI_LE_Read_Local_P_256_Public_Key_Command())
     event = await reports.get()
     status, public_key = event.parameters[1], event.parameters[2:]
-    assert status == hci.HCI_SUCCESS and len(public_key) == 64 and any(public_key)
+    assert (
+        status == hci.HCI_ErrorCode.SUCCESS
+        and len(public_key) == 64
+        and any(public_key)
+    )
 
     # The point (0, 0) is outside the P-256 curve.
     await device.send_async_command(
