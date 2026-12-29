@@ -675,6 +675,17 @@ class LeAdvertisingCommands(CommandHandlerGroup):
             or (command.enable and not handles)
         ):
             return hci.HCI_StatusReturnParameters(INVALID)
+        if any(self.ll.advertising.snapshot(handle) is None for handle in handles):
+            return hci.HCI_StatusReturnParameters(UNKNOWN_ADV)
+        if command.enable and any(
+            (handle, payload) in self.fragments
+            for handle in handles
+            for payload in (
+                AdvertisingPayload.ADVERTISING,
+                AdvertisingPayload.SCAN_RESPONSE,
+            )
+        ):
+            return hci.HCI_StatusReturnParameters(DISALLOWED)
         sets = tuple(
             (handle, duration * HCI_LE_DURATION_UNIT_US, maximum)
             for handle, duration, maximum in zip(
