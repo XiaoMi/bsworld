@@ -103,32 +103,44 @@ class LogCapture:
     def stop(self) -> None:
         loop = self._loop
         self._loop = None
-        if loop is not None and not loop.is_closed() and self._fifo_read_fd is not None:
-            loop.remove_reader(self._fifo_read_fd)
-        self._drain_fifo()
-        try:
-            self.log_fh.close()
-        except Exception:
-            pass
-        self._drain_fifo()
-        if self._artifact_fh is not None:
+        read_fd = self._fifo_read_fd
+        artifact_fh = self._artifact_fh
+        fifo_path = self._fifo_path
+
+        def _close_quietly(handle: BinaryIO) -> None:
+            if handle.closed:
+                return
             try:
-                self._artifact_fh.close()
+                handle.close()
             except Exception:
                 pass
-            self._artifact_fh = None
-        if self._fifo_read_fd is not None:
+
+        def _close_fd(fd: int) -> None:
             try:
-                os.close(self._fifo_read_fd)
+                os.close(fd)
             except OSError:
                 pass
+
+        def _clear_handles() -> None:
+            self._artifact_fh = None
             self._fifo_read_fd = None
-        if self._fifo_path is not None:
-            try:
-                self._fifo_path.unlink()
-            except FileNotFoundError:
-                pass
             self._fifo_path = None
+
+        with ExitStack() as cleanup:
+            cleanup.callback(_clear_handles)
+            if fifo_path is not None:
+                cleanup.callback(fifo_path.unlink, missing_ok=True)
+            if read_fd is not None:
+                cleanup.callback(_close_fd, read_fd)
+            if artifact_fh is not None:
+                cleanup.callback(_close_quietly, artifact_fh)
+            cleanup.callback(_close_quietly, self.log_fh)
+
+            if loop is not None and not loop.is_closed() and read_fd is not None:
+                loop.remove_reader(read_fd)
+            self._drain_fifo()
+            _close_quietly(self.log_fh)
+            self._drain_fifo()
 
     async def wait_log(self, pattern: str, *, timeout: float = 30.0) -> str:
         compiled = re.compile(pattern)
