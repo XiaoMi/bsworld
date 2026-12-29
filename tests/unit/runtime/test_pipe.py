@@ -112,27 +112,19 @@ async def test_capture_stop_preserves_unread_output_and_removes_fifo(capture) ->
 
 
 async def test_capture_stop_cleans_up_resources_when_final_drain_fails(
-    tmp_path,
+    capture,
+    monkeypatch,
 ) -> None:
-    capture = LogCapture.open(tmp_path / "device.log")
     fifo_path = capture.log_path.with_suffix(".log.fifo")
     read_fd = capture.read_fd
     assert read_fd is not None
     artifact_fh = capture._artifact_fh
     assert artifact_fh is not None
 
-    class _FullDiskWriter:
-        closed = False
+    def disk_full(_chunk: bytes) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
 
-        def write(self, _chunk: bytes) -> int:
-            raise OSError(errno.ENOSPC, "No space left on device")
-
-        def close(self) -> None:
-            self.closed = True
-            artifact_fh.close()
-
-    failing_writer = _FullDiskWriter()
-    capture._artifact_fh = failing_writer  # type: ignore[assignment]
+    monkeypatch.setattr(artifact_fh, "write", disk_full)
     capture.log_fh.write(b"buffered before disk full\n")
 
     with pytest.raises(OSError) as exc_info:
@@ -140,7 +132,6 @@ async def test_capture_stop_cleans_up_resources_when_final_drain_fails(
 
     assert exc_info.value.errno == errno.ENOSPC
     assert capture.log_fh.closed
-    assert failing_writer.closed
     assert artifact_fh.closed
     assert capture.read_fd is None
     assert not fifo_path.exists()

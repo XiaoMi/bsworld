@@ -30,7 +30,7 @@ from typing import BinaryIO
 class LogCapture:
     log_path: Path
     log_fh: BinaryIO  # FIFO write side kept open while the child runs
-    _fifo_path: Path | None = None
+    _resources: ExitStack = field(default_factory=ExitStack, init=False, repr=False)
     _fifo_read_fd: int | None = None
     _artifact_fh: BinaryIO | None = None
     _pending_line: bytearray = field(default_factory=bytearray)
@@ -74,11 +74,10 @@ class LogCapture:
             capture = cls(
                 log_path=log_path,
                 log_fh=log_fh,
-                _fifo_path=fifo_path,
                 _fifo_read_fd=read_fd,
                 _artifact_fh=artifact_fh,
             )
-            rollback.pop_all()
+            capture._resources = rollback.pop_all()
             return capture
 
     @property
@@ -101,46 +100,18 @@ class LogCapture:
         self._record_lines(chunk)
 
     def stop(self) -> None:
-        loop = self._loop
-        self._loop = None
-        read_fd = self._fifo_read_fd
-        artifact_fh = self._artifact_fh
-        fifo_path = self._fifo_path
-
-        def _close_quietly(handle: BinaryIO) -> None:
-            if handle.closed:
-                return
-            try:
-                handle.close()
-            except Exception:
-                pass
-
-        def _close_fd(fd: int) -> None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-
-        def _clear_handles() -> None:
-            self._artifact_fh = None
+        if self._fifo_read_fd is None:
+            return
+        try:
+            with self._resources:
+                if self._loop is not None and not self._loop.is_closed():
+                    self._loop.remove_reader(self._fifo_read_fd)
+                # The child has stopped and the FIFO writer is unbuffered.
+                self._drain_fifo()
+        finally:
+            self._loop = None
             self._fifo_read_fd = None
-            self._fifo_path = None
-
-        with ExitStack() as cleanup:
-            cleanup.callback(_clear_handles)
-            if fifo_path is not None:
-                cleanup.callback(fifo_path.unlink, missing_ok=True)
-            if read_fd is not None:
-                cleanup.callback(_close_fd, read_fd)
-            if artifact_fh is not None:
-                cleanup.callback(_close_quietly, artifact_fh)
-            cleanup.callback(_close_quietly, self.log_fh)
-
-            if loop is not None and not loop.is_closed() and read_fd is not None:
-                loop.remove_reader(read_fd)
-            self._drain_fifo()
-            _close_quietly(self.log_fh)
-            self._drain_fifo()
+            self._artifact_fh = None
 
     async def wait_log(self, pattern: str, *, timeout: float = 30.0) -> str:
         compiled = re.compile(pattern)
@@ -187,8 +158,6 @@ class LogCapture:
         while True:
             try:
                 chunk = os.read(self._fifo_read_fd, 65536)
-            except BlockingIOError:
-                return
             except OSError:
                 return
             if not chunk:
