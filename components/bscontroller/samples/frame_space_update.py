@@ -54,7 +54,7 @@ async def update_frame_space(device, handle):
         '<BHBHBH', event.parameters[1:]
     )
     assert (status, reported_handle, spacing, phy, types) == (
-        hci.HCI_SUCCESS,
+        hci.HCI_ErrorCode.SUCCESS,
         handle,
         200,
         hci.PhyBit.LE_1M,

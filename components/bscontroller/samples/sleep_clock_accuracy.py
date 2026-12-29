@@ -81,7 +81,7 @@ async def read_peer_sca(device, handle):
     )
     event = await reports.get()
     status, reported_handle, sca = struct.unpack('<BHB', event.parameters[1:])
-    assert (status, reported_handle) == (hci.HCI_SUCCESS, handle)
+    assert (status, reported_handle) == (hci.HCI_ErrorCode.SUCCESS, handle)
     return sca
 
 

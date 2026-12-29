@@ -74,14 +74,14 @@ async def advertiser(device, addresses):
             parameters=parameters_v1.parameters + b'\x03\x04',  # Require S=2, S=8.
         )
     )
-    assert response.parameters[3] == hci.HCI_SUCCESS
+    assert response.parameters[3] == hci.HCI_ErrorCode.SUCCESS
 
     terminated = asyncio.get_running_loop().create_future()
     advertising_set.once(AdvertisingSet.EVENT_TERMINATION, terminated.set_result)
     await advertising_set.start(max_advertising_events=ADVERTISING_EVENTS)
     status = await terminated
     await advertising_set.remove()
-    assert status == hci.HCI_LIMIT_REACHED_ERROR
+    assert status == hci.HCI_ErrorCode.LIMIT_REACHED_ERROR
 
 
 async def scanner(device, addresses):

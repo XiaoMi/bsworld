@@ -77,7 +77,7 @@ async def central(device, addresses):
                 parameters=struct.pack('<HH', handle, 2),  # 2 × 0.625 ms.
             )
         )
-        assert response.parameters[3] == hci.HCI_SUCCESS
+        assert response.parameters[3] == hci.HCI_ErrorCode.SUCCESS
         queue = device.host.get_data_packet_queue(handle)
         assert queue is not None
 

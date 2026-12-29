@@ -56,7 +56,7 @@ async def read_remote_tx_power(device, handle):
         '<BHBBbBb', event.parameters[1:]
     )
     assert (status, reported_handle, reason, phy) == (
-        hci.HCI_SUCCESS,
+        hci.HCI_ErrorCode.SUCCESS,
         handle,
         REMOTE_POWER_READ,
         LE_1M,
