@@ -28,8 +28,11 @@ from bscontroller.linklayer.synchronization_radio import pawr_accept
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from bscontroller.address import Address
+    from bscontroller.linklayer.discovery import Advertising, Initiating, PeriodicSync
     from bscontroller.linklayer.link import RadioLink
     from bscontroller.linklayer.results import ConnectionAccepted
+    from bscontroller.radio.base import Received
 
 
 # Core Vol 4, Part E, 5.3.1 reserves handles above 0x0EFF. Start at one
@@ -41,6 +44,7 @@ class LinkRoles:
     """Wire the radio roles and commit exchanges that change more than one role."""
 
     def __init__(self, link: RadioLink):
+        self._link = link
         self.host_channel_map = LL_DATA_CHANNEL_MAP_ALL
         self._pending_response: ConnectionAccepted | None = None
         self.connections = ConnectionManager(
@@ -129,6 +133,45 @@ class LinkRoles:
 
     def free_connection_handle_count(self) -> int:
         return LL_CONNECTION_HANDLE_MAX - len(self._used_connection_handles())
+
+    # -- Advertising / connection coordination -------------------------------
+
+    def pending_pawr_initiation(
+        self, item: Advertising, subevent: int
+    ) -> Initiating | None:
+        return self.scanning.pawr_initiating(item, subevent)
+
+    async def connect_pawr(
+        self, item: Advertising, initiating: Initiating, channel: int, start_us: int
+    ) -> None:
+        await pawr_connect(self._link, item, initiating, channel, start_us)
+
+    async def accept_pawr_connection(
+        self, sync: PeriodicSync, channel: int, received: Received
+    ) -> None:
+        await pawr_accept(self._link, sync, channel, received)
+
+    def can_accept_connection(self, peer: Address) -> bool:
+        return self.connections.can_accept(peer)
+
+    # -- Advertising / BIG / periodic-sync coordination ----------------------
+
+    def advertising_big_info(self, handle: int, start_us: int) -> bytes:
+        return self.broadcast.advertising_info(handle, start_us)
+
+    def find_advertiser(self, handle: int) -> Advertising | None:
+        return self.advertising.contexts.get(handle)
+
+    def set_big_info(
+        self, item: Advertising, data: bytes, periodic_interval: int | None
+    ) -> None:
+        self.advertising.set_big_info(item, data, periodic_interval)
+
+    def find_sync(self, handle: int) -> PeriodicSync | None:
+        return self.synchronization.active.get(handle)
+
+    def observe_big_info(self, sync: PeriodicSync, acad: bytes, start_us: int) -> None:
+        self.broadcast.observed_info(sync, acad, start_us)
 
     @contextmanager
     def committing_connect_response(
