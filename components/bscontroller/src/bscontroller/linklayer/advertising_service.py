@@ -60,6 +60,9 @@ class AdvertisingService:
         self.link = link
         self._advertising = link.roles.advertising
 
+    def contains(self, handle: int) -> bool:
+        return handle in self._advertising.contexts
+
     def snapshot(self, handle: int) -> AdvertisingSnapshot | None:
         item = self._advertising.contexts.get(handle)
         return advertising_snapshot(item) if item is not None else None
