@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import NoReturn
 
@@ -167,6 +167,16 @@ class RadioLink:
     def can_change_sleep_clock_accuracy(self) -> bool:
         # Other ACLs may still rely on the advertised clock bound.
         return len(self.connections) <= 1 and self.initiating is None
+
+    @property
+    def host_supports_cis(self) -> bool:
+        return bool(self.features & LeFeatureMask.CONNECTED_ISOCHRONOUS_STREAM)
+
+    def available_connection_handles(self) -> Iterator[int]:
+        return self.roles.available_connection_handles()
+
+    def free_connection_handle_count(self) -> int:
+        return self.roles.free_connection_handle_count()
 
     def new_access_address(
         self, *, exclude: Iterable[int] = (), minimum_distance: int = 1

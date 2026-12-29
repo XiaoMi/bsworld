@@ -87,6 +87,9 @@ class ConnectionManager:
         """Allocate the LL identity; HCI only serializes the assigned handle."""
         return next(self._available_handles())
 
+    def find_connection(self, handle: int) -> Connection | None:
+        return self.contexts.get(handle)
+
     def has_capacity(self) -> bool:
         return (
             len(self.contexts) < self.link.config.max_connections
