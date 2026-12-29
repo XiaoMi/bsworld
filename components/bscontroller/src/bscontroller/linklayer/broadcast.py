@@ -15,7 +15,6 @@ from itertools import islice
 from typing import TYPE_CHECKING
 
 from bscontroller.errors import ErrorCode
-from bscontroller.linklayer.api import BigConfig, BigSyncConfig
 from bscontroller.linklayer.big_broadcaster import BigBroadcaster
 from bscontroller.linklayer.big_receiver import BigReceiver
 from bscontroller.linklayer.big_state import Big, BigControl, BisRxQuality
@@ -32,7 +31,6 @@ from bscontroller.linklayer.scheduler import RadioPriority, RadioReservation
 from bscontroller.radio.base import RADIO_SWITCH_TIME_US, wait_until_us
 
 if TYPE_CHECKING:
-    from bscontroller.linklayer.discovery import PeriodicSync
     from bscontroller.linklayer.protocols import BroadcastLink, BroadcastSyncPeer
 
 __all__ = ['Big', 'BigControl', 'BisRxQuality', 'BroadcastManager']
@@ -56,6 +54,23 @@ class BroadcastManager:
         self.peers = peers
         self.broadcaster = BigBroadcaster(self)
         self.receiver = BigReceiver(self)
+
+        self.associated_group = self.broadcaster.associated_group
+        self.create = self.broadcaster.create
+        self.advertising_info = self.broadcaster.advertising_info
+        self.terminate = self.broadcaster.terminate
+        self.update_channel_map = self.broadcaster.update_channel_map
+        self.transmit_payload = self.broadcaster.transmit_payload
+        self.iso_link_quality = self.receiver.iso_link_quality
+        self.synchronize = self.receiver.synchronize
+        self.observed_info = self.receiver.observed_info
+        self.terminate_sync = self.receiver.terminate_sync
+        self.listening = self.receiver.listening
+        self.received = self.receiver.received
+        self.mic_failure = self.receiver.mic_failure
+        self.crc_error = self.receiver.crc_error
+        self.control_received = self.receiver.control_received
+        self.expire = self.receiver.expire
 
     @property
     def sleep_clock_accuracy(self) -> int:
@@ -94,62 +109,6 @@ class BroadcastManager:
     def current(self, group: Big) -> bool:
         """Whether ``group`` is still the BIG the Host knows by its handle."""
         return self.groups.get(group.handle) is group
-
-    # -- Broadcaster (TX) delegation ----------------------------------------
-
-    def associated_group(self, advertising_handle: int) -> Big | None:
-        return self.broadcaster.associated_group(advertising_handle)
-
-    def create(self, config: BigConfig) -> int:
-        return self.broadcaster.create(config)
-
-    def advertising_info(self, handle: int, start_us: int) -> bytes:
-        return self.broadcaster.advertising_info(handle, start_us)
-
-    def terminate(self, handle: int, reason: int) -> int:
-        return self.broadcaster.terminate(handle, reason)
-
-    def update_channel_map(self, channel_map: int) -> None:
-        self.broadcaster.update_channel_map(channel_map)
-
-    def transmit_payload(
-        self, group: Big, associated: int, number: int, index: int
-    ) -> IsoPdu | None:
-        return self.broadcaster.transmit_payload(group, associated, number, index)
-
-    # -- Synchronized Receiver (RX) delegation ------------------------------
-
-    def iso_link_quality(self, handle: int) -> tuple[int, tuple[int, ...]]:
-        return self.receiver.iso_link_quality(handle)
-
-    def synchronize(self, config: BigSyncConfig) -> int:
-        return self.receiver.synchronize(config)
-
-    def observed_info(
-        self, sync: PeriodicSync, acad: bytes, packet_start_us: int
-    ) -> None:
-        self.receiver.observed_info(sync, acad, packet_start_us)
-
-    def terminate_sync(self, handle: int) -> int:
-        return self.receiver.terminate_sync(handle)
-
-    def listening(self, group: Big) -> None:
-        self.receiver.listening(group)
-
-    def received(self, group: Big, start_us: int, offset_us: int) -> None:
-        self.receiver.received(group, start_us, offset_us)
-
-    def mic_failure(self, group: Big) -> None:
-        self.receiver.mic_failure(group)
-
-    def crc_error(self, group: Big, number: int) -> None:
-        self.receiver.crc_error(group, number)
-
-    def control_received(self, group: Big, payload: bytes, cssn: int) -> None:
-        self.receiver.control_received(group, payload, cssn)
-
-    def expire(self) -> None:
-        self.receiver.expire()
 
     # -- Shared event lifecycle & scheduling --------------------------------
 

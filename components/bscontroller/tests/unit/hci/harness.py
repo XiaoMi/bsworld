@@ -178,7 +178,7 @@ class HciHarness:
         return result
 
     def emit(self, event) -> None:
-        self.in_loop(self.controller.le_procedures.events.event_emitter.emit, event)
+        self.in_loop(self.controller.le_procedures.context.event_emitter.emit, event)
 
     def connection(self, role=hci.Role.CENTRAL, peer=None) -> Connection:
         """An established connection, published to the Host (Connection Complete

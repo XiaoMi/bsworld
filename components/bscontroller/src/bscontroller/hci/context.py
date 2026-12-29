@@ -79,14 +79,6 @@ class CommandHandlerGroup:
         return self._context.iso_events
 
     @property
-    def now_us(self) -> int:
-        return self._context.ll.now_us
-
-    @property
-    def scan_parameters(self):
-        return self._context.ll.discovery.scan_parameters
-
-    @property
     def host_channel_map(self):
         return self._context.ll.host_channel_map
 
