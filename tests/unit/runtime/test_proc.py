@@ -158,91 +158,25 @@ def test_kill_session_ignores_missing_process(monkeypatch) -> None:
     ProcessManager._kill_session(999, signal.SIGKILL)
 
 
-def test_install_signal_handlers_is_idempotent(monkeypatch) -> None:
-    previous = {sig: object() for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-    current = dict(previous)
-    installed: list[int] = []
-
-    def fake_signal(sig, handler):  # noqa: ANN001
-        installed.append(sig)
-        current[sig] = handler
-
-    monkeypatch.setattr(proc_mod.signal, "getsignal", current.__getitem__)
-    monkeypatch.setattr(proc_mod.signal, "signal", fake_signal)
-    pm = ProcessManager()
-
-    pm.install_signal_handlers()
-    first = list(installed)
-    pm.install_signal_handlers()
-
-    assert pm._signals_installed is True
-    assert installed == first  # second call is a no-op
-    assert set(first) == {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
-
-    pm.restore_signal_handlers()
-
-    assert pm._signals_installed is False
-    assert current == previous
-
-
-def test_interleaved_signal_handlers_restore_original_and_preserve_external(
-    monkeypatch,
-) -> None:
-    previous = {sig: object() for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-    current = dict(previous)
-
-    def fake_signal(sig, handler):  # noqa: ANN001
-        current[sig] = handler
-
-    monkeypatch.setattr(proc_mod.signal, "getsignal", current.__getitem__)
-    monkeypatch.setattr(proc_mod.signal, "signal", fake_signal)
-    first, second = ProcessManager(), ProcessManager()
-
-    first.install_signal_handlers()
-    second.install_signal_handlers()
-    first.restore_signal_handlers()
-    second.restore_signal_handlers()
-    assert current == previous
-
-    # An external handler registered after install must not be overwritten.
-    external = object()
-    first.install_signal_handlers()
-    current[signal.SIGINT] = external
-    first.restore_signal_handlers()
-    assert current[signal.SIGINT] is external
-    assert current[signal.SIGTERM] is previous[signal.SIGTERM]
-    assert current[signal.SIGHUP] is previous[signal.SIGHUP]
-
-
-@pytest.mark.parametrize("restore_order", ["ab", "ba"])
-def test_signal_restore_preserves_external_handler_installed_between_managers(
-    monkeypatch, restore_order: str
-) -> None:
-    previous = {sig: object() for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-    current = dict(previous)
-
-    def fake_signal(sig, handler):  # noqa: ANN001
-        current[sig] = handler
-
-    monkeypatch.setattr(proc_mod.signal, "getsignal", current.__getitem__)
-    monkeypatch.setattr(proc_mod.signal, "signal", fake_signal)
-
-    external = object()
-    first, second = ProcessManager(), ProcessManager()
-    first.install_signal_handlers()
-    current[signal.SIGINT] = external
-    second.install_signal_handlers()
-
-    if restore_order == "ab":
-        first.restore_signal_handlers()
-        second.restore_signal_handlers()
-    else:
-        second.restore_signal_handlers()
-        first.restore_signal_handlers()
-
-    assert current[signal.SIGINT] is external
-    assert current[signal.SIGTERM] is previous[signal.SIGTERM]
-    assert current[signal.SIGHUP] is previous[signal.SIGHUP]
+def test_signal_owner_restores_only_its_own_handlers() -> None:
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    original = {sig: signal.getsignal(sig) for sig in signals}
+    manager = ProcessManager()
+    try:
+        manager.install_signal_handlers()
+        installed = {sig: signal.getsignal(sig) for sig in signals}
+        manager.install_signal_handlers()
+        with pytest.raises(RuntimeError, match="already owns"):
+            ProcessManager().install_signal_handlers()
+        assert all(signal.getsignal(sig) is installed[sig] for sig in signals)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        manager.restore_signal_handlers()
+        assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+        assert signal.getsignal(signal.SIGTERM) == original[signal.SIGTERM]
+        assert signal.getsignal(signal.SIGHUP) == original[signal.SIGHUP]
+    finally:
+        manager.restore_signal_handlers()
+        signal.signal(signal.SIGINT, original[signal.SIGINT])
 
 
 def test_stop_releases_only_the_selected_process(tmp_path):

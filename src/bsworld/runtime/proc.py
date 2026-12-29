@@ -34,8 +34,7 @@ from ..log import log, warn
 SignalHandler = Callable[[int, FrameType | None], Any] | int | None
 
 _HANDLED_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-_signal_lock = RLock()
-_signal_managers: list[ProcessManager] = []
+_signal_owner: ProcessManager | None = None
 
 
 @dataclass
@@ -56,8 +55,6 @@ class Proc:
 class ProcessManager:
     procs: list[Proc] = field(default_factory=list)
     _lock: RLock = field(default_factory=RLock, init=False, repr=False, compare=False)
-    _signals_installed: bool = False
-    _signal_handler: SignalHandler | None = field(default=None, init=False, repr=False)
     _previous_signal_handlers: dict[signal.Signals, SignalHandler] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -176,44 +173,40 @@ class ProcessManager:
             except ProcessLookupError:
                 return
 
+    def _handle_signal(self, signum: int, _frame: FrameType | None) -> None:
+        log(f"caught signal {signum}; cleaning up")
+        try:
+            self.cleanup()
+        finally:
+            self.restore_signal_handlers()
+        raise SystemExit(128 + signum)
+
     def install_signal_handlers(self) -> None:
-        with _signal_lock:
-            if self._signals_installed:
-                return
-            self._signals_installed = True
-
-            def _handler(signum, _frame):
-                log(f"caught signal {signum}; cleaning up")
-                try:
-                    self.cleanup()
-                finally:
-                    self.restore_signal_handlers()
-                raise SystemExit(128 + signum)
-
-            self._signal_handler = _handler
-            _signal_managers.append(self)
+        """Only one manager may own process signals on the main thread."""
+        global _signal_owner
+        if _signal_owner is self:
+            return
+        if _signal_owner is not None:
+            raise RuntimeError("another ProcessManager already owns process signals")
+        _signal_owner = self
+        try:
             for sig in _HANDLED_SIGNALS:
-                self._previous_signal_handlers[sig] = signal.getsignal(sig)
-                signal.signal(sig, _handler)
+                self._previous_signal_handlers[sig] = signal.signal(
+                    sig, self._handle_signal
+                )
+        except BaseException:
+            self.restore_signal_handlers()
+            raise
 
     def restore_signal_handlers(self) -> None:
-        with _signal_lock:
-            if not self._signals_installed:
-                return
-            handler = self._signal_handler
-            _signal_managers[:] = [m for m in _signal_managers if m is not self]
-            for sig in _HANDLED_SIGNALS:
-                prev = self._previous_signal_handlers.get(sig)
-                if signal.getsignal(sig) is handler:
-                    if prev is not None:
-                        signal.signal(sig, prev)
-                else:
-                    for manager in _signal_managers:
-                        if manager._previous_signal_handlers.get(sig) is handler:
-                            manager._previous_signal_handlers[sig] = prev
-            self._previous_signal_handlers.clear()
-            self._signal_handler = None
-            self._signals_installed = False
+        global _signal_owner
+        if _signal_owner is not self:
+            return
+        for sig, previous in self._previous_signal_handlers.items():
+            if previous is not None and signal.getsignal(sig) == self._handle_signal:
+                signal.signal(sig, previous)
+        self._previous_signal_handlers.clear()
+        _signal_owner = None
 
 
 __all__ = ["Proc", "ProcessManager"]
