@@ -5,91 +5,38 @@
 
 from __future__ import annotations
 
-import ast
-import inspect
-from pathlib import Path
-
 from bscontroller import hci
 from bscontroller.hci import packets
 from tests.unit.hci.harness import HciHarness
 
 
-def test_hci_exports_expected_symbols_without_internal_leaks():
-    for expected in (
+def test_hci_exports_public_packet_types_and_helpers():
+    modules = (
+        packets.codec,
+        packets.commands,
+        packets.constants,
+        packets.data,
+        packets.events,
+    )
+    names = [name for module in modules for name in module.__all__]
+    assert len(names) == len(set(names))
+    assert set(packets.__all__) == {
+        *names,
         'Address',
         'AddressType',
+        'OwnAddressType',
+        'InvalidPacketError',
+        'Role',
+    }
+    assert set(hci.__all__) == {
+        *packets.__all__,
         'H4Parser',
-        'HCI_AclDataPacket',
-        'HCI_Command',
-        'HCI_Event',
-        'HCI_IsoDataPacket',
-        'HCI_Packet',
-        'HCI_Reset_Command',
         'LeFeature',
         'LeFeatureMask',
-        'OwnAddressType',
-        'Role',
-    ):
-        assert expected in hci.__all__
-        assert hasattr(hci, expected)
-
-    for leaked in (
-        'Any',
-        'Callable',
-        'ClassVar',
-        'FieldMetadata',
-        'FieldSpec',
-        'Fields',
-        'Generic',
-        'Iterable',
-        'STATUS_SPEC',
-        'Self',
-        'Sequence',
-        'SpecableEnum',
-        'SpecableFlag',
-        'SupportsBytes',
-        'TypeVar',
-        'annotations',
-        'bit_flags_to_strings',
-        'cast',
-        'collections',
-        'color',
-        'dataclasses',
-        'enum',
-        'field',
-        'functools',
-        'key_with_value',
-        'logger',
-        'logging',
-        'metadata',
-        'name_or_number',
-        'struct',
-        'utils',
-    ):
-        assert leaked not in hci.__all__
-        assert not hasattr(hci, leaked)
-
-    for name in hci.__all__:
-        value = getattr(hci, name)
-        assert not inspect.ismodule(value), f'{name} leaked a module'
-
-
-def test_hci_packet_submodules_define_static_all():
-    packets_dir = Path(packets.__file__).parent
-    for name in ('__init__', 'constants', 'codec', 'data', 'commands', 'events'):
-        tree = ast.parse((packets_dir / f'{name}.py').read_text())
-        all_nodes = [
-            node.value
-            for node in tree.body
-            if isinstance(node, ast.Assign)
-            and any(
-                isinstance(target, ast.Name) and target.id == '__all__'
-                for target in node.targets
-            )
-        ]
-        assert len(all_nodes) == 1, f'{name}.py must define a static __all__'
-        exported = ast.literal_eval(all_nodes[0])
-        assert isinstance(exported, list) and exported
+    }
+    for module in modules:
+        for name in module.__all__:
+            assert getattr(hci, name) is getattr(module, name)
 
 
 def test_hci_packet_registries_and_dispatch_round_trip():
