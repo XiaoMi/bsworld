@@ -22,6 +22,15 @@ async def test_scan(topo):
 
 Open the Hosts inside `main()`, and pass results out as plain values. `main()` reaches a Host only through messages to its Controller's thread; see [Simulation time](#simulation-time) for when they arrive.
 
+If you instantiate `BluetoothTopology` directly outside the `topo` fixture, wrap `run()` so cancellation still waits for teardown and releases process-level log, signal, and active-topology ownership:
+
+```python
+try:
+    await topo.run(main)
+finally:
+    await topo.stop()
+```
+
 Each test has its own simulation ID, socket directory and [log directory](artifacts.md), so tests can run in parallel with `pytest -n auto`.
 
 ## Controllers
