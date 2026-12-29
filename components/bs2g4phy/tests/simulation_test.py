@@ -201,3 +201,78 @@ def test_preflight_validation_failure_does_not_freeze_simulation(
     monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
     with simulation:
         assert simulation.results_dir == native_build / 'results' / 'sim'
+
+
+def test_synchronize_reports_interference_nonzero_exit_immediately(
+    simulation, native_build, monkeypatch
+):
+    playback = native_build / 'bin' / 'bs_device_2G4_playbackv2'
+    playback.touch(mode=0o755)
+    simulation.add_device()
+    simulation.add_interference(PlaybackInterference('missing'))
+    phy = Mock(returncode=0)
+    phy.poll.return_value = None
+    interferer = Mock()
+    interferer.poll.return_value = 255
+
+    def spawn(args, *, cwd, **options):
+        if args[0] == playback:
+            return interferer
+        (simulation.state_dir / '2G4.phy.lock').touch()
+        return phy
+
+    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
+    with pytest.raises(
+        RuntimeError,
+        match=r'interference device 1 exited with status 255.*interf_1\.log',
+    ):
+        with simulation:
+            (simulation.state_dir / '2G4.d0.lock').touch()
+            simulation.synchronize()
+
+
+def test_synchronize_distinguishes_clean_completion_from_unregistered_zero_exit(
+    simulation, native_build, monkeypatch
+):
+    wlan = native_build / 'bin' / 'bs_device_2G4_WLAN_actmod'
+    wlan.touch(mode=0o755)
+    simulation.add_device()
+    simulation.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
+    phy = Mock(returncode=0)
+    phy.poll.return_value = None
+    interferer = Mock()
+    interferer.poll.return_value = 0
+
+    def spawn(args, *, cwd, **options):
+        if args[0] == wlan:
+            return interferer
+        (simulation.state_dir / '2G4.phy.lock').touch()
+        return phy
+
+    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
+    # FIFOs still present -> PHY is still blocked waiting -> must fail fast.
+    with pytest.raises(
+        RuntimeError, match='interference device 1 exited with status 0'
+    ):
+        with simulation:
+            (simulation.state_dir / '2G4.d0.lock').touch()
+            (simulation.state_dir / '2G4.d1.dtp').touch()
+            simulation.synchronize()
+
+    # No FIFOs left -> device registered and disconnected cleanly -> succeeds.
+    sim2 = PhySimulation(
+        'sim_clean', directory=native_build, log_dir=simulation.log_dir / 'clean'
+    )
+    sim2.add_device()
+    sim2.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
+
+    def spawn2(args, *, cwd, **options):
+        if args[0] == wlan:
+            return interferer
+        (sim2.state_dir / '2G4.phy.lock').touch()
+        return phy
+
+    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn2)
+    with sim2:
+        (sim2.state_dir / '2G4.d0.lock').touch()
+        sim2.synchronize()

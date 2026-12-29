@@ -16,6 +16,10 @@ from .interference import InterferenceSource, interference_binary, interference_
 from .process import PhyProcess, device_lock_paths, missing_outputs, phy_ready_path
 from .protocol import BSIM_CONNECT_RETRY_SECONDS, BSIM_CONNECT_TIMEOUT_SECONDS
 
+# Grace window to confirm the PHY moved past a zero-exit interference process
+# rather than leaving its registration FIFOs open and blocked.
+_CLEAN_EXIT_CONFIRM_SECONDS = 0.05
+
 
 class PhySimulation:
     """Allocate device IDs in registration order and own the native processes.
@@ -44,6 +48,7 @@ class PhySimulation:
         self._crc_error_data = crc_error_data
         self._device_count = 0
         self._interference: list[tuple[int, InterferenceSource]] = []
+        self._interference_processes: dict[int, tuple[subprocess.Popen, Path]] = {}
         self._started = False
         self._phy: PhyProcess | None = None
         self._resources = ExitStack()
@@ -147,12 +152,61 @@ class PhySimulation:
 
         Start your participants first, from other threads if they connect
         concurrently: the PHY opens their FIFOs in device ID order. Raises
-        RuntimeError if the PHY exits first.
+        RuntimeError if the PHY or an interference process exits before
+        registration is confirmed.
         """
         self._require_phy('device registration')
-        self._wait_for_paths(
-            device_lock_paths(self.state_dir, self._device_count), 'device registration'
-        )
+        locks = device_lock_paths(self.state_dir, self._device_count)
+        deadline = time.monotonic() + BSIM_CONNECT_TIMEOUT_SECONDS
+        registered: set[int] = set()
+        exited_clean_since: dict[int, float] = {}
+        while len(registered) < self._device_count:
+            self._require_phy('device registration')
+            now = time.monotonic()
+            for dev_id in range(self._device_count):
+                if dev_id in registered:
+                    continue
+                if locks[dev_id].exists():
+                    registered.add(dev_id)
+                    exited_clean_since.pop(dev_id, None)
+                    continue
+                proc_info = self._interference_processes.get(dev_id)
+                if proc_info is None:
+                    continue
+                child, log_path = proc_info
+                rc = child.poll()
+                if rc is None:
+                    continue
+                if rc != 0:
+                    raise RuntimeError(
+                        f'BabbleSim interference device {dev_id} exited with '
+                        f'status {rc} before device registration. See {log_path}'
+                    )
+                if self._device_fifos_exist(dev_id):
+                    raise RuntimeError(
+                        f'BabbleSim interference device {dev_id} exited with '
+                        f'status 0 before device registration. See {log_path}'
+                    )
+                if all(prev in registered for prev in range(dev_id)):
+                    first_seen = exited_clean_since.setdefault(dev_id, now)
+                    if now - first_seen >= _CLEAN_EXIT_CONFIRM_SECONDS:
+                        registered.add(dev_id)
+            if len(registered) == self._device_count:
+                return
+            if now >= deadline:
+                missing = [
+                    locks[dev_id]
+                    for dev_id in range(self._device_count)
+                    if dev_id not in registered
+                ]
+                raise TimeoutError(
+                    f'timed out waiting for device registration: {missing}'
+                )
+            time.sleep(BSIM_CONNECT_RETRY_SECONDS)
+
+    def _device_fifos_exist(self, dev_id: int) -> bool:
+        prefix = self.state_dir / f'2G4.d{dev_id}'
+        return Path(f'{prefix}.dtp').exists() or Path(f'{prefix}.ptd').exists()
 
     def _require_phy(self, stage: str) -> None:
         phy = self._phy
@@ -179,9 +233,8 @@ class PhySimulation:
         args = interference_command(
             source, sim_id=self.sim_id, dev_id=dev_id, bin_dir=bin_dir
         )
-        output = self._resources.enter_context(
-            (self.log_dir / f'interf_{dev_id}.log').open('wb')
-        )
+        log_path = self.log_dir / f'interf_{dev_id}.log'
+        output = self._resources.enter_context(log_path.open('wb'))
         child = subprocess.Popen(
             args,
             cwd=bin_dir,
@@ -190,6 +243,7 @@ class PhySimulation:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        self._interference_processes[dev_id] = (child, log_path)
         self._resources.callback(self._stop_interference, child)
 
     @staticmethod
@@ -200,6 +254,7 @@ class PhySimulation:
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         self._phy = None
+        self._interference_processes.clear()
         self._resources.__exit__(exc_type, exc, traceback)
 
 
