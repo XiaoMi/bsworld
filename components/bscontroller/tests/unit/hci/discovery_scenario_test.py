@@ -611,6 +611,47 @@ def test_fragments_disallowed_while_enabled(host):
     host.cmd(data(0, Operation.COMPLETE_DATA, b'x'))
 
 
+def test_periodic_fragments_depend_only_on_periodic_enable_state(host):
+    """Vol 4, Part E, 7.8.62: periodic fragmentation checks periodic_enabled only."""
+    host.cmd(extended_parameters(advertising_handle=0, advertising_event_properties=0))
+    # Unconfigured periodic advertising still rejects periodic data writes.
+    host.cmd(
+        periodic_data(0, Operation.FIRST_FRAGMENT, b'a'),
+        ErrorCode.COMMAND_DISALLOWED_ERROR,
+    )
+
+    host.cmd(hci.HCI_LE_Set_Periodic_Advertising_Parameters_Command(0, 80, 80, 0))
+    host.cmd(hci.HCI_LE_Set_Extended_Advertising_Enable_Command(1, [0], [0], [0]))
+
+    # Extended is enabled while periodic is disabled: full periodic fragment
+    # assembly succeeds, while UNCHANGED_DATA on periodic is still invalid.
+    host.cmd(periodic_data(0, Operation.FIRST_FRAGMENT, b'p1-'))
+    host.cmd(periodic_data(0, Operation.INTERMEDIATE_FRAGMENT, b'p2-'))
+    host.cmd(periodic_data(0, Operation.LAST_FRAGMENT, b'p3'))
+    record = host.controller.advertising_sets[0]
+    assert record.periodic_advertising_data == b'p1-p2-p3'
+    host.cmd(
+        periodic_data(0, Operation.UNCHANGED_DATA, b''),
+        ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
+    )
+
+    # Enable periodic and disable extended: periodic fragments are now
+    # disallowed while COMPLETE/UNCHANGED succeed, and extended fragments work.
+    host.cmd(hci.HCI_LE_Set_Periodic_Advertising_Enable_Command(1, 0))
+    host.cmd(hci.HCI_LE_Set_Extended_Advertising_Enable_Command(0, [0], [0], [0]))
+    host.cmd(
+        periodic_data(0, Operation.FIRST_FRAGMENT, b'x'),
+        ErrorCode.COMMAND_DISALLOWED_ERROR,
+    )
+    host.cmd(periodic_data(0, Operation.UNCHANGED_DATA, b''))
+    host.cmd(periodic_data(0, Operation.COMPLETE_DATA, b'replaced'))
+    assert record.periodic_advertising_data == b'replaced'
+
+    host.cmd(data(0, Operation.FIRST_FRAGMENT, b'adv1-'))
+    host.cmd(data(0, Operation.LAST_FRAGMENT, b'adv2'))
+    assert record.data == b'adv1-adv2'
+
+
 @pytest.mark.parametrize(
     'properties,field,status',
     [
