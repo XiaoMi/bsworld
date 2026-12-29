@@ -17,8 +17,8 @@ from bscontroller.config import ControllerConfig
 from bscontroller.hci.capabilities import HCI_RSSI_NOT_AVAILABLE
 from bscontroller.linklayer import LL_RESPONSE_TIMEOUT_US, ControlOpcode, LlId
 from bscontroller.radio.base import Phy
+from tests.hci_commands import create_connection
 from tests.unit.hci.harness import IUT_ADDRESS, PEERS, UNKNOWN_HANDLE, ErrorCode
-from tests.unit.helpers import create_connection
 from tests.unit.linklayer.air.harness import Air
 
 UNKNOWN = ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR

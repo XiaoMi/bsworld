@@ -11,6 +11,7 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
     LlId,
 )
+from tests.hci_commands import create_connection
 from tests.qualification.air_tester import Advertiser, check_scan_stopped
 from tests.qualification.cases import (
     ProcedureMap,
@@ -18,11 +19,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_commands import (
-    create_connection,
-    legacy_parameters,
-    scan_parameters,
-)
+from tests.qualification.hci_commands import legacy_parameters, scan_parameters
 from tests.qualification.packets import adv_pdu
 from tests.qualification.peer import establish, host_send, peer_send
 

@@ -43,6 +43,7 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import PEER_ADDRESS, extended_parameters
 from tests.qualification.air_tester import (
     ADVERTISING_EVENT_US,
     IFS_TOLERANCE_US,
@@ -70,7 +71,6 @@ from tests.qualification.discovery import (
 )
 from tests.qualification.hci_commands import (
     extended_enable,
-    extended_parameters,
     legacy_parameters,
     scan_parameters,
     set_extended_data,
@@ -81,7 +81,6 @@ from tests.qualification.packets import (
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_DATA_ACCESS_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
     LinkParameters,
     airtime_us,
     aux_pointer,

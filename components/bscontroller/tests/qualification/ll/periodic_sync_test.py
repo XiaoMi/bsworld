@@ -38,6 +38,7 @@ from bscontroller.linklayer import (
     PDU_ADV_TXADD_MASK,
 )
 from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND, Phy
+from tests.hci_commands import PEER_ADDRESS, create_sync
 from tests.qualification import pawr as pawr_peer
 from tests.qualification import privacy as privacy_peer
 from tests.qualification.air_tester import ROLE_LEAD_US, Role
@@ -59,13 +60,12 @@ from tests.qualification.discovery import (
     Report,
     enable_scan,
 )
-from tests.qualification.hci_commands import create_sync, le_features, scan_parameters
+from tests.qualification.hci_commands import le_features, scan_parameters
 from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
     LinkParameters,
     airtime_us,
     aux_pointer,

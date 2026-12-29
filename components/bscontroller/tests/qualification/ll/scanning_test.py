@@ -34,6 +34,7 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
 )
 from bscontroller.radio.base import PHY_CODED_S2_FACTOR, PHY_CODED_S8_FACTOR, Phy
+from tests.hci_commands import PEER_ADDRESS
 from tests.qualification.air_tester import (
     ADVERTISING_EVENT_US,
     IFS_TOLERANCE_US,
@@ -74,7 +75,6 @@ from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
     adv_pdu,
     airtime_us,
     aux_pointer,

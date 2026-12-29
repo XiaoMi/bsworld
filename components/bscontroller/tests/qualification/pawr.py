@@ -11,17 +11,14 @@ import struct
 from contextlib import asynccontextmanager
 
 from bscontroller import hci
+from tests.hci_commands import create_sync, extended_parameters
 from tests.qualification.air_tester import (
     ROLE_LEAD_US,
     Role,
     follow_auxiliary,
     receive_extended,
 )
-from tests.qualification.hci_commands import (
-    create_sync,
-    extended_parameters,
-    scan_parameters,
-)
+from tests.qualification.hci_commands import scan_parameters
 from tests.qualification.packets import (
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
     csa2_channel,

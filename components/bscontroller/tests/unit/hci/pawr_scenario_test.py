@@ -12,8 +12,8 @@ from bscontroller import hci
 from bscontroller.linklayer.advertising_pdu import SyncInfo
 from bscontroller.linklayer.discovery import PeriodicSync, TransferOrigin
 from bscontroller.linklayer.pawr import PawrSync, PawrTiming, SlotResponse
+from tests.hci_commands import extended_parameters
 from tests.unit.hci.harness import PEERS
-from tests.unit.helpers import extended_parameters
 
 PARAMETERS = hci.HCI_LE_Set_Periodic_Advertising_Parameters_V2_Command
 SUBEVENT_DATA = hci.HCI_LE_Set_Periodic_Advertising_Subevent_Data_Command

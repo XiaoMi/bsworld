@@ -25,9 +25,10 @@ from bscontroller.linklayer.features import LeFeatureMask
 from bscontroller.linklayer.isoal import IsoalParameters, IsoSdu, IsoStatus
 from bscontroller.linklayer.pawr import acad_structures
 from bscontroller.radio.base import Phy, Received
+from tests.hci_commands import extended_parameters
 from tests.support import LE_EVENT_MASK_V1
 from tests.unit.hci.harness import PEERS, ErrorCode
-from tests.unit.helpers import bis_info, extended_parameters
+from tests.unit.helpers import bis_info
 from tests.unit.linklayer.air.harness import Air
 
 

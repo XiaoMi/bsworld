@@ -7,6 +7,7 @@ import pytest
 
 from bscontroller import hci
 from bscontroller.linklayer import LL_PERIODIC_INTERVAL_UNIT_US
+from tests.hci_commands import PEER_ADDRESS, create_connection, create_sync
 from tests.qualification import security
 from tests.qualification.air_tester import ADVERTISING_EVENT_US
 from tests.qualification.cases import (
@@ -15,8 +16,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_commands import create_connection, create_sync
-from tests.qualification.packets import LOWER_PERIPHERAL_PUBLIC_ADDRESS, PEER_ADDRESS
+from tests.qualification.packets import LOWER_PERIPHERAL_PUBLIC_ADDRESS
 from tests.qualification.peer import establish, host_send
 from tests.qualification.periodic import (
     PeriodicAdvertiser,

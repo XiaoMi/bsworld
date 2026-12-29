@@ -12,6 +12,7 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import PEER_ADDRESS, create_connection
 from tests.qualification import privacy as privacy_peer
 from tests.qualification.cases import (
     ProcedureMap,
@@ -19,14 +20,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_commands import create_connection
-from tests.qualification.packets import (
-    PEER_ADDRESS,
-    LinkParameters,
-    adv_pdu,
-    aux_pointer,
-    ext_pdu,
-)
+from tests.qualification.packets import LinkParameters, adv_pdu, aux_pointer, ext_pdu
 from tests.qualification.peer import PeerLink, establish, exchange_iut_features
 
 ErrorCode = hci.HCI_ErrorCode

@@ -6,8 +6,9 @@
 from bscontroller import hci
 from bscontroller.linklayer import LL_IFS_US, AdvertisingPduType
 from bscontroller.radio.base import Phy
+from tests.hci_commands import PEER_ADDRESS
 from tests.qualification.hci_commands import scan_parameters
-from tests.qualification.packets import PEER_ADDRESS, adv_pdu, aux_pointer, ext_pdu
+from tests.qualification.packets import adv_pdu, aux_pointer, ext_pdu
 from tests.qualification.security import aes
 
 PEER_IRK = bytes.fromhex('00112233445566778899aabbccddeeff')

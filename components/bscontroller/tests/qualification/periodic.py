@@ -24,11 +24,11 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import PEER_ADDRESS
 from tests.qualification.air_tester import ROLE_LEAD_US, Advertiser, Role, chain
 from tests.qualification.hci_commands import scan_parameters
 from tests.qualification.packets import (
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
     LinkParameters,
     SyncInfo,
     airtime_us,

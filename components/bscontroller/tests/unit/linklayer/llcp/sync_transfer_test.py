@@ -30,7 +30,7 @@ from bscontroller.linklayer.discovery import PeriodicSync
 from bscontroller.linklayer.features import LeFeatureMask
 from bscontroller.linklayer.privacy import address_hash
 from bscontroller.radio.base import Phy
-from tests.unit.helpers import extended_parameters
+from tests.hci_commands import extended_parameters
 from tests.unit.linklayer.llcp.harness import (
     CENTRAL,
     PERIPHERAL,

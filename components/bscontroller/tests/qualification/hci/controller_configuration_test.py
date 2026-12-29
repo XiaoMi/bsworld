@@ -26,6 +26,12 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import (
+    PEER_ADDRESS,
+    create_connection,
+    create_sync,
+    extended_parameters,
+)
 from tests.qualification import pawr as pawr_peer
 from tests.qualification.cases import (
     ProcedureMap,
@@ -34,15 +40,11 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.hci_commands import (
-    create_connection,
-    create_sync,
     extended_enable,
-    extended_parameters,
     le_features,
     legacy_parameters,
     scan_parameters,
 )
-from tests.qualification.packets import PEER_ADDRESS
 from tests.qualification.peer import (
     PEER_FEATURES,
     change_phy,

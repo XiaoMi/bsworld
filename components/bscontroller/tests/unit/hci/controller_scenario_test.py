@@ -1009,7 +1009,7 @@ def legacy_parameters():
 
 
 def extended_parameters():
-    from tests.unit.helpers import extended_parameters as make
+    from tests.hci_commands import extended_parameters as make
 
     return make()
 
@@ -1063,7 +1063,7 @@ def test_async_command_of_the_other_family_gets_command_status(host):
         - Create Connection returns Command Status COMMAND_DISALLOWED.
     """
     host.cmd(extended_parameters())
-    from tests.unit.helpers import create_connection
+    from tests.hci_commands import create_connection
 
     host.cmd_status(create_connection(), ErrorCode.COMMAND_DISALLOWED_ERROR)
 
@@ -1104,7 +1104,7 @@ def test_set_random_address_is_disallowed_while_initiating(host):
         - The first Set Random Address is COMMAND_DISALLOWED and the address is
           unchanged; after cancel the second succeeds and the address updates.
     """
-    from tests.unit.helpers import create_connection
+    from tests.hci_commands import create_connection
 
     random = hci.Address('C0:12:34:56:78:9A')
     host.cmd_status(create_connection())

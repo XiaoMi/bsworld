@@ -6,7 +6,8 @@
 from dataclasses import dataclass
 
 from bscontroller import hci
-from tests.qualification.packets import LOWER_PERIPHERAL_PUBLIC_ADDRESS, PEER_ADDRESS
+from tests.hci_commands import PEER_ADDRESS
+from tests.qualification.packets import LOWER_PERIPHERAL_PUBLIC_ADDRESS
 from tests.qualification.privacy import (
     FALLBACK,
     LOCAL_IRK,
