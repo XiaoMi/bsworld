@@ -57,7 +57,13 @@ class RadioSession:
         reserved = tuple(controller_endpoints or ())
         if clock_endpoint is not None:
             reserved += (clock_endpoint,)
-        if any(endpoint.state_dir != simulation.state_dir for endpoint in reserved):
+        owns_endpoint = getattr(simulation, 'owns_endpoint', None)
+        if any(
+            not owns_endpoint(endpoint)
+            if owns_endpoint is not None
+            else endpoint.state_dir != simulation.state_dir
+            for endpoint in reserved
+        ):
             raise ValueError('all endpoints must belong to the simulation')
         if len({endpoint.dev_id for endpoint in reserved}) != len(reserved):
             raise ValueError('each participant requires a distinct endpoint')
@@ -65,8 +71,12 @@ class RadioSession:
         self.simulation = simulation
         if controller_endpoints is None:
             controller_endpoints = [simulation.add_device() for _ in controllers]
+        resolved_clock = clock_endpoint or simulation.add_device()
+        all_endpoints = (*controller_endpoints, resolved_clock)
+        if len({endpoint.dev_id for endpoint in all_endpoints}) != len(all_endpoints):
+            raise ValueError('each participant requires a distinct endpoint')
         self.controllers = list(zip(controller_endpoints, controllers, strict=True))
-        self.clock = BabbleSimClock(clock_endpoint or simulation.add_device())
+        self.clock = BabbleSimClock(resolved_clock)
         self._resources = ExitStack()
         self._entered = False
         self._running = False

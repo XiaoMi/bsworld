@@ -276,3 +276,15 @@ def test_synchronize_distinguishes_clean_completion_from_unregistered_zero_exit(
     with sim2:
         (sim2.state_dir / '2G4.d0.lock').touch()
         sim2.synchronize()
+
+
+def test_owns_endpoint_distinguishes_same_sim_id_instances(tmp_path, native_build):
+    first = PhySimulation('same_id', directory=native_build, log_dir=tmp_path / 'a')
+    second = PhySimulation('same_id', directory=native_build, log_dir=tmp_path / 'b')
+    ep_a = first.add_device()
+    ep_b = second.add_device()
+
+    assert first.owns_endpoint(ep_a)
+    assert not second.owns_endpoint(ep_a)
+    assert second.owns_endpoint(ep_b)
+    assert not first.owns_endpoint(ep_b)
