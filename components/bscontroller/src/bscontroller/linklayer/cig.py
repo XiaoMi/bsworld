@@ -67,6 +67,13 @@ class CigManager:
         self.connection_accept_timeout = 0x1F40
         self.setup = CisSetupProcedure(self)
 
+        self.create_cis = self.setup.create_cis
+        self.accept_cis = self.setup.accept_cis
+        self.reject_cis = self.setup.reject_cis
+        self.disconnect = self.setup.disconnect
+        self.busy = self.setup.busy
+        self.control = self.setup.control
+
     # -- Registry & queries -------------------------------------------------
 
     def connection_handles(self) -> set[int]:
@@ -208,26 +215,6 @@ class CigManager:
             del self.streams[item.handle]
         del self.groups[cig_id]
         return SUCCESS
-
-    # -- CIS LLCP setup & termination delegation ----------------------------
-
-    def create_cis(self, pairs: tuple[tuple[int, int], ...]) -> int:
-        return self.setup.create_cis(pairs)
-
-    def accept_cis(self, handle: int) -> int:
-        return self.setup.accept_cis(handle)
-
-    def reject_cis(self, handle: int, reason: int) -> int:
-        return self.setup.reject_cis(handle, reason)
-
-    def disconnect(self, handle: int, reason: int) -> int:
-        return self.setup.disconnect(handle, reason)
-
-    def busy(self, connection: Connection) -> bool:
-        return self.setup.busy(connection)
-
-    def control(self, connection: Connection, payload: bytes) -> bool:
-        return self.setup.control(connection, payload)
 
     def close_acl(self, connection: Connection, reason: int) -> None:
         for stream in tuple(self.streams.values()):

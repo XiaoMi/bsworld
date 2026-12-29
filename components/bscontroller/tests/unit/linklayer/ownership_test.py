@@ -20,7 +20,6 @@ import pytest
 from bscontroller import hci
 from bscontroller.address import Address
 from bscontroller.errors import ErrorCode
-from bscontroller.hci.events import LeControllerEvents
 from bscontroller.linklayer import roles
 from bscontroller.linklayer.api import (
     AdvertisingConfig,
@@ -168,32 +167,17 @@ def test_acl_admission_counts_handles_reserved_for_bis(
     assert link.roles.connections.allocate_handle() == 2
 
 
-def test_hci_scan_configuration_is_a_detached_view(controller):
-    """The HCI scan-parameter view is a frozen copy of live LL state.
-
-    Purpose: Verify that the scan parameters HCI exposes are a detached,
-    immutable snapshot: mutating the view fails and does not change the live LL
-    scan parameters.
-
-    Steps:
-        1. Enable scanning via the LL service.
-        2. Take the HCI ``scan_parameters`` view and attempt to set its
-           ``start_us`` and nested ``backoff.count``.
-
-    Expected:
-        - Both mutations raise ``FrozenInstanceError``.
-        - The live LL scan parameters keep ``start_us == 0`` and
-          ``backoff.count == 1``.
-    """
-    commands = controller.le_procedures
-    commands.ll.discovery.enable_scanning(True)
-    view = commands.scanning.scan_parameters
+def test_scan_configuration_is_a_detached_view(controller):
+    """The discovery service exposes an immutable snapshot, including backoff."""
+    discovery = controller.le_procedures.ll.discovery
+    discovery.enable_scanning(True)
+    view = discovery.scan_parameters
     with pytest.raises(FrozenInstanceError):
         view.start_us = 123456
     with pytest.raises(FrozenInstanceError):
         view.backoff.count = 42
-    assert commands.ll.discovery.scan_parameters.start_us == 0
-    assert commands.ll.discovery.scan_parameters.backoff.count == 1
+    assert discovery.scan_parameters.start_us == 0
+    assert discovery.scan_parameters.backoff.count == 1
 
 
 def test_ll_filter_admission_does_not_depend_on_hci_validation(controller):
@@ -586,7 +570,8 @@ def test_notification_contract_reaches_the_hci_receiver(connection):
         responses=[],
     )
     names = {name for name in dir(Listener) if name.startswith('on_')}
-    for interface in (NotificationAdapter, NotificationSink, LeControllerEvents):
+    receiver = connection.link.listener.sink
+    for interface in (NotificationAdapter, NotificationSink, receiver):
         assert {name for name in dir(interface) if name.startswith('on_')} == names
     for name in sorted(names):
         declaration = inspect.signature(getattr(Listener, name))
@@ -598,8 +583,9 @@ def test_notification_contract_reaches_the_hci_receiver(connection):
             getattr(NotificationAdapter, name)(*call.args, **call.kwargs)
             (forwarded,) = sink.method_calls
             assert forwarded[0] == name
-            receiver = inspect.signature(getattr(LeControllerEvents, name))
-            receiver.bind(None, *forwarded.args, **forwarded.kwargs)
+            inspect.signature(getattr(receiver, name)).bind(
+                *forwarded.args, **forwarded.kwargs
+            )
             sink.reset_mock()
 
 
