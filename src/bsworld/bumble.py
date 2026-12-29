@@ -10,6 +10,7 @@ results back.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -67,7 +68,9 @@ async def open_bumble_host(
     from bumble.hci import Address
     from bumble.host import Host
 
-    async def create():
+    created: list[tuple[Device, Any]] = []
+
+    async def create() -> Device:
         port = await controller.host_port()
         bumble_host = Host()
         device = Device(
@@ -77,20 +80,34 @@ async def open_bumble_host(
             host=bumble_host,
         )
         connection = port.attach(bumble_host)
-        bumble_host.set_packet_sink(connection)
         try:
+            bumble_host.set_packet_sink(connection)
             await device.power_on()
         except BaseException:
             connection.close()
             raise
-        return device, connection
+        created.append((device, connection))
+        return device
 
-    async def close() -> None:
+    async def close(device: Device, connection: Any) -> None:
         try:
             await device.power_off()
         finally:
             connection.close()
 
-    device, connection = await controller.call(create)
-    stack.push_async_callback(controller.call, close)
+    call_task = asyncio.create_task(controller.call(create))
+    try:
+        device = await asyncio.shield(call_task)
+    except asyncio.CancelledError:
+        call_task.cancel()
+        try:
+            await call_task
+        except BaseException:
+            pass
+        if created:
+            created_device, created_connection = created.pop()
+            await controller.call(close, created_device, created_connection)
+        raise
+    _, connection = created.pop()
+    stack.push_async_callback(controller.call, close, device, connection)
     return BumbleHost(controller, device)
