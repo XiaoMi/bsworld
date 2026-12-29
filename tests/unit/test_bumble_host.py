@@ -23,12 +23,12 @@ class _FakeConnection:
     def __init__(self, events: list[str], port: _FakePort) -> None:
         self._events = events
         self._port = port
-        self.closed = False
+        self.closed = threading.Event()
 
     def close(self) -> None:
-        self.closed = True
         self._port.attached_host = None
         self._events.append("connection.close")
+        self.closed.set()
 
 
 class _FakePort:
@@ -66,6 +66,7 @@ class _TwoThreadController:
         self._inbox: SimpleQueue[tuple[Any, tuple[Any, ...]]] = SimpleQueue()
         self._calls = RemoteCalls(self.post)
         self._auto_pump = auto_pump
+        self._posted = threading.Event()
         self._ready = threading.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
@@ -117,6 +118,13 @@ class _TwoThreadController:
         self._inbox.put((function, args))
         if self._auto_pump and self._loop is not None:
             self._loop.call_soon_threadsafe(self._drain_inbox)
+        else:
+            self._posted.set()
+
+    async def wait_for_post(self) -> None:
+        """Wait for the next manual delivery without draining the inbox."""
+        assert await asyncio.to_thread(self._posted.wait, 5)
+        self._posted.clear()
 
     def _worker_call(self, function, *args) -> asyncio.Future[Any]:
         return asyncio.wrap_future(self._calls.start(partial(function, *args)))
@@ -267,7 +275,7 @@ async def test_open_bumble_host_closes_connection_when_set_packet_sink_fails(
             with pytest.raises(RuntimeError, match="sink failed"):
                 await open_bumble_host(stack, controller, "peer-sink")  # type: ignore[arg-type]
 
-        assert controller.port.connection.closed is True
+        assert controller.port.connection.closed.is_set()
         assert controller.port.attached_host is None
         assert events == [
             "port.attach",
@@ -291,7 +299,7 @@ async def test_open_bumble_host_closes_connection_when_power_on_fails(
             with pytest.raises(RuntimeError, match="power_on failed"):
                 await open_bumble_host(stack, controller, "peer-fail")  # type: ignore[arg-type]
 
-        assert controller.port.connection.closed is True
+        assert controller.port.connection.closed.is_set()
         assert controller.port.attached_host is None
         assert events == [
             "port.attach",
@@ -316,7 +324,7 @@ async def test_open_bumble_host_closes_connection_even_when_power_off_fails(
             async with AsyncExitStack() as stack:
                 await open_bumble_host(stack, controller, "peer-err")  # type: ignore[arg-type]
 
-        assert controller.port.connection.closed is True
+        assert controller.port.connection.closed.is_set()
         assert controller.port.attached_host is None
         assert events == [
             "port.attach",
@@ -341,9 +349,9 @@ async def test_cross_thread_cancel_before_start_and_during_power_on_allows_retry
             task = asyncio.create_task(
                 open_bumble_host(stack, controller, "peer-unstarted")  # type: ignore[arg-type]
             )
-            await asyncio.sleep(0)
+            await controller.wait_for_post()
             task.cancel()
-            await asyncio.sleep(0)
+            await controller.wait_for_post()
             controller.pump()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -362,11 +370,11 @@ async def test_cross_thread_cancel_before_start_and_during_power_on_allows_retry
             task = asyncio.create_task(
                 open_bumble_host(stack, controller, "peer-mid")  # type: ignore[arg-type]
             )
-            await asyncio.sleep(0)
+            await controller.wait_for_post()
             controller.pump()
             assert await asyncio.to_thread(power_on_entered.wait, 5)
             task.cancel()
-            await asyncio.sleep(0)
+            await controller.wait_for_post()
             controller.pump()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -385,6 +393,51 @@ async def test_cross_thread_cancel_before_start_and_during_power_on_allows_retry
         async with AsyncExitStack() as stack:
             await open_bumble_host(stack, controller, "peer-retry")  # type: ignore[arg-type]
         assert controller.port.attached_host is None
+    finally:
+        controller.close()
+
+
+@pytest.mark.parametrize("finish_power_on", [False, True])
+async def test_repeated_cancel_joins_power_on_before_detaching(
+    monkeypatch, finish_power_on
+) -> None:
+    events: list[str] = []
+    controller = _TwoThreadController(events, auto_pump=False)
+    started = threading.Event()
+
+    async def power_on() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if not finish_power_on:
+                raise
+        finally:
+            events.append("power_on finished")
+
+    _install_fake_bumble(monkeypatch, events, on_power_on=power_on)
+    try:
+        async with AsyncExitStack() as stack:
+            opener = asyncio.create_task(
+                open_bumble_host(stack, controller, "peer")  # type: ignore[arg-type]
+            )
+            await controller.wait_for_post()
+            controller.pump()
+            assert await asyncio.to_thread(started.wait, 5)
+
+            # Cancel again while the caller waits for the remote stop to finish.
+            opener.cancel()
+            await controller.wait_for_post()
+            opener.cancel()
+            await controller.wait_for_post()
+            controller.pump()
+            with pytest.raises(asyncio.CancelledError):
+                await opener
+            assert await asyncio.to_thread(controller.port.connection.closed.wait, 5)
+            shutdown = ["power_on finished"]
+            if finish_power_on:
+                shutdown.append("device.power_off")
+            assert events[3:] == [*shutdown, "connection.close"]
     finally:
         controller.close()
 
@@ -428,14 +481,14 @@ async def test_cross_thread_cancel_before_inbox_reads_still_releases_port(
                 opener = asyncio.create_task(
                     open_bumble_host(stack, controller, f"race-{attempt}")  # type: ignore[arg-type]
                 )
-                await asyncio.sleep(0)
+                await controller.wait_for_post()
                 # Pump 1: start serve() on Controller thread; it blocks in power_on().
                 controller.pump()
                 assert await asyncio.to_thread(power_on_entered.wait, 5)
 
                 # Cancel the caller while inbox pumping is paused.
                 opener.cancel()
-                await asyncio.sleep(0)
+                await controller.wait_for_post()
 
                 # Let power_on() finish BEFORE the inbox delivers the stop/cancel!
                 assert controller._loop is not None and release_power_on is not None
