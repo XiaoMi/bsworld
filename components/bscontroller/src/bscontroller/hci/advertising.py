@@ -569,16 +569,16 @@ class LeAdvertisingCommands(CommandHandlerGroup):
         ):
             return hci.HCI_StatusReturnParameters(INVALID)
 
-        if (item.enabled or (periodic and item.periodic_enabled)) and operation not in (
+        enabled = item.periodic_enabled if periodic else item.enabled
+        if enabled and operation not in (
             DataOperation.COMPLETE_DATA,
             DataOperation.UNCHANGED_DATA,
         ):
-            # Require a complete replacement while the advertiser is active, keeping
+            # Require a complete replacement while the target train is active, keeping
             # partially assembled data out of the running train.
             return hci.HCI_StatusReturnParameters(DISALLOWED)
         if operation == DataOperation.UNCHANGED_DATA:
             # Periodic data requires its own train to be enabled (7.8.62).
-            enabled = item.periodic_enabled if periodic else item.enabled
             if data or not enabled or not getattr(item, payload.value):
                 return hci.HCI_StatusReturnParameters(INVALID)
             # Renew the data identity without replacing the payload bytes.
