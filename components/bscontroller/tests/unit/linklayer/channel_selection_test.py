@@ -39,19 +39,9 @@ from bscontroller.linklayer.channel_selection import (
     ],
 )
 def test_csa2_core_spec_sample_data(counter, channel_map, expected):
-    """CSA #2 maps each event counter to the spec's sample channel index.
-
-    Purpose: Verify ``channel_selection_2`` reproduces the Channel Selection
-    Algorithm #2 worked examples (Vol 6, Part B, 4.5.8.3), including a case
-    with a reduced channel map, using the spec's channelIdentifier 0x305F.
-
-    Steps:
-        1. For each parametrized event counter and channel map, call
-           ``channel_selection_2`` with channelIdentifier 0x0000305F.
-
-    Expected:
-        - The returned data-channel index equals the spec's expected value for
-          both the full map and the reduced map 0x1E00E00600.
+    """Verify ``channel_selection_2`` reproduces the Channel Selection Algorithm #2
+    worked examples (Vol 6, Part B, 4.5.8.3), including a case with a reduced channel
+    map, using the spec's channelIdentifier 0x305F.
     """
     assert channel_selection_2(counter, 0x0000305F, channel_map) == expected
 
@@ -65,20 +55,9 @@ def test_csa2_core_spec_sample_data(counter, channel_map, expected):
     ],
 )
 def test_csa1_core_spec_channel_map_update_example(event, channel_map, expected):
-    """CSA #1 maps the spec's update example to its remapped channel index.
-
-    Purpose: Verify ``channel_selection_1`` reproduces the Channel Selection
-    Algorithm #1 channel-map-update example (Vol 6, Part B, 4.5.8.1 and 5.1.2),
-    where a reduced channel map remaps an unmapped index to a used channel.
-
-    Steps:
-        1. Derive the unmapped channel for the event using the spec's
-           hopIncrement of 10: ``(event + 1) * 10 mod 37``.
-        2. Call ``channel_selection_1`` with that unmapped index and the map.
-
-    Expected:
-        - The returned data-channel index equals the spec's expected value for
-          the full map and the reduced map 0x1FFFFFF7FF.
+    """Verify ``channel_selection_1`` reproduces the Channel Selection Algorithm #1
+    channel-map-update example (Vol 6, Part B, 4.5.8.1 and 5.1.2), where a reduced
+    channel map remaps an unmapped index to a used channel.
     """
     # Core Vol 6, Part B, 5.1.2: hopIncrement 10, first event uses (0 + 10) mod 37.
     unmapped = (event + 1) * 10 % 37
@@ -101,17 +80,5 @@ def test_csa1_core_spec_channel_map_update_example(event, channel_map, expected)
     ],
 )
 def test_iso_subevents_against_core_sample_data(counter, channel_map, expected):
-    """ISO subevents reproduce the Core Vol 6, Part C, Section 3 samples.
-
-    Purpose: Protect the state carried between subevents, which differs from
-    applying ordinary CSA #2 independently to each subevent.
-
-    Steps:
-        1. Select four subevent channels using channelIdentifier 0x305F.
-        2. Compare the complete sequence with the published full/reduced-map
-           sample, including the event's initial channel.
-
-    Expected:
-        - Every channel matches the independent sample sequence.
-    """
+    """ISO subevents reproduce the Core Vol 6, Part C, Section 3 samples."""
     assert isochronous_channels(counter, 0x305F, channel_map, 4) == expected

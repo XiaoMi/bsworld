@@ -40,23 +40,10 @@ def test_cis_access_address_rejects_a_one_bit_neighbor():
 
 
 def test_access_address_generation_is_reproducible_and_valid_on_coded():
-    """Generated Access Addresses pass every constraint and replay from a seed.
-
-    Purpose: Verify that ``generate_access_address`` produces values meeting the
-    Access Address rules for all PHYs, including LE Coded (Vol 6, Part B,
-    2.1.2), never repeats a value already in use, and yields the same sequence
-    for the same seed so scenarios are deterministic.
-
-    Steps:
-        1. Seed a ``random.Random(17)`` and an empty set of used values.
-        2. Generate 1000 addresses, each validated by ``check_access_address``,
-           recording each value and marking it used so it cannot recur.
-        3. Re-seed a fresh ``random.Random(17)`` and regenerate the sequence
-           from an empty used set.
-
-    Expected:
-        - Every generated value satisfies the bit-string oracle.
-        - The replay from the same seed reproduces the identical list.
+    """Verify that ``generate_access_address`` produces values meeting the Access
+    Address rules for all PHYs, including LE Coded (Vol 6, Part B, 2.1.2), never repeats
+    a value already in use, and yields the same sequence for the same seed so scenarios
+    are deterministic.
     """
     generator = random.Random(17)
     used = set()
@@ -85,18 +72,8 @@ def test_access_address_generation_is_reproducible_and_valid_on_coded():
     ],
 )
 def test_crc_against_independent_radio_model(pdu, expected):
-    """CRC-24 matches a known-good model for empty, sample and maximal PDUs.
-
-    Purpose: Verify that ``crc24`` computes the LE CRC (Vol 6, Part B, 3.1.1)
-    bit-for-bit against independently derived expected values, so the radio
-    layer frames packets a real peer will accept.
-
-    Steps:
-        1. For each parametrized PDU and its expected CRC, compute ``crc24``.
-
-    Expected:
-        - The hex of the 24-bit CRC equals the expected value for every PDU,
-          ranging over empty input, an ASCII sample, a 39-octet ramp and a
-          realistic advertising PDU.
+    """Verify that ``crc24`` computes the LE CRC (Vol 6, Part B, 3.1.1) bit-for-bit
+    against independently derived expected values, so the radio layer frames packets a
+    real peer will accept.
     """
     assert crc24(pdu).hex() == expected

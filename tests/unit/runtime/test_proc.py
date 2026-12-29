@@ -234,17 +234,7 @@ def test_stop_and_signal_cleanup_reap_each_child_once(tmp_path, monkeypatch):
 
 
 def test_cleanup_waits_for_a_spawn_in_progress(tmp_path, monkeypatch):
-    """A child that another thread is starting still belongs to cleanup.
-
-    Steps:
-        1. Start a real child in a worker thread, and hold it between its
-           creation and its registration.
-        2. Run cleanup in another thread meanwhile, then let the spawn go on.
-
-    Expected:
-        - Cleanup waits for the spawn and stops the new child: no child is
-          left running, and none stays registered.
-    """
+    """A child that another thread is starting still belongs to cleanup."""
     created, release = Event(), Event()
     popen = subprocess.Popen
 

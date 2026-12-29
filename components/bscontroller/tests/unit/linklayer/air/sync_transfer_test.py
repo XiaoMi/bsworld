@@ -55,21 +55,11 @@ def transfer(iut, train, mode=REPORTING):
 
 
 def test_first_aux_sync_ind_completes_transfer(iut):
-    """The first AUX_SYNC_IND establishes the sync and reports the transfer.
-
-    Purpose: Verify that the recipient listens at the transferred anchor, and on
-    the first AUX_SYNC_IND reports Sync Transfer Received [v1] with the
-    connection handle, Service_Data, a new Sync_Handle and the train's SID,
-    address, PHY, interval and SCA, then reports each event's data (Vol 6,
-    Part B, 5.1.13; Vol 4, Part E, 7.7.65.24, 7.7.65.15).
-
-    Steps:
-        1. Deliver the PDU with receipt enabled and reports on.
-        2. The Lower Tester train sends "first", then "second".
-
-    Expected:
-        - One v1 event with success and the transfer fields; no v2 event.
-        - Periodic reports carry "first" and "second" on that Sync_Handle.
+    """Verify that the recipient listens at the transferred anchor, and on the first
+    AUX_SYNC_IND reports Sync Transfer Received [v1] with the connection handle,
+    Service_Data, a new Sync_Handle and the train's SID, address, PHY, interval and SCA,
+    then reports each event's data (Vol 6, Part B, 5.1.13; Vol 4, Part E, 7.7.65.24,
+    7.7.65.15).
     """
     train = Train(iut, address=PUBLIC_PEER)
     connection = transfer(iut, train)
@@ -97,20 +87,9 @@ def test_first_aux_sync_ind_completes_transfer(iut):
 
 
 def test_six_missed_events_fail_the_transfer(iut):
-    """Six events without an AUX_SYNC_IND fail the transfer with 0x3E.
-
-    Purpose: Verify that the recipient reports Sync Transfer Received with
-    Connection Failed To Be Established and Sync_Handle zero after six events
-    from the first one expected, and then ignores the train (Vol 6, Part B,
-    4.4.5.1, 5.1.13; LL.TS 4.3.7.8).
-
-    Steps:
-        1. Deliver the PDU; the train is silent for six events.
-        2. The train then sends an AUX_SYNC_IND.
-
-    Expected:
-        - One failure event with 0x3E, Sync_Handle 0 and the transfer fields.
-        - No periodic report and no synchronization remains.
+    """Verify that the recipient reports Sync Transfer Received with Connection Failed
+    To Be Established and Sync_Handle zero after six events from the first one expected,
+    and then ignores the train (Vol 6, Part B, 4.4.5.1, 5.1.13; LL.TS 4.3.7.8).
     """
     train = Train(iut, address=PUBLIC_PEER)
     connection = transfer(iut, train)
@@ -156,23 +135,11 @@ AOD_1US = 0x40 | 0x02
     ],
 )
 def test_cte_type_filters_the_first_aux_sync_ind(iut, cte_type, cte_info, status):
-    """CTE_Type decides at the first AUX_SYNC_IND, and only there.
-
-    Purpose: Verify that a transfer mode's CTE_Type fails synchronization when
-    the first AUX_SYNC_IND has an excluded CTE type, or no CTE while bit 4 is
-    set, reporting Unsupported Remote Feature as Create Sync does; that other
-    packets establish the sync; and that a later CTE change keeps it (Vol 6,
-    Part B, 4.4.3.4; Vol 4, Part E, 7.8.67, 7.8.91).
-
-    Steps:
-        1. Deliver the PDU with reports on and the variant CTE_Type.
-        2. The train sends "first" with the variant CTEInfo, then "second"
-           with the other CTE presence.
-
-    Expected:
-        - One transfer event with the variant status.
-        - On success, reports for "first" and "second"; on failure, no report,
-          sync or transfer context.
+    """Verify that a transfer mode's CTE_Type fails synchronization when the first
+    AUX_SYNC_IND has an excluded CTE type, or no CTE while bit 4 is set, reporting
+    Unsupported Remote Feature as Create Sync does; that other packets establish the
+    sync; and that a later CTE change keeps it (Vol 6, Part B, 4.4.3.4; Vol 4, Part E,
+    7.8.67, 7.8.91).
     """
     train = Train(iut, address=PUBLIC_PEER)
     connection = transfer(iut, train, replace(REPORTING, cte_type=cte_type))
@@ -196,18 +163,8 @@ def test_cte_type_filters_the_first_aux_sync_ind(iut, cte_type, cte_info, status
 
 
 def test_reports_disabled_mode(iut):
-    """Mode 0x01 synchronizes with reports disabled until Receive Enable.
-
-    Purpose: Verify that a transfer received with reports disabled establishes
-    and notifies the Host without periodic reports, and that Set Periodic
-    Advertising Receive Enable turns them on (Vol 4, Part E, 7.8.91, 7.8.88).
-
-    Steps:
-        1. Deliver the PDU in Mode 0x01; the train sends "first".
-        2. Enable reports; the train sends "second".
-
-    Expected:
-        - The success event and no report for "first"; a report for "second".
+    """Mode 0x01 synchronizes with reports disabled until Receive Enable (Vol 4, Part E,
+    7.8.91, 7.8.88).
     """
     train = Train(iut, address=PUBLIC_PEER)
     transfer(iut, train, SyncTransferConfig(True, False, False, 0, 1_000_000))
@@ -224,18 +181,8 @@ def test_reports_disabled_mode(iut):
 
 
 def test_masked_event_still_synchronizes(iut):
-    """A masked transfer event is not sent; the v2 bit does not select it.
-
-    Purpose: Verify that with only the v2 Sync Transfer Received bit enabled
-    the Controller, which supports only v1, sends neither version, while the
-    sync itself is established (Vol 4, Part E, 7.7.65.24, 7.8.1; HCI.TS
-    4.17.5 alternative A).
-
-    Steps:
-        1. Mask the v1 event and enable v2; deliver the PDU; train sends "first".
-
-    Expected:
-        - No transfer event of either version; the sync is active.
+    """A masked transfer event is not sent; the v2 bit does not select it (Vol 4, Part
+    E, 7.7.65.24, 7.8.1; HCI.TS 4.17.5 alternative A).
     """
     iut.controller.le_event_mask &= ~(1 << (RECEIVED.subevent_code - 1))
     train = Train(iut, address=PUBLIC_PEER)
@@ -247,17 +194,8 @@ def test_masked_event_still_synchronizes(iut):
 
 
 def test_reset_drops_transfer_in_progress(iut):
-    """HCI Reset discards a transfer synchronization in progress.
-
-    Purpose: Verify that Reset clears transfer synchronization state, so no
-    event follows for information received before it (Vol 4, Part E, 7.3.2).
-
-    Steps:
-        1. Deliver the PDU; send Reset before the first train event.
-        2. The train sends "first".
-
-    Expected:
-        - No transfer context, sync or Host event.
+    """HCI Reset discards a transfer synchronization in progress (Vol 4, Part
+    E, 7.3.2).
     """
     train = Train(iut, address=PUBLIC_PEER)
     transfer(iut, train)

@@ -39,24 +39,8 @@ def fill(dut):
 
 
 def test_full_receive_buffers_refuse_new_data(dut):
-    """A data PDU that finds no free receive buffer is not acknowledged.
-
-    Purpose: Verify that once the Host's buffers and both receive buffers are in
-    use, a new data PDU leaves nextExpectedSeqNum unchanged and is not
-    delivered, and that the peer's retransmission is taken once the Host frees
-    a buffer (Vol 6, Part B, 4.5.9.1).
-
-    Steps:
-        1. The peer sends three PDUs: one reaches the Host, two fill the
-           receive buffers.
-        2. The peer sends a fourth PDU.
-        3. The Host completes one packet; the peer resends the fourth PDU.
-
-    Expected:
-        - The fourth PDU leaves nextExpectedSeqNum unchanged and reaches nobody.
-        - After the completion the Host gets the second PDU, and the resent
-          fourth PDU advances nextExpectedSeqNum.
-        - Later completions deliver the third and fourth PDUs in order.
+    """A data PDU that finds no free receive buffer is not acknowledged (Vol 6, Part B,
+    4.5.9.1).
     """
     fill(dut)
     nesn = dut.connection.event.rx_nesn
@@ -73,18 +57,8 @@ def test_full_receive_buffers_refuse_new_data(dut):
 
 
 def test_refused_data_still_acknowledges_our_packet(dut):
-    """A refused data PDU still acknowledges the IUT's last packet.
-
-    Purpose: Verify the NESN of a refused data PDU acknowledges the IUT's
-    outstanding packet, which returns its Host credit (Vol 6, Part B, 4.5.9).
-
-    Steps:
-        1. Fill the receive buffers, then let the IUT send Host data.
-        2. The peer sends a new data PDU that acknowledges it.
-
-    Expected:
-        - The PDU is refused, and the Host gets one completed packet for its
-          data.
+    """A refused data PDU still acknowledges the IUT's last packet (Vol 6, Part B,
+    4.5.9).
     """
     fill(dut)
     dut.connection.enqueue_acl(False, b'out')
@@ -102,19 +76,7 @@ def test_refused_data_still_acknowledges_our_packet(dut):
     ids=['control', 'empty'],
 )
 def test_full_receive_buffers_take_control_and_empty_pdus(dut, llid, payload):
-    """Control PDUs and Empty PDUs need no receive buffer.
-
-    Purpose: Verify full receive buffers refuse only data with a payload: an LL
-    Control PDU and an Empty PDU still advance nextExpectedSeqNum (Vol 6,
-    Part B, 4.5.9.1).
-
-    Steps:
-        1. Fill the receive buffers.
-        2. The peer sends the parametrized PDU.
-
-    Expected:
-        - nextExpectedSeqNum advances.
-    """
+    """Control PDUs and Empty PDUs need no receive buffer (Vol 6, Part B, 4.5.9.1)."""
     fill(dut)
     nesn = dut.connection.event.rx_nesn
     dut.lt_tx_raw(llid, payload)
@@ -122,20 +84,9 @@ def test_full_receive_buffers_take_control_and_empty_pdus(dut, llid, payload):
 
 
 def test_refused_encrypted_data_decrypts_when_resent(dut):
-    """A refused encrypted PDU does not use up its packet counter.
-
-    Purpose: Verify an encrypted data PDU refused for lack of a receive buffer
-    is not decrypted, so the peer's identical retransmission authenticates with
-    the same packet counter (Vol 6, Part B, 4.5.9.1; Vol 6, Part E, 2).
-
-    Steps:
-        1. Start on an encrypted link and fill the receive buffers.
-        2. The peer encrypts one data PDU and sends it.
-        3. The Host frees a buffer; the peer sends the same PDU again.
-
-    Expected:
-        - The first copy is refused; the second is accepted, the connection
-          stays up and the Host finally gets its payload.
+    """Verify an encrypted data PDU refused for lack of a receive buffer is not
+    decrypted, so the peer's identical retransmission authenticates with the same packet
+    counter (Vol 6, Part B, 4.5.9.1; Vol 6, Part E, 2).
     """
     dut.enable_encryption()
     fill(dut)

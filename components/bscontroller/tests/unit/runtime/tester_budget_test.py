@@ -72,13 +72,8 @@ async def test_air_wait_rejects_condition_first_met_after_a_role_crosses_deadlin
 @pytest.mark.parametrize(('time_us', 'met'), [(5, True), (20, False)])
 @pytest.mark.asyncio
 async def test_air_wait_judges_an_hci_event_by_its_iut_time(time_us, met):
-    """An HCI event counts by the IUT time it bears, not when the tester sees it.
-
-    A role's event carries the tester from 5 to 60 us, past the 10 us budget;
-    the IUT sent the event meanwhile.
-
-    Expected:
-        - An event sent at 5 us meets the budget; one sent at 20 us does not.
+    """The IUT timestamp determines whether the event met the deadline, even when the
+    tester processes it later.
     """
     tester = _air_tester(StringIO())
 

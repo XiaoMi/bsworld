@@ -21,31 +21,14 @@ from tests.unit.helpers import bis_info, check_access_address
 
 
 def test_bis_diversifier_and_crc_octet():
-    """Derive the BIS #1 diversifier and CRC ordering from Core Vol 6, B, 2.1.2.
-
-    Steps:
-        1. Derive BIS #1 and its CRC from a fixed seed and BaseCRCInit.
-
-    Expected:
-        - The diversifier is 0xFD060000; the BIS number is the CRC's low octet.
-    """
+    """Derive the BIS #1 diversifier and CRC ordering from Core Vol 6, B, 2.1.2."""
     info = bis_info()
     assert info.access_address(1) == 0x12345678 ^ 0xFD060000
     assert info.crc_init(1) == 0x123401
 
 
 def test_big_seeds_validate_every_derived_address_and_separate_groups():
-    """Validate generated identities with an independent bit-string oracle.
-
-    Steps:
-        1. Generate ten groups of 31 BISes and their control links.
-        2. Check every AA and the low-16-bit distance from previous groups.
-        3. Replay the same seeded generator.
-
-    Expected:
-        - No AA repeats, all waveform constraints hold, seed distance is at
-          least two bits, and replay is deterministic.
-    """
+    """Validate generated identities with an independent bit-string oracle."""
     generator = Random(17)
     used = set()
     seeds = []
@@ -64,17 +47,7 @@ def test_big_seeds_validate_every_derived_address_and_separate_groups():
 @pytest.mark.parametrize('encrypted', [False, True])
 @pytest.mark.parametrize('phy', list(Phy))
 def test_biginfo_wire_fields_and_reserved_bits(encrypted, phy):
-    """BIGInfo preserves timing, PHY and key material in its packed AD value.
-
-    Steps:
-        1. Encode fixed parameters, setting Framing_Mode and a 39-bit counter.
-        2. Inspect fixed byte boundaries and set all seven RFU bits.
-        3. Decode and compare the complete parameter set.
-
-    Expected:
-        - Framing_Mode occupies bit 7 of byte 12, the seed is little endian,
-          reserved bits are ignored, and keys append GIV then GSKD.
-    """
+    """BIGInfo preserves timing, PHY and key material in its packed AD value."""
     info = bis_info(
         phy=phy,
         framed=True,
@@ -95,16 +68,7 @@ def test_biginfo_wire_fields_and_reserved_bits(encrypted, phy):
 
 
 def test_biginfo_quantizes_large_offsets_and_rejects_truncation():
-    """BIG_Offset uses the required unit and rejects unusable advertisements.
-
-    Steps:
-        1. Encode offsets on both sides of the 491460-us unit transition.
-        2. Decode a truncated structure and attempt a <=600-us offset.
-
-    Expected:
-        - Quantization brackets the anchor within one unit; malformed values
-          raise ValueError instead of silently starting synchronization.
-    """
+    """BIG_Offset uses the required unit and rejects unusable advertisements."""
     for offset, unit in ((491459, 30), (491460, 300)):
         decoded = BigInfo.decode(bis_info(offset_us=offset).encode())
         assert decoded.offset_us <= offset < decoded.offset_us + unit
@@ -115,14 +79,7 @@ def test_biginfo_quantizes_large_offsets_and_rejects_truncation():
 
 
 def test_group_session_key_core_vector():
-    """Derive the Core Vol 6, Part C, group session key sample.
-
-    Steps:
-        1. Supply the published Broadcast_Code and GSKD in HCI octet order.
-
-    Expected:
-        - The complete h7/h6/h8 chain produces the published GSK.
-    """
+    """Derive the Core Vol 6, Part C, group session key sample."""
     code = bytes.fromhex('000000006573756f4820656e72b8c342')[::-1]
     gskd = bytes.fromhex('55188b3d32f6bb9a900afcfbeed4e72a')[::-1]
     assert (
@@ -132,16 +89,8 @@ def test_group_session_key_core_vector():
 
 
 def test_bis_ccm_core_cipher_vector_and_mutable_header_bits():
-    """CCM matches the Core cipher vector with BIS nonce/AAD construction.
-
-    Steps:
-        1. Select GIV so its AA-mixed IV matches Core Vol 6, Part C, 1.2.
-        2. Encrypt header 0x03, payload 0x06 and counter 0.
-        3. Change CSSN/CSTF, then corrupt LLID, payload and counter separately.
-
-    Expected:
-        - Ciphertext/MIC is 9FCDA7F448; CSSN/CSTF do not affect verification,
-          while authenticated changes raise InvalidTag. Empty padding has no MIC.
+    """Check the BIS header fields against the Core cipher vector (Vol 6, Part
+    C, 1.2).
     """
     key = bytes.fromhex('99ad1b5226a37e3e058e3b8e27c2c666')[::-1]
     cipher = BisCipher(key, bytes.fromhex('24abdcbabebaafde'), 0)

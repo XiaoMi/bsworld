@@ -32,22 +32,9 @@ class Clock:
 
 
 def test_event_loop_sleep_timeout_and_socket_use_standard_asyncio():
-    """Standard asyncio sleep, timeout and socket I/O run on simulation time.
-
-    Purpose: Verify that on a simulation loop, ``asyncio.sleep`` advances in
-    bounded microsecond steps, ``wait_for`` times out on simulation time, and
-    socket reads of ready data do not advance the clock.
-
-    Steps:
-        1. Create the loop on a clock; check ``clock`` and ``time()``.
-        2. Sleep 25 ms and verify the step schedule and total.
-        3. Time out a never-set event after 5 ms.
-        4. Read ready bytes from a socket pair and confirm no clock advance.
-
-    Expected:
-        - ``time()`` reads the clock from the start; sleep advances in
-          <=1000-us steps to 0.025 s; ``wait_for`` raises TimeoutError; the
-          socket read returns the data with the clock unchanged.
+    """Verify that on a simulation loop, ``asyncio.sleep`` advances in bounded
+    microsecond steps, ``wait_for`` times out on simulation time, and socket reads of
+    ready data do not advance the clock.
     """
     clock = Clock()
     with asyncio.Runner(
@@ -83,16 +70,7 @@ def test_event_loop_sleep_timeout_and_socket_use_standard_asyncio():
 
 
 def test_subclass_idle_can_run_work_before_the_next_timer():
-    """A subclass that overrides ``idle`` decides how idle time passes.
-
-    Purpose: Verify the loop calls ``idle`` with the time to the next timer
-    when nothing is ready, and that an override may schedule work at the
-    current time instead of advancing the clock.
-
-    Expected:
-        - The first idle call sees the 500-us timer and runs work at time 0.
-        - The default ``idle`` then advances the clock to the timer.
-    """
+    """A subclass that overrides ``idle`` decides how idle time passes."""
     clock = Clock()
     observed = []
 
@@ -113,15 +91,7 @@ def test_subclass_idle_can_run_work_before_the_next_timer():
 
 
 def test_io_fileno_is_readable_while_the_loop_has_io_ready():
-    """A subclass can select the loop's I/O together with its own descriptor.
-
-    Purpose: Verify that ``io_fileno()`` is readable exactly while a
-    descriptor the loop watches is ready, and that handling the I/O clears it.
-
-    Expected:
-        - Not readable before the peer writes; readable after; clear again
-          once the reader has consumed the byte.
-    """
+    """A subclass can select the loop's I/O together with its own descriptor."""
     reader, writer = socket.socketpair()
     try:
         with asyncio.Runner(
@@ -183,17 +153,7 @@ def test_due_timer_uses_overridden_time_and_does_not_enter_subclass_idle():
     ],
 )
 def test_idle_advances_bounded_simulation_time(timeout_us, step_us):
-    """An idle loop advances simulation time by the bounded step.
-
-    Purpose: Verify ``idle_step_us`` is the max step cut at a shorter
-    integer-microsecond timeout, and that the default ``idle`` advances the
-    clock by it.
-
-    Expected:
-        - ``idle_step_us`` is the full step for None or large timeouts, the
-          integer timeout otherwise, and 0 for a timer due now.
-        - The clock advanced once by that step, or not at all for 0.
-    """
+    """An idle loop advances simulation time by the bounded step."""
     clock = Clock()
     loop = AsyncioSimulationEventLoop(clock, 1000)
     try:
@@ -205,11 +165,7 @@ def test_idle_advances_bounded_simulation_time(timeout_us, step_us):
 
 
 def test_uses_simulation_time_is_a_read_only_marker():
-    """The loop marks itself for libraries that do not import bsclock.
-
-    Purpose: Verify ``uses_simulation_time`` is True and read-only on a
-    simulation loop, and that a ``getattr`` probe is False on a plain loop.
-    """
+    """The loop marks itself for libraries that do not import bsclock."""
     loop = AsyncioSimulationEventLoop(Clock())
     plain = asyncio.new_event_loop()
     try:
@@ -223,22 +179,9 @@ def test_uses_simulation_time_is_a_read_only_marker():
 
 
 def test_selector_hands_idle_time_to_the_loop_only_when_nothing_is_ready():
-    """Ready I/O and non-blocking polls never let time pass.
-
-    Purpose: Verify the selector calls the loop's idle hook only when no I/O
-    is ready and the poll may block, and then polls again, so I/O that became
-    ready meanwhile is returned at once.
-
-    Steps:
-        1. With a readable socket, call ``select(1)``.
-        2. With nothing ready, poll with a non-positive timeout.
-        3. With nothing ready, call ``select(0.25)``; the hook makes the socket
-           readable.
-
-    Expected:
-        - The first call returns the socket; the second returns nothing;
-          neither calls the hook.
-        - The third calls the hook and returns the socket.
+    """Verify the selector calls the loop's idle hook only when no I/O is ready and the
+    poll may block, and then polls again, so I/O that became ready meanwhile is returned
+    at once.
     """
     reader, writer = socket.socketpair()
     idle = Mock()
@@ -648,21 +591,7 @@ def test_asyncio_relative_delay_is_rounded_before_adding_to_clock(simulation_loo
 
 
 def test_ready_work_does_not_run_the_next_microsecond_timer_early(simulation_loop):
-    """Ready callbacks run at the current time, not the next timer's time.
-
-    Purpose: Verify a ready ``call_soon`` callback executes at the present
-    simulation time while a 1-us timer fires only after the clock advances, so
-    ready work never borrows a future timer's timestamp.
-
-    Steps:
-        1. Schedule a 1-us timer that records the clock, and a ``call_soon``
-           callback that records the clock.
-        2. Run until the timer completes.
-
-    Expected:
-        - The timer observed ``start_us + 1``; the ready callback observed the
-          original ``start_us``.
-    """
+    """Ready callbacks run at the current time, not the next timer's time."""
     loop, clock = simulation_loop
     observed = []
     start_us = clock.now_us
@@ -675,14 +604,7 @@ def test_ready_work_does_not_run_the_next_microsecond_timer_early(simulation_loo
 
 
 def test_invalid_step_and_clock_must_advance():
-    """The loop rejects a non-positive step and a clock that stalls.
-
-    Expected:
-        - Construction with max step 0 raises ``ValueError`` mentioning
-          'positive'.
-        - An idle step on a clock whose ``advance_to_us`` returns the same
-          time raises ``RuntimeError`` mentioning 'did not advance'.
-    """
+    """The loop rejects a non-positive step and a clock that stalls."""
     with pytest.raises(ValueError, match='positive'):
         AsyncioSimulationEventLoop(Clock(), 0)
     clock = Mock(now_us=0, advance_to_us=Mock(return_value=0))
@@ -695,20 +617,9 @@ def test_invalid_step_and_clock_must_advance():
 
 
 def test_clock_failure_propagates_and_cancellation_still_finalizes_tasks():
-    """A clock failure propagates; cancelled tasks finalize without the clock.
-
-    Purpose: Verify that when ``advance_to_us`` raises while a task waits, the
-    error propagates out of the runner, and the runner's cancellation still
-    runs the task's ``finally`` without asking the clock for more time.
-
-    Steps:
-        1. Make ``advance_to_us`` raise RuntimeError('clock advance failed').
-        2. Await a never-completing future in a task with a finalizer.
-        3. Close the runner.
-
-    Expected:
-        - The RuntimeError propagates from the runner.
-        - The finalizer ran, and the clock was called only once.
+    """Verify that when ``advance_to_us`` raises while a task waits, the error
+    propagates out of the runner, and the runner's cancellation still runs the task's
+    ``finally`` without asking the clock for more time.
     """
     clock = Clock()
     finalized = []
@@ -730,19 +641,8 @@ def test_clock_failure_propagates_and_cancellation_still_finalizes_tasks():
 
 
 def test_cross_thread_callback_waits_for_clock_advance():
-    """A callback queued during a clock advance runs after the advance.
-
-    Purpose: Verify that another thread can enqueue a callback while the loop
-    is waiting for the clock, and that the callback runs after the advance.
-
-    Steps:
-        1. Have another thread enqueue a callback during ``advance_to_us``.
-        2. Check the callback is still pending before returning from the advance.
-        3. In the loop, drive one short timer.
-
-    Expected:
-        - During the advance the recorded events contain only 'queued'.
-        - After the advance the recorded order is ['queued', 'callback'].
+    """Verify that another thread can enqueue a callback while the loop is waiting for
+    the clock, and that the callback runs after the advance.
     """
     events = []
     entered, released = Event(), Event()
@@ -784,12 +684,8 @@ def test_cross_thread_callback_waits_for_clock_advance():
 
 
 def test_dispatch_idle_work_subclass_contract():
-    """Subclasses override ``_dispatch_idle_work`` after delegating to super().
-
-    Purpose: Pin the cross-package extension contract used by downstream
-    subclasses (such as BSController): base idle waiters run before subclass
-    idle work, and returning True keeps simulation time at the current tick
-    without calling ``idle()``.
+    """Base idle waiters run before subclass work. Both run before the clock
+    advances.
     """
     clock = Clock()
     events = []

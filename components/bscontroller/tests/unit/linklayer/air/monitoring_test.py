@@ -48,18 +48,7 @@ def _advertise(iut, rssi, *, extended=False, address=PEER):
 @pytest.mark.parametrize('extended', [False, True])
 @pytest.mark.parametrize('policy', [0, 1])
 def test_monitoring_thresholds_and_filter_accept_list(iut, extended, policy):
-    """Low is strict, high is inclusive; an empty accept list permits monitoring.
-
-    Purpose: Exercise RSSI hysteresis independently of the Filter Accept List.
-
-    Steps:
-        Receive at low, expire once, receive below and at high, then refresh with
-        intermediate RSSI before allowing a second timeout.
-
-    Expected:
-        Low is strict and high inclusive; each loss/high transition reports once
-        under either policy and either advertising format.
-    """
+    """Exercise RSSI hysteresis independently of the Filter Accept List."""
     _start(iut, extended=extended, policy=policy)
     assert bool(_advertise(iut, -70, extended=extended)) == (policy == 0)
     iut.run_until(SECOND)
@@ -80,15 +69,8 @@ def test_monitoring_thresholds_and_filter_accept_list(iut, extended, policy):
 
 @pytest.mark.parametrize('extended', [False, True])
 def test_monitoring_an_extended_only_advertiser(iut, extended):
-    """Only an extended scanner follows the monitored peer's ADV_EXT_IND.
-
-    Steps:
-        Receive an extended advertisement after 600 ms, cross the original
-        loss deadline, then let supervision expire and receive another one.
-
-    Expected:
-        Extended scanning refreshes the timer and reports recovery. Legacy
-        scanning reports loss at the original deadline (Vol 4, Part E, 7.8.11).
+    """Only an extended scanner follows the monitored peer's ADV_EXT_IND (Vol 4, Part E,
+    7.8.11).
     """
     _start(iut, extended=extended)
     iut.run_until(600_000)
@@ -105,16 +87,7 @@ def test_monitoring_an_extended_only_advertiser(iut, extended):
 
 
 def test_duplicate_filter_does_not_suppress_monitoring(iut):
-    """Repeated identical advertisements still refresh the monitor timer.
-
-    Purpose: Keep supervision active even when duplicate Host reports are suppressed.
-
-    Steps:
-        Enable duplicate filtering and receive the same PDU every 600 ms.
-
-    Expected:
-        Only the first advertisement is reported and no loss report is emitted.
-    """
+    """Repeated identical advertisements still refresh the monitor timer."""
     _start(iut, duplicates=1)
     assert _advertise(iut, -50)
     for _ in range(4):
@@ -125,17 +98,7 @@ def test_duplicate_filter_does_not_suppress_monitoring(iut):
 
 @pytest.mark.parametrize('operation', ['disable', 'clear', 'remove', 'reset'])
 def test_monitoring_cancellation(iut, operation):
-    """Disable, clear, remove and Reset cancel pending supervision and high reports.
-
-    Purpose: Cancel pending supervision through every list/lifecycle operation.
-
-    Steps:
-        Enable monitoring, apply the selected operation, advance two seconds and
-        receive a high-RSSI advertisement.
-
-    Expected:
-        No pending loss or high report survives disable, clear, remove or Reset.
-    """
+    """Disable, clear, remove and Reset cancel pending supervision and high reports."""
     _start(iut)
     command = {
         'disable': hci.HCI_LE_Enable_Monitoring_Advertisers_Command(0),
@@ -152,18 +115,7 @@ def test_monitoring_cancellation(iut, operation):
 
 
 def test_restart_and_duplicate_add_preserve_configuration(iut):
-    """Enable restarts supervision; duplicate adds preserve the timeout.
-
-    Purpose: Distinguish restarting monitoring from adding a duplicate device.
-
-    Steps:
-        Restart at 900 ms, add the existing device with different thresholds and
-        timeout, then cross the original one-second deadline.
-
-    Expected:
-        The restart resets supervision, duplicate parameters are ignored and
-        the original high threshold remains effective.
-    """
+    """Distinguish restarting monitoring from adding a duplicate device."""
     _start(iut)
     iut.run(900_000)
     iut.ut(hci.HCI_LE_Enable_Monitoring_Advertisers_Command(1))
@@ -181,17 +133,7 @@ def test_restart_and_duplicate_add_preserve_configuration(iut):
 
 
 def test_add_while_enabled_and_event_mask(iut):
-    """Adding after clear starts supervision; masking only suppresses delivery.
-
-    Purpose: Start newly added supervision and retain state when events are masked.
-
-    Steps:
-        Clear while enabled, add a device, mask its loss event, expire, unmask
-        and receive at the high threshold.
-
-    Expected:
-        The hidden loss changes state; exactly one high event is then delivered.
-    """
+    """Start newly added supervision and retain state when events are masked."""
     _start(iut)
     iut.ut(hci.HCI_LE_Clear_Monitored_Advertisers_List_Command())
     iut.run(SECOND)
@@ -211,18 +153,8 @@ def test_add_while_enabled_and_event_mask(iut):
 @pytest.mark.parametrize('extended', [False, True])
 @pytest.mark.parametrize('identity_type', [0, 1])
 def test_monitoring_resolved_identity(iut, extended, identity_type):
-    """Resolved RPAs match the monitored identity and report its identity address type.
-
-    Purpose: Exercise identity resolution before monitoring, including loss
-    reports that retain the last resolved address (Vol 6, Part B, 4.4.3.8).
-
-    Steps:
-        1. Add a public/random identity and the Core ah sample's Peer IRK.
-        2. Receive its known RPA above low, then expire supervision.
-        3. Receive that RPA at high RSSI.
-
-    Expected:
-        Both reports contain the identity address and type 2/3, never the RPA.
+    """Monitoring reports the resolved identity for both discovery and loss (Vol 6, Part
+    B, 4.4.3.8).
     """
     identity = hci.Address(bytes(PEER), hci.AddressType(identity_type))
     key = bytes.fromhex('ec0234a357c8ad05341010a60a397d9b')[::-1]
@@ -249,17 +181,8 @@ def test_monitoring_resolved_identity(iut, extended, identity_type):
 
 
 def test_monitoring_primary_survives_missing_auxiliary(iut):
-    """An addressed primary refreshes monitoring even if the auxiliary is missed.
-
-    Purpose: Monitor received advertisements independently from completion of
-    the extended advertising report (Vol 6, Part B, 4.4.3.8).
-
-    Steps:
-        Enable extended scanning and supervision. Every 600 ms transmit a
-        primary with AdvA and AuxPtr, but omit the auxiliary transmission.
-
-    Expected:
-        No loss report appears while addressed primary packets keep arriving.
+    """Monitor received advertisements independently from completion of the extended
+    advertising report (Vol 6, Part B, 4.4.3.8).
     """
     _start(iut, extended=True)
     for _ in range(4):
@@ -279,18 +202,7 @@ def test_monitoring_primary_survives_missing_auxiliary(iut):
 
 
 def test_monitoring_independent_devices_and_exact_refresh_deadline(iut):
-    """Timers expire independently and refresh only strictly above low.
-
-    Purpose: Verify per-device deadlines at one-microsecond boundaries.
-
-    Steps:
-        1. Enable a one-second monitor and add a second device with two seconds.
-        2. Receive the first device above low; stop one tick before its deadline.
-        3. Cross its deadline, then the second device's deadline.
-
-    Expected:
-        Each device emits exactly one loss report at its own deadline.
-    """
+    """Verify per-device deadlines at one-microsecond boundaries."""
     _start(iut)
     other = hci.Address('C0:11:22:33:44:56')
     iut.ut(
@@ -319,16 +231,8 @@ def test_monitoring_independent_devices_and_exact_refresh_deadline(iut):
     ],
 )
 def test_monitoring_ignores_invalid_or_unrelated_pdus(iut, packet, valid_crc):
-    """Invalid packets, scan responses and unrelated devices cannot refresh supervision.
-
-    Purpose: Accept only valid advertisements from a monitored device.
-
-    Steps:
-        Start supervision, then receive the selected packet at high RSSI
-        halfway through the timeout and advance to the original deadline.
-
-    Expected:
-        One loss report is delivered at the original one-second deadline.
+    """Invalid packets, scan responses and unrelated devices cannot refresh
+    supervision.
     """
     _start(iut)
     iut.run(500_000)

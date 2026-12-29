@@ -63,22 +63,9 @@ def request_parameters(dut, minimum, maximum=None):
 # PHY x PHY
 # ---------------------------------------------------------------------------
 def test_phy_central_loc_collision(central):
-    """Central's PHY_REQ crosses the Peripheral's: Central rejects, keeps its own.
-
-    Purpose: Verify that when the Central has a PHY Update outstanding and the
-    peer's PHY_REQ arrives, the Central rejects the peer with LL Procedure
-    Collision (0x23) and still completes its own PHY Update (5.3).
-
-    Steps:
-        1. Upper Tester starts a Central PHY Update to 2M.
-        2. Lower Tester receives LL_PHY_REQ, then sends its own PHY_REQ (Coded).
-        3. Lower Tester answers the Central's request with PHY_RSP.
-        4. The IUT sends PHY_UPDATE_IND; both sides wait for the Instant.
-
-    Expected:
-        - The crossing peer PHY_REQ draws LL_REJECT_EXT_IND (PROCEDURE_COLLISION).
-        - The Central's own PHY Update applies at its Instant.
-        - Host gets LE PHY Update Complete (SUCCESS, 2M/2M) and nothing else.
+    """Verify that when the Central has a PHY Update outstanding and the peer's PHY_REQ
+    arrives, the Central rejects the peer with LL Procedure Collision (0x23) and still
+    completes its own PHY Update (5.3).
     """
     central.host_start('request_phy', PHY_2M, PHY_2M, 0)
     central.event_prepare()
@@ -102,23 +89,9 @@ def test_phy_central_loc_collision(central):
 
 
 def test_phy_central_rem_collision(central):
-    """Peripheral's request first, then the Host asks: Host is told to wait.
-
-    Purpose: Verify that while the Central is serving a peer-initiated PHY Update,
-    a Host-initiated PHY Update is refused with Command Disallowed, and becomes
-    allowed again once the remote procedure completes (5.3).
-
-    Steps:
-        1. Lower Tester sends PHY_REQ; the Central begins serving it.
-        2. Upper Tester tries to start its own PHY Update.
-        3. The IUT sends PHY_UPDATE_IND; both sides wait for the Instant.
-        4. Upper Tester retries the PHY Update after completion.
-
-    Expected:
-        - The Host's PHY Update during the remote procedure returns
-          COMMAND_DISALLOWED.
-        - Host gets LE PHY Update Complete (SUCCESS) for the remote procedure.
-        - The retried Host PHY Update is admitted.
+    """Verify that while the Central is serving a peer-initiated PHY Update, a
+    Host-initiated PHY Update is refused with Command Disallowed, and becomes allowed
+    again once the remote procedure completes (5.3).
     """
     central.event_prepare()
     central.lt_tx(phy_req(PHY_2M, PHY_2M))
@@ -139,29 +112,9 @@ def test_phy_central_rem_collision(central):
 
 
 def test_phy_periph_loc_collision(peripheral):
-    """Peripheral defers the Central's PHY_REQ until its own is rejected.
-
-    Purpose: Verify that a Peripheral with an outstanding PHY_REQ defers the
-    Central's crossing PHY_REQ (does not reject it), keeps its own response
-    timer, and then serves the deferred request with a fresh timer once its own
-    procedure is rejected (5.3).
-
-    Steps:
-        1. Upper Tester starts a Peripheral PHY Update to 2M.
-        2. Lower Tester receives LL_PHY_REQ, then sends the Central's PHY_REQ.
-        3. Lower Tester sends a second Central PHY_REQ.
-        4. Lower Tester rejects the Peripheral's own request (PROCEDURE_COLLISION).
-        5. The IUT serves the deferred request: PHY_RSP, then PHY_UPDATE_IND.
-
-    Expected:
-        - The first deferred Central request is stored and not answered yet,
-          while the local response timer is unchanged.
-        - A second Central request is refused with LL_REJECT_EXT_IND and does not
-          replace the deferred one.
-        - Host gets LE PHY Update Complete (PROCEDURE_COLLISION) for the local
-          procedure.
-        - The deferred request is then served under a fresh LL_RESPONSE_TIMEOUT,
-          completing with LE PHY Update Complete (SUCCESS, Coded).
+    """Verify that a Peripheral with an outstanding PHY_REQ defers the Central's
+    crossing PHY_REQ (does not reject it), keeps its own response timer, and then serves
+    the deferred request with a fresh timer once its own procedure is rejected (5.3).
     """
     peripheral.host_start('request_phy', PHY_2M, PHY_2M, 0)
     deadline = peripheral.connection.llcp.response_deadline_us
@@ -203,23 +156,7 @@ def test_phy_periph_loc_collision(peripheral):
 
 
 def test_phy_periph_loc_collision_deferred_request_times_out(peripheral):
-    """A deferred Central PHY_REQ stays under the local T_PRT until it expires.
-
-    Purpose: Verify that an unrelated rejection does not release the Peripheral's
-    deferred Central PHY_REQ, so the original local response timer still governs
-    and a timeout closes the link (5.3, T_PRT).
-
-    Steps:
-        1. Upper Tester starts a Peripheral PHY Update to 2M.
-        2. Lower Tester receives LL_PHY_REQ, then sends a Central PHY_REQ.
-        3. Lower Tester sends an unrelated LL_REJECT_EXT_IND (for CPR, DIFFERENT).
-        4. Simulated time advances to the local response deadline.
-
-    Expected:
-        - The unrelated rejection leaves the local PHY request still pending.
-        - At the deadline the Host gets Disconnection Complete
-          (LMP_OR_LL_RESPONSE_TIMEOUT).
-    """
+    """A deferred Central PHY_REQ stays under the local T_PRT until it expires."""
     peripheral.host_start('request_phy', PHY_2M, PHY_2M, 0)
     deadline = peripheral.connection.llcp.response_deadline_us
     peripheral.event_prepare()
@@ -236,21 +173,7 @@ def test_phy_periph_loc_collision_deferred_request_times_out(peripheral):
 # PHY x Connection Parameters
 # ---------------------------------------------------------------------------
 def test_phy_conn_central_loc_collision(central):
-    """Central PHY procedure in flight; Peripheral's CPR is a different collision.
-
-    Purpose: Verify that a Central running a PHY Update rejects the peer's
-    Connection Parameter Request as a different-transaction collision and does
-    not store its parameters (5.3).
-
-    Steps:
-        1. Upper Tester starts a Central PHY Update to 2M.
-        2. Lower Tester receives LL_PHY_REQ, then sends LL_CONNECTION_PARAM_REQ.
-
-    Expected:
-        - The CPR draws LL_REJECT_EXT_IND (PROCEDURE_COLLISION) for the
-          CONNECTION_PARAM_REQ opcode.
-        - No remote parameters are stored and nothing reaches the Host.
-    """
+    """Central PHY procedure in flight; Peripheral's CPR is a different collision."""
     central.host_start('request_phy', PHY_2M, PHY_2M, 0)
     central.event_prepare()
     central.lt_rx(Opcode.LL_PHY_REQ)
@@ -266,27 +189,11 @@ def test_phy_conn_central_loc_collision(central):
 
 @pytest.mark.parametrize('host_replied', [False, True])
 def test_phy_periph_loc_with_central_cpr(peripheral, host_replied):
-    """A served Central CPR keeps its own timer when the PHY is later rejected.
-
-    Purpose: Verify that while the Peripheral's PHY Update is outstanding the
-    Central's Connection Parameter Request is served (reported to the Host under
-    its own response timer), and a later rejection of the PHY procedure neither
-    stops nor restarts that CPR timer; the CPR then times out (5.3, T_PRT). Runs
-    with and without the Host having replied to the parameter request.
-
-    Steps:
-        1. Upper Tester starts a Peripheral PHY Update to 2M.
-        2. Lower Tester receives LL_PHY_REQ, then sends LL_CONNECTION_PARAM_REQ.
-        3. Host is notified; optionally the Host replies to the parameters.
-        4. Lower Tester rejects the PHY_REQ (DIFFERENT_TRANSACTION_COLLISION).
-        5. Simulated time advances to the CPR response deadline.
-
-    Expected:
-        - Host gets LE Remote Connection Parameter Request (interval_min 30).
-        - Host gets LE PHY Update Complete (DIFFERENT) for the local PHY.
-        - The CPR response deadline is unchanged by the PHY rejection.
-        - At the deadline the Host gets Disconnection Complete
-          (LMP_OR_LL_RESPONSE_TIMEOUT).
+    """Verify that while the Peripheral's PHY Update is outstanding the Central's
+    Connection Parameter Request is served (reported to the Host under its own response
+    timer), and a later rejection of the PHY procedure neither stops nor restarts that
+    CPR timer; the CPR then times out (5.3, T_PRT). Runs with and without the Host
+    having replied to the parameter request.
     """
     peripheral.host_start('request_phy', PHY_2M, PHY_2M, 0)
     peripheral.event_prepare()
@@ -305,24 +212,10 @@ def test_phy_periph_loc_with_central_cpr(peripheral, host_replied):
 
 
 def test_phy_periph_loc_with_identical_cpr_keeps_cpr_timer(peripheral):
-    """An auto-accepted identical CPR keeps its timer through a PHY UNKNOWN_RSP.
-
-    Purpose: Verify that a Central CPR carrying the current parameters is accepted
-    without the Host (the Peripheral still owes PARAM_RSP and awaits UPDATE_IND
-    under its own timer), and an UNKNOWN_RSP ending the local PHY procedure does
-    not disturb that CPR timer, which then times out (5.3, T_PRT).
-
-    Steps:
-        1. Upper Tester starts a Peripheral PHY Update to 2M.
-        2. Lower Tester sends LL_CONNECTION_PARAM_REQ with identical parameters.
-        3. Lower Tester sends LL_UNKNOWN_RSP for LL_PHY_REQ.
-        4. Simulated time advances to the CPR response deadline.
-
-    Expected:
-        - Host gets LE PHY Update Complete (UNSUPPORTED_REMOTE_FEATURE).
-        - The CPR response deadline is unchanged by the PHY completion.
-        - At the deadline the Host gets Disconnection Complete
-          (LMP_OR_LL_RESPONSE_TIMEOUT).
+    """Verify that a Central CPR carrying the current parameters is accepted without the
+    Host (the Peripheral still owes PARAM_RSP and awaits UPDATE_IND under its own
+    timer), and an UNKNOWN_RSP ending the local PHY procedure does not disturb that CPR
+    timer, which then times out (5.3, T_PRT).
     """
     parameters = peripheral.connection.parameters
     peripheral.host_start('request_phy', PHY_2M, PHY_2M, 0)
@@ -342,20 +235,7 @@ def test_phy_periph_loc_with_identical_cpr_keeps_cpr_timer(peripheral):
 
 
 def test_phy_rem_while_instant_pending_is_different_collision(central):
-    """A peer PHY_REQ during a pending Instant update is a different collision.
-
-    Purpose: Verify that when the Central already has an Instant-bearing update
-    pending, a peer PHY_REQ is rejected as a different-transaction collision and
-    the pending update is left intact (5.3).
-
-    Steps:
-        1. The Central has an InstantUpdate (channel map) pending.
-        2. Lower Tester sends PHY_REQ.
-
-    Expected:
-        - The IUT answers LL_REJECT_EXT_IND (DIFFERENT) for LL_PHY_REQ.
-        - The pending InstantUpdate is unchanged.
-    """
+    """A peer PHY_REQ during a pending Instant update is a different collision."""
     central.controls.schedule_instant(InstantUpdate(20, channel_map=3))
     central.lt_tx(phy_req(PHY_2M, PHY_2M))
     central.lt_rx(
@@ -368,21 +248,7 @@ def test_phy_rem_while_instant_pending_is_different_collision(central):
 # Connection Parameters x Connection Parameters / Channel Map
 # ---------------------------------------------------------------------------
 def test_cpr_central_loc_collision(central):
-    """A crossing CPR during the Central's own CPR is a same-procedure collision.
-
-    Purpose: Verify that a Central running a Connection Parameter Request rejects
-    the peer's crossing CPR with LL Procedure Collision and keeps its own request
-    pending without storing the peer's parameters (5.3).
-
-    Steps:
-        1. Upper Tester starts a Central CPR (interval_min 24).
-        2. Lower Tester receives LL_CONNECTION_PARAM_REQ, then sends its own CPR.
-
-    Expected:
-        - The crossing CPR draws LL_REJECT_EXT_IND (PROCEDURE_COLLISION).
-        - The Central's own parameter_request stays pending with no remote
-          parameters stored, and nothing reaches the Host.
-    """
+    """A crossing CPR during the Central's own CPR is a same-procedure collision."""
     request_parameters(central, 24)
     central.event_prepare()
     central.lt_rx(Opcode.LL_CONNECTION_PARAM_REQ)
@@ -398,32 +264,11 @@ def test_cpr_central_loc_collision(central):
 
 @pytest.mark.parametrize('masked', [False, True])
 def test_cpr_periph_loc_collision(peripheral, masked):
-    """The Peripheral preserves the Central's CPR until its own is rejected.
-
-    Purpose: Verify that a Peripheral with an outstanding CPR defers the Central's
-    crossing CPR (no Host event, no reply, local timer untouched) and, once its
-    own request is rejected, serves the deferred one; when the Remote Connection
-    Parameter Request event is masked the deferred CPR is instead refused with
-    UNSUPPORTED_REMOTE_FEATURE (5.3). Runs with the event unmasked and masked.
-
-    Steps:
-        1. Upper Tester starts a Peripheral CPR (interval_min 24).
-        2. Lower Tester receives LL_CONNECTION_PARAM_REQ, then sends a Central CPR.
-        3. Lower Tester sends a second Central CPR.
-        4. Lower Tester rejects the Peripheral's own CPR (PROCEDURE_COLLISION).
-
-    Expected:
-        - The first deferred Central CPR is stored, draws no Host event and no
-          reply, and leaves the local deadline unchanged.
-        - A second Central CPR is refused with LL_REJECT_EXT_IND and does not
-          replace the deferred one.
-        - Host gets LE Connection Update Complete (PROCEDURE_COLLISION) for the
-          local procedure.
-        - Unmasked: Host gets LE Remote Connection Parameter Request (30/30), the
-          deadline refreshes to LL_RESPONSE_TIMEOUT, and after the Host reply the
-          IUT sends LL_CONNECTION_PARAM_RSP.
-        - Masked: no Host event; the IUT answers LL_REJECT_EXT_IND
-          (UNSUPPORTED_REMOTE_FEATURE) and clears the deadline.
+    """Verify that a Peripheral with an outstanding CPR defers the Central's crossing
+    CPR (no Host event, no reply, local timer untouched) and, once its own request is
+    rejected, serves the deferred one; when the Remote Connection Parameter Request
+    event is masked the deferred CPR is instead refused with UNSUPPORTED_REMOTE_FEATURE
+    (5.3). Runs with the event unmasked and masked.
     """
     if masked:
         peripheral.controller.le_event_mask &= ~(
@@ -477,21 +322,7 @@ def test_cpr_periph_loc_collision(peripheral, masked):
 
 
 def test_cpr_periph_loc_deferred_request_keeps_local_timeout(peripheral):
-    """A deferred Central CPR stays under the Peripheral's local T_PRT.
-
-    Purpose: Verify that deferring the Central's crossing CPR does not restart the
-    Peripheral's own response timer, so the original deadline governs and a
-    timeout closes the link (5.3, T_PRT).
-
-    Steps:
-        1. Upper Tester starts a Peripheral CPR (interval_min 24).
-        2. Lower Tester sends a Central CPR, which is deferred.
-        3. Simulated time advances to the local response deadline.
-
-    Expected:
-        - At the original deadline the Host gets Disconnection Complete
-          (LMP_OR_LL_RESPONSE_TIMEOUT).
-    """
+    """A deferred Central CPR stays under the Peripheral's local T_PRT."""
     request_parameters(peripheral, 24)
     deadline = peripheral.connection.llcp.response_deadline_us
     peripheral.lt_tx(connection_param_req(30))
@@ -500,22 +331,7 @@ def test_cpr_periph_loc_deferred_request_keeps_local_timeout(peripheral):
 
 
 def test_cpr_periph_loc_central_answers_with_update(peripheral):
-    """The Central may accept a crossing request by sending UPDATE_IND directly.
-
-    Purpose: Verify that when the Peripheral's CPR is outstanding, the Central can
-    resolve the crossing by replying with LL_CONNECTION_UPDATE_IND, which the
-    Peripheral applies at the Instant and reports as a successful update (5.3).
-
-    Steps:
-        1. Upper Tester starts a Peripheral CPR (24..40).
-        2. Lower Tester receives LL_CONNECTION_PARAM_REQ, then sends its own CPR.
-        3. Lower Tester sends LL_CONNECTION_UPDATE_IND (interval 30) at an Instant.
-        4. The Peripheral waits for the Instant and applies the update.
-
-    Expected:
-        - Host gets LE Connection Update Complete (SUCCESS, interval 30).
-        - The procedure controls are idle afterwards.
-    """
+    """The Central may accept a crossing request by sending UPDATE_IND directly."""
     request_parameters(peripheral, 24, 40)
     peripheral.lt_rx(Opcode.LL_CONNECTION_PARAM_REQ)
     peripheral.lt_tx(connection_param_req(30))
@@ -529,21 +345,7 @@ def test_cpr_periph_loc_central_answers_with_update(peripheral):
 
 @pytest.mark.parametrize('iut_role', ['central', 'peripheral'])
 def test_cpr_rem_while_channel_map_pending(request, iut_role):
-    """A peer CPR during a pending channel map update is a different collision.
-
-    Purpose: Verify that, for either role, a peer Connection Parameter Request
-    received while an Instant-bearing channel map update is pending is rejected as
-    a different-transaction collision and leaves that pending update intact (5.3).
-    Runs for both roles (Central, Peripheral).
-
-    Steps:
-        1. The IUT has an InstantUpdate (channel map) pending.
-        2. Lower Tester sends LL_CONNECTION_PARAM_REQ.
-
-    Expected:
-        - The IUT answers LL_REJECT_EXT_IND (DIFFERENT) for CONNECTION_PARAM_REQ.
-        - The pending InstantUpdate is unchanged and no remote parameters stored.
-    """
+    """A peer CPR during a pending channel map update is a different collision."""
     dut = request.getfixturevalue(iut_role)
     update = InstantUpdate(20, channel_map=3)
     dut.controls.schedule_instant(update)
@@ -557,24 +359,7 @@ def test_cpr_rem_while_channel_map_pending(request, iut_role):
 
 
 def test_cpr_loc_rejected_keeps_pending_channel_map(peripheral):
-    """Rejecting the local CPR does not discard a concurrently pending map update.
-
-    Purpose: Verify that when the Peripheral's CPR is rejected by the Central, a
-    channel map update sent at an Instant in the same exchange still applies, so
-    the two procedures are tracked independently (5.3).
-
-    Steps:
-        1. Upper Tester starts a Peripheral CPR (interval_min 24).
-        2. Lower Tester receives LL_CONNECTION_PARAM_REQ and acknowledges it.
-        3. Lower Tester sends LL_CHANNEL_MAP_IND at an Instant.
-        4. Lower Tester rejects the CPR (DIFFERENT_TRANSACTION_COLLISION).
-        5. The Peripheral waits for the Instant.
-
-    Expected:
-        - Host gets LE Connection Update Complete (DIFFERENT) for the CPR.
-        - The channel map update applies (channel_map == 0x03) and the link stays
-          open.
-    """
+    """Rejecting the local CPR does not discard a concurrently pending map update."""
     request_parameters(peripheral, 24)
     peripheral.lt_rx(Opcode.LL_CONNECTION_PARAM_REQ)
     peripheral.tx_ack()
@@ -589,17 +374,7 @@ def test_cpr_loc_rejected_keeps_pending_channel_map(peripheral):
 
 
 def test_central_host_channel_classification_while_busy(central):
-    """Publish the Host channel map after earlier local procedures (Core 6.B.5).
-
-    Steps:
-        1. Start a Connection Parameters Request, queue a Version Exchange, and
-           supply a new channel classification.
-        2. Reject the parameter request and complete the Version Exchange.
-
-    Expected:
-        - The Host classification succeeds. The peer receives the channel map
-          only after both outstanding procedures have released the ACL.
-    """
+    """Publish the Host channel map after earlier local procedures (Core 6.B.5)."""
     request_parameters(central, 30)
     central.lt_rx(Opcode.LL_CONNECTION_PARAM_REQ)
     central.host_start('read_remote_version')
@@ -639,20 +414,8 @@ def _complete_power_read(dut):
 def test_peer_instant_procedure_can_overlap_a_local_power_read(
     request, iut_role, procedure
 ):
-    """A peer Instant procedure can start while Power Control awaits a response.
-
-    Purpose: Verify compatible peer procedures can run concurrently (Vol 6,
+    """A peer Instant procedure can start while Power Control awaits a response (Vol 6,
     Part B, 5.3).
-
-    Steps:
-        1. Start a local read and receive its LL_POWER_CONTROL_REQ.
-        2. Send a peer PHY or Connection Parameter Request.
-        3. Answer the outstanding Power Control Request.
-
-    Expected:
-        - A peer PHY request receives the appropriate PHY response for the role.
-        - Peer connection parameters reach the Host.
-        - The local read completes with the peer's reported power.
     """
     dut = request.getfixturevalue(iut_role)
     _start_power_read(dut)
@@ -676,24 +439,10 @@ def _length_request(dut, octets=251, time_us=2120):
 
 
 def test_phy_request_waits_for_local_data_length(central):
-    """A Host PHY request during a local Data Length Update is queued.
-
-    Purpose: Verify that LE Set PHY issued while the Controller's own Data
-    Length Update is outstanding is accepted and started once that procedure
-    completes. HCI defines no Command Disallowed for this case (Vol 4, Part E,
-    7.8.49) and the Link Layer runs one local procedure at a time (Vol 6,
-    Part B, 5).
-
-    Steps:
-        1. Upper Tester calls set_data_length; Lower Tester receives LENGTH_REQ.
-        2. Upper Tester starts a PHY Update while LENGTH_REQ is unanswered.
-        3. Lower Tester answers LENGTH_RSP.
-        4. Run the next connection event.
-
-    Expected:
-        - The PHY request is admitted with Success but sends nothing yet.
-        - PHY_REQ is sent only in the event after LENGTH_RSP completes the
-          Data Length Update.
+    """Verify that LE Set PHY issued while the Controller's own Data Length Update is
+    outstanding is accepted and started once that procedure completes. HCI defines no
+    Command Disallowed for this case (Vol 4, Part E, 7.8.49) and the Link Layer runs one
+    local procedure at a time (Vol 6, Part B, 5).
     """
     _length_request(central)
     central.event_prepare()
@@ -725,20 +474,9 @@ def test_host_phy_request_waits_for_local_power_read(central):
 
 @pytest.mark.parametrize('kind', ['phy', 'parameters', 'data_length'])
 def test_queued_request_of_same_kind_is_disallowed(central, kind):
-    """A second request of a queued procedure kind is still refused.
-
-    Purpose: Verify that queueing only covers a different busy procedure: a
-    second Host request of the same kind, running or queued, keeps returning
-    Command Disallowed so the Host cannot stack duplicates.
-
-    Steps:
-        1. Start a local Data Length Update (or PHY Update for data_length).
-        2. Queue one request of the parametrized kind.
-        3. Issue a second request of the same kind.
-
-    Expected:
-        - The first queued request succeeds; the duplicate returns Command
-          Disallowed.
+    """Verify that queueing only covers a different busy procedure: a second Host
+    request of the same kind, running or queued, keeps returning Command Disallowed so
+    the Host cannot stack duplicates.
     """
     if kind == 'data_length':
         central.host_start('request_phy', PHY_2M, PHY_2M, 0)
@@ -771,18 +509,7 @@ def test_queued_request_of_same_kind_is_disallowed(central, kind):
 
 
 def test_queued_request_is_dropped_on_disconnect(central):
-    """A queued Host request does not outlive its connection.
-
-    Purpose: Verify that closing the link discards queued procedures, so no
-    PHY_REQ is built for a closed connection.
-
-    Steps:
-        1. Start a local Data Length Update and queue a PHY Update behind it.
-        2. Close the LLCP coordinator.
-
-    Expected:
-        - The deferred queue is empty after close.
-    """
+    """A queued Host request does not outlive its connection."""
     _length_request(central)
     central.host_start('request_phy', PHY_2M, PHY_2M, 0)
     assert central.connection.llcp.has_pending('phy')

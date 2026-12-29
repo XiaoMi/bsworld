@@ -127,27 +127,10 @@ async def host(worker, delivered):
 async def test_in_thread_host_runs_hci_on_the_controller_thread(
     monkeypatch, inbox_poll_us, tmp_path, capture
 ):
-    """An in-thread Host exchanges HCI on the Controller thread at loop time.
-
-    Purpose: Verify that a Host started with ``call()`` runs on the
-    Controller thread, that its HCI is handled at once at the current
-    simulation time, that a message from another thread waits for the next PHY
-    grant, and that both directions reach the BTSnoop capture.
-
-    Steps:
-        1. Hold the worker's first grant until the Host is started; each
-           radio advance then waits for a socket byte.
-        2. Send Reset from the Host at time 0 and read the event.
-        3. Have the Host send Reset again while the radio waits, then release
-           the wait.
-
-    Expected:
-        - The first Reset is handled at 0 and its event delivered on the
-          Controller thread without a PHY grant.
-        - The second is not handled until the grant, then at ``inbox_poll_us``.
-        - With capture on, the snoop file holds all four records.
-        - A call still running when the Controller stops raises
-          ``RuntimeError``.
+    """Verify that a Host started with ``call()`` runs on the Controller thread, that
+    its HCI is handled at once at the current simulation time, that a message from
+    another thread waits for the next PHY grant, and that both directions reach the
+    BTSnoop capture.
     """
     host_thread = get_ident()
     synchronized, entered = Event(), Event()
@@ -240,14 +223,6 @@ def test_worker_reads_other_threads_every_100_ms_by_default():
 def test_worker_reads_its_inbox_at_each_multiple_of_the_period(start_us):
     """The Controller reads its inbox at its sync points, each multiple of
     ``inbox_poll_us``.
-
-    Steps:
-        1. Poll an inbox on a simulation loop whose first grant ends 3 us
-           past the first sync point, including where float seconds cannot
-           distinguish consecutive integer microseconds.
-
-    Expected:
-        - That read is 3 us late; the next ones fall on their sync points.
     """
 
     period = 7
@@ -286,22 +261,9 @@ def test_worker_reads_its_inbox_at_each_multiple_of_the_period(start_us):
 
 @pytest.mark.asyncio
 async def test_deferred_hci_notifications_precede_next_phy_request(monkeypatch):
-    """HCI command and its deferred notification run before the next PHY wait.
-
-    Purpose: Verify that a command from an in-thread Host that starts before
-    the first grant, and the notification it schedules, both execute in order
-    before the worker's first PHY wait begins.
-
-    Steps:
-        1. Patch ``Controller.on_packet`` to append 'command' and schedule a
-           'notification' callback.
-        2. Make ``advance_toward_us`` assert, after ``run_due_now``, that
-           both ran in order, then block.
-        3. Hold the first grant until a Host that sends Reset is submitted.
-
-    Expected:
-        - The advance's assertion holds: events are ['command', 'notification']
-          when the first wait is reached.
+    """Verify that a command from an in-thread Host that starts before the first grant,
+    and the notification it schedules, both execute in order before the worker's first
+    PHY wait begins.
     """
     entered, synchronized = Event(), Event()
     events = []
@@ -341,21 +303,7 @@ async def test_deferred_hci_notifications_precede_next_phy_request(monkeypatch):
 
 
 def test_worker_start_failure_is_reported_and_thread_joined(monkeypatch):
-    """A radio connect failure at start is reported and the thread is joined.
-
-    Purpose: Verify that when the radio's ``connect`` raises during start, the
-    error surfaces from both ``start`` and ``close``, the worker thread is
-    joined and the radio is closed.
-
-    Steps:
-        1. Patch the radio so ``connect`` raises RuntimeError('broken radio').
-        2. Start the worker, expecting the error.
-        3. Close the worker, expecting the same error.
-
-    Expected:
-        - Both ``start`` and ``close`` raise 'broken radio'; the thread is not
-          alive; the radio is closed once.
-    """
+    """A radio connect failure at start is reported and the thread is joined."""
     radio = stub_radio(connect=Mock(side_effect=RuntimeError('broken radio')))
     use_radio(monkeypatch, radio)
     worker = RadioController('test')
@@ -369,21 +317,7 @@ def test_worker_start_failure_is_reported_and_thread_joined(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_snoop_open_failure_releases_radio_and_worker(monkeypatch, tmp_path):
-    """A snoop open failure releases the radio and is reported by close.
-
-    Purpose: Verify that when the snoop path cannot be opened (a directory), the
-    worker terminates, ``close`` reports the error, the thread is joined and
-    the radio is closed.
-
-    Steps:
-        1. Point the snoop file at ``tmp_path`` (a directory).
-        2. Start the worker and wait for its thread to exit.
-        3. Close the worker, expecting ``IsADirectoryError``.
-
-    Expected:
-        - ``close`` raises ``IsADirectoryError``; the thread is not alive and
-          the radio is closed once.
-    """
+    """A snoop open failure releases the radio and is reported by close."""
     radio = stub_radio()
     use_radio(monkeypatch, radio)
     worker = RadioController('test', hci_snoop_file=tmp_path)
@@ -397,22 +331,9 @@ async def test_snoop_open_failure_releases_radio_and_worker(monkeypatch, tmp_pat
 
 @pytest.mark.asyncio
 async def test_worker_runtime_failure_is_reported_when_closed(monkeypatch):
-    """A radio failure after startup terminates the worker and reports on close.
-
-    Purpose: Verify that an exception raised by ``advance_toward_us`` after a
-    successful start terminates the worker and is reported as an ExceptionGroup
-    when the worker is closed, with the thread joined and radio closed.
-
-    Steps:
-        1. Make ``advance_toward_us`` raise RuntimeError('radio failed after
-           startup').
-        2. Start the worker and wait for its thread to exit.
-        3. Close the worker inside a ``finally``.
-
-    Expected:
-        - ``close`` raises an ExceptionGroup 'unhandled errors' whose first
-          exception is the radio error; the thread is not alive; the radio is
-          closed once.
+    """Verify that an exception raised by ``advance_toward_us`` after a successful start
+    terminates the worker and is reported as an ExceptionGroup when the worker is
+    closed, with the thread joined and radio closed.
     """
 
     async def advance(target):
@@ -433,19 +354,8 @@ async def test_worker_runtime_failure_is_reported_when_closed(monkeypatch):
 
 
 def test_close_stops_a_connecting_worker(monkeypatch):
-    """Closing a worker that is still connecting to the PHY stops it.
-
-    Purpose: Verify that ``close`` interrupts the PHY connection, joins the
-    thread and closes the radio.
-
-    Steps:
-        1. Make ``connect`` wait for its ``stop`` event, then raise
-           ``InterruptedError`` like the PHY connection does.
-        2. Start the worker in a thread, since starting blocks until the radio
-           has connected; then close it.
-
-    Expected:
-        - The thread is not alive and the radio is closed once.
+    """Verify that ``close`` interrupts the PHY connection, joins the thread and closes
+    the radio.
     """
     connecting = Event()
 
@@ -470,18 +380,8 @@ def test_close_stops_a_connecting_worker(monkeypatch):
 
 
 def test_close_interrupts_the_first_grant(monkeypatch):
-    """Closing a worker that waits for its first PHY grant interrupts the wait.
-
-    Purpose: Verify that the blocking first grant watches the worker's stop
-    event, so ``close`` ends it although no other participant ever joins.
-
-    Steps:
-        1. Make ``synchronize`` wait for its ``stop`` event, then raise
-           ``InterruptedError`` like the PHY connection does.
-        2. Start the worker, wait until it synchronizes, then close it.
-
-    Expected:
-        - The thread is not alive and the radio is closed once.
+    """Verify that the blocking first grant watches the worker's stop event, so
+    ``close`` ends it although no other participant ever joins.
     """
     synchronizing = Event()
 
@@ -501,17 +401,7 @@ def test_close_interrupts_the_first_grant(monkeypatch):
 
 
 def test_worker_step_must_be_positive():
-    """The worker rejects a non-positive maximum step.
-
-    Purpose: Verify ``RadioController`` refuses a ``inbox_poll_us`` of zero,
-    since the simulation step must be positive.
-
-    Steps:
-        1. Construct a worker with ``inbox_poll_us=0``.
-
-    Expected:
-        - ``ValueError`` mentioning 'positive' is raised.
-    """
+    """The worker rejects a non-positive maximum step."""
     with pytest.raises(ValueError, match='positive'):
         RadioController('test', inbox_poll_us=0)
 
@@ -521,25 +411,9 @@ def test_worker_step_must_be_positive():
 async def test_startup_barrier_gates_hci_and_releases_resources(
     monkeypatch, blocking_endpoints, outcome
 ):
-    """The startup barrier gates HCI and releases resources on every outcome.
-
-    Purpose: Verify that during the first PHY wait the worker accepts a Host
-    started with ``call()`` but handles its HCI only once the PHY
-    acknowledges, and that on ack, cancel or disconnect it always releases its
-    resources.
-
-    Steps:
-        1. Start the worker over a real FIFO-backed radio; receive the initial
-           WAIT request on the PHY side.
-        2. Submit a Host that sends Reset, and assert nothing is handled.
-        3. Apply the parametrized ``outcome``: WAIT_END (ack), no send (cancel),
-           or DISCONNECT.
-
-    Expected:
-        - For 'ack' the command is handled at time 0.
-        - For 'disconnect' ``close`` raises 'PHY disconnected'.
-        - In every case the thread ends; for non-ack outcomes nothing was
-          handled.
+    """Verify that during the first PHY wait the worker accepts a Host started with
+    ``call()`` but handles its HCI only once the PHY acknowledges, and that on ack,
+    cancel or disconnect it always releases its resources.
     """
     device, phy = blocking_endpoints
     radio = BabbleSimRadio()
@@ -598,20 +472,7 @@ async def test_startup_barrier_gates_hci_and_releases_resources(
 
 
 async def test_worker_selects_its_config_entry_by_name(tmp_path):
-    """A worker given a shared configuration uses the entry for its own name.
-
-    Purpose: Verify that ``RadioController`` resolves a mapping or file with its
-    own name, so one document configures several Controllers and the name is
-    written only once.
-
-    Steps:
-        1. Write a document with hci0 and hci1 entries.
-        2. Create workers named hci0 (file) and hci1 (mapping), and one with an
-           explicit ``ControllerConfig``.
-
-    Expected:
-        - Each named worker holds its own entry; the explicit one is unchanged.
-    """
+    """A worker given a shared configuration uses the entry for its own name."""
     document = {
         'controllers': {'hci0': {'maxConnections': 1}, 'hci1': {'maxConnections': 5}}
     }

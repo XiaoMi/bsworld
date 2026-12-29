@@ -46,17 +46,7 @@ from tests.unit.helpers import PARAMETERS, FakeRadio
 
 
 def test_ll_modules_do_not_load_hci_or_runtime():
-    """The Link Layer can be imported independently of HCI and the runtime.
-
-    Purpose: Catch dependencies from any LL module into either upper layer.
-
-    Steps:
-        1. Start a clean Python interpreter and import the Link Layer.
-        2. Discover and import every module in that package.
-
-    Expected:
-        - After each import, both upper-layer packages are absent from sys.modules.
-    """
+    """Catch dependencies from any LL module into either upper layer."""
     subprocess.run(
         [
             sys.executable,
@@ -78,21 +68,7 @@ for module in pkgutil.walk_packages(ll.__path__, ll.__name__ + '.'):
 
 
 def test_ll_creates_connection_with_defaults_before_notifying_upper_layer():
-    """A new connection carries the service's default PHYs when first reported.
-
-    Purpose: Verify the Link Layer applies the service's default TX/RX PHYs to a
-    connection's controls before it notifies the upper layer of the connection,
-    so the first ``on_connected`` sees established defaults.
-
-    Steps:
-        1. Build a RadioLink with a listener recording the connection's TX/RX
-           PHYs on ``on_connected``.
-        2. Create a LinkLayerService and set default PHYs to (2, 4).
-        3. Create a peripheral Connection and call ``report_created``.
-
-    Expected:
-        - The listener observed exactly one connection with PHYs (2, 4).
-    """
+    """A new connection carries the service's default PHYs when first reported."""
     observed = []
     listener = SimpleNamespace(
         trace=lambda message: None,
@@ -109,21 +85,7 @@ def test_ll_creates_connection_with_defaults_before_notifying_upper_layer():
 
 
 def test_ll_allocates_distinct_handles_before_hci_publication(connection, controller):
-    """The LL owns and separates connection handles before HCI publishes them.
-
-    Purpose: Verify handle ownership follows the LL resource table: a second
-    connection gets a distinct handle and is registered in the link before any
-    HCI publication (no Connection Complete, no HCI lookup record).
-
-    Steps:
-        1. Start from a fixture connection that has not been reported.
-        2. Create a second peripheral connection on the same link.
-
-    Expected:
-        - The new handle differs from the first; the first is registered in
-          ``link.connections``; the controller's HCI connection table stays
-          empty.
-    """
+    """The LL owns and separates connection handles before HCI publishes them."""
     # Handle ownership must follow the LL resource table, even before an upper
     # layer has received Connection Complete or installed its own lookup record.
     assert not connection.reported and not controller.le_connections
@@ -142,16 +104,7 @@ def test_ll_allocates_distinct_handles_before_hci_publication(connection, contro
 def test_acl_admission_counts_handles_reserved_for_bis(
     connection, controller, monkeypatch
 ):
-    """An ACL cannot consume a handle reserved for an ISO stream.
-
-    Steps:
-        1. Limit the handle space to two, with one live ACL and one reservation.
-        2. Check incoming and outgoing ACL admission, then free the reservation.
-
-    Expected:
-        - Both directions reject while the handle space is full.
-        - The released handle becomes allocatable again.
-    """
+    """An ACL cannot consume a handle reserved for an ISO stream."""
     link = connection.link
     peer = Address('F0:F1:F2:F3:F4:03')
     service = controller.le_procedures.ll.discovery
@@ -181,20 +134,7 @@ def test_scan_configuration_is_a_detached_view(controller):
 
 
 def test_ll_filter_admission_does_not_depend_on_hci_validation(controller):
-    """The LL enforces its own filter-edit admission rule, not HCI's.
-
-    Purpose: Verify the Link Layer rejects a filter edit while scanning on its
-    own authority (returning COMMAND_DISALLOWED) and leaves the accept list
-    unchanged, independent of any HCI-level validation.
-
-    Steps:
-        1. Configure and enable scanning on the LL service.
-        2. Call ``edit_filter`` to add an address while scanning.
-
-    Expected:
-        - ``edit_filter`` returns ``COMMAND_DISALLOWED_ERROR``.
-        - The link's accept list stays empty.
-    """
+    """The LL enforces its own filter-edit admission rule, not HCI's."""
     service = controller.le_procedures.ll.discovery
     service.configure_scanning(Address.ANY, 30_000, 20_000, False, 1)
     service.enable_scanning(True)
@@ -205,20 +145,7 @@ def test_ll_filter_admission_does_not_depend_on_hci_validation(controller):
 
 
 def test_ll_rejects_reconfiguration_of_an_active_advertiser(controller):
-    """Reconfiguring a running advertiser is refused and its state preserved.
-
-    Purpose: Verify the LL advertising service rejects ``configure`` for a set
-    that is currently enabled (returning COMMAND_DISALLOWED) and leaves the live
-    advertiser object and its data untouched.
-
-    Steps:
-        1. Install an enabled advertiser with data b'original' at handle 0.
-        2. Call ``configure`` with a new AdvertisingConfig for handle 0.
-
-    Expected:
-        - ``configure`` returns ``COMMAND_DISALLOWED_ERROR``.
-        - The live advertiser is the same object with its original data.
-    """
+    """Reconfiguring a running advertiser is refused and its state preserved."""
     service = controller.le_procedures.ll.advertising
     original = Advertising(Address.ANY, handle=0, enabled=True, data=b'original')
     service.link.roles.advertising.publish(original)
@@ -228,22 +155,7 @@ def test_ll_rejects_reconfiguration_of_an_active_advertiser(controller):
 
 
 def test_sync_cancellation_releases_ll_state_before_notification(controller):
-    """Cancelling a sync detaches its state and frees the slot for a new one.
-
-    Purpose: Verify ``cancel_synchronizing`` returns a detached copy of the
-    pending sync (not the live object), clears the link's active sync, and
-    allows a new acquisition to start.
-
-    Steps:
-        1. Start synchronizing and capture the live sync.
-        2. Cancel synchronizing and inspect the returned value.
-        3. Start synchronizing again with a different SID.
-
-    Expected:
-        - The cancelled value has the same handle and SID but is a different
-          object; ``link.sync`` becomes ``None``.
-        - The second start installs a sync with the new SID.
-    """
+    """Cancelling a sync detaches its state and frees the slot for a new one."""
     service = controller.le_procedures.ll.discovery
     configuration = PeriodicSyncConfig(Address.ANY, 1, 100_000)
     service.start_synchronizing(configuration)
@@ -258,21 +170,7 @@ def test_sync_cancellation_releases_ll_state_before_notification(controller):
 
 
 def test_radio_claim_restores_previous_grant_after_failure(connection, monkeypatch):
-    """A failed radio claim restores the resource's prior grant.
-
-    Purpose: Verify ``resource.claim`` grants the owner's radio limit for the
-    duration of the claim and restores the previous grant if the claimed block
-    raises, so a failed radio event leaves no stale limit.
-
-    Steps:
-        1. Set the resource's grant to 123 and stub ``radio_limit`` to 77.
-        2. Enter ``claim(connection)``, assert the grant is 77, then raise
-           RuntimeError('event failed') inside the block.
-
-    Expected:
-        - The RuntimeError propagates.
-        - After the claim the previous grant is current again.
-    """
+    """A failed radio claim restores the resource's prior grant."""
     resource = connection.link.resource
     previous = resource.grant = RadioGrant(123)
     monkeypatch.setattr(
@@ -286,20 +184,7 @@ def test_radio_claim_restores_previous_grant_after_failure(connection, monkeypat
 
 
 def test_ll_does_not_replace_an_existing_sync_acquisition(controller):
-    """A second sync acquisition is refused while one is already active.
-
-    Purpose: Verify ``start_synchronizing`` admits the first acquisition but
-    rejects a second with COMMAND_DISALLOWED, leaving the active sync in place.
-
-    Steps:
-        1. Start synchronizing with a first configuration and capture the sync.
-        2. Start synchronizing again with a different SID.
-
-    Expected:
-        - The first call returns ``SUCCESS``.
-        - The second returns ``COMMAND_DISALLOWED_ERROR`` and ``link.sync`` is
-          still the first acquisition.
-    """
+    """A second sync acquisition is refused while one is already active."""
     service = controller.le_procedures.ll.discovery
     first = PeriodicSyncConfig(Address.ANY, 1, 100_000)
     replacement = PeriodicSyncConfig(Address.ANY, 2, 100_000)
@@ -313,25 +198,10 @@ def test_ll_does_not_replace_an_existing_sync_acquisition(controller):
 
 # HCI / Link Layer service boundary
 def test_advertising_configuration_cannot_replace_runtime_state(controller, backend):
-    """Reconfiguring an advertising set updates config but keeps runtime state.
-
-    Purpose: Verify that applying a new ``AdvertisingConfig`` to a set preserves
-    the live runtime fields (periodic counter/AA, event count, next time) and
-    stored data, that the config object is a frozen detached value, and that a
-    config carrying live state is rejected.
-
-    Steps:
-        1. Configure handle 0 and mutate the live advertiser's runtime fields
-           and stored data.
-        2. Re-apply a config with a changed tx_power_dbm.
-        3. Attempt to configure with an ``Advertising`` (live) object and to
-           mutate the config's frozen address.
-
-    Expected:
-        - Both configures return SUCCESS; runtime fields and payload survive;
-          the snapshot reflects the new tx power.
-        - Passing live state raises ``TypeError``; mutating the frozen address
-          raises ``FrozenInstanceError``.
+    """Verify that applying a new ``AdvertisingConfig`` to a set preserves the live
+    runtime fields (periodic counter/AA, event count, next time) and stored data, that
+    the config object is a frozen detached value, and that a config carrying live state
+    is rejected.
     """
     service = controller.le_procedures.ll.advertising
     config = AdvertisingConfig(controller.public_address)
@@ -358,23 +228,10 @@ def test_advertising_configuration_cannot_replace_runtime_state(controller, back
 
 
 def test_connection_queries_are_frozen_detached_values(connection):
-    """Connection snapshots are frozen views that track live identity only.
-
-    Purpose: Verify ``connection_snapshot`` returns a frozen ``ConnectionSnapshot``
-    that exposes no live internals (controls, encryption, event, link), cannot
-    be mutated, and reflects later live changes on a fresh query rather than
-    through the stale snapshot.
-
-    Steps:
-        1. Report the connection created and take a snapshot.
-        2. Check the snapshot type and the absence of internal attributes.
-        3. Attempt to mutate the snapshot's ``rssi`` and nested peer type.
-        4. Change the live connection's ``rssi`` and re-query.
-
-    Expected:
-        - The snapshot is a ``ConnectionSnapshot`` lacking the internal
-          attributes; both mutations raise ``FrozenInstanceError``.
-        - The first snapshot's rssi stays ``None``; a new snapshot reports -42.
+    """Verify ``connection_snapshot`` returns a frozen ``ConnectionSnapshot`` that
+    exposes no live internals (controls, encryption, event, link), cannot be mutated,
+    and reflects later live changes on a fresh query rather than through the stale
+    snapshot.
     """
     connection.report_created()
     service = connection.link.listener.sink.ll.connections
@@ -396,22 +253,9 @@ def test_connection_queries_are_frozen_detached_values(connection):
 def test_ll_configuration_copies_mutable_input_addresses(
     controller, backend, operation
 ):
-    """LL configuration copies caller addresses so later mutation is isolated.
-
-    Purpose: Verify scan, public address and advertising-address configuration each
-    copy the supplied mutable ``Address`` into LL state, so mutating the
-    caller's object afterwards does not change the configured value.
-
-    Steps:
-        1. Supply an address to the parametrized operation (scan,
-           public address, or advertising address).
-        2. Mutate the supplied address's bytes and type.
-        3. Read back the configured address (enabling scanning to publish the
-           scan one) and compare.
-
-    Expected:
-        - The configured address still equals the originally supplied bytes and
-          type for every operation.
+    """Verify scan, public address and advertising-address configuration each copy the
+    supplied mutable ``Address`` into LL state, so mutating the caller's object
+    afterwards does not change the configured value.
     """
     service = controller.le_procedures.ll
     supplied = Address('C0:12:34:56:78:9A')
@@ -441,21 +285,9 @@ def test_ll_configuration_copies_mutable_input_addresses(
 def test_filter_lists_copy_address_keys_before_the_caller_changes_them(
     controller, backend, periodic
 ):
-    """Filter and periodic lists store copied address keys, not live references.
-
-    Purpose: Verify adding an address to the accept list or periodic advertiser
-    list copies the key so mutating the caller's address afterwards leaves the
-    stored key intact and removable.
-
-    Steps:
-        1. Add a supplied address to the parametrized list (filter or periodic).
-        2. Mutate the supplied address's bytes and type.
-        3. Remove the entry using an equivalent fresh address and inspect the
-           list.
-
-    Expected:
-        - The stored key matches the original address; removal with the fresh
-          address empties the list for both the filter and periodic cases.
+    """Verify adding an address to the accept list or periodic advertiser list copies
+    the key so mutating the caller's address afterwards leaves the stored key intact and
+    removable.
     """
     service = controller.le_procedures.ll.discovery
     supplied = Address('C0:12:34:56:78:9A')
@@ -478,21 +310,7 @@ def test_filter_lists_copy_address_keys_before_the_caller_changes_them(
 def test_ll_callback_passes_a_snapshot_without_sharing_connection_state(
     connection, monkeypatch
 ):
-    """An LL callback hands the sink a snapshot, not the live connection.
-
-    Purpose: Verify ``on_remote_features`` delivers a frozen
-    ``ConnectionSnapshot`` to the sink, so a later change to the live
-    connection's features is not reflected in the already-delivered value.
-
-    Steps:
-        1. Record the value passed to the sink's ``on_remote_features``.
-        2. Fire ``on_remote_features`` for the connection with status 0.
-        3. Set the live connection's ``peer_features`` afterwards.
-
-    Expected:
-        - Exactly one value was observed, a ``ConnectionSnapshot`` whose
-          ``peer_features`` is ``None`` (unaffected by the later change).
-    """
+    """An LL callback hands the sink a snapshot, not the live connection."""
     observed = []
     sink = connection.link.listener.sink
     monkeypatch.setattr(
@@ -544,17 +362,7 @@ def test_released_advertiser_cannot_notify_the_host_after_handle_reuse(connectio
 
 
 def test_notification_contract_reaches_the_hci_receiver(connection):
-    """Every LL callback reaches the corresponding HCI receiver through the adapter.
-
-    Steps:
-        1. Call each Listener method on the real adapter, supplying its declared
-           positional and keyword-only arguments.
-        2. Bind the forwarded call against the sink protocol and the HCI receiver.
-
-    Expected:
-        - Both boundaries accept the call, including conversions of live LL state.
-        - A missing receiver, wrong target, or incompatible signature fails the check.
-    """
+    """Every LL callback reaches the corresponding HCI receiver through the adapter."""
     sink = create_autospec(NotificationSink, instance=True, spec_set=True)
     adapter = NotificationAdapter(sink)
     address = connection.peer
@@ -590,21 +398,10 @@ def test_notification_contract_reaches_the_hci_receiver(connection):
 
 
 def test_masked_remote_parameter_request_uses_the_ll_service(connection, monkeypatch):
-    """A masked remote-parameter request is rejected through the LL service.
-
-    Purpose: Verify that when the LE event mask hides the Remote Connection
-    Parameter Request event, HCI handles the request by calling the LL connection
-    service's ``reject_parameters`` with the unsupported-remote-feature reason
-    rather than forwarding an event to the Host.
-
-    Steps:
-        1. Report the connection and clear the controller's LE event mask.
-        2. Stub ``reject_parameters`` to record its arguments.
-        3. Invoke ``on_remote_parameters`` with a snapshot and parameters.
-
-    Expected:
-        - ``reject_parameters`` was called once with the connection handle and
-          ``UNSUPPORTED_REMOTE_FEATURE_ERROR``.
+    """Verify that when the LE event mask hides the Remote Connection Parameter Request
+    event, HCI handles the request by calling the LL connection service's
+    ``reject_parameters`` with the unsupported-remote-feature reason rather than
+    forwarding an event to the Host.
     """
     connection.report_created()
     commands = connection.link.listener.sink
@@ -624,18 +421,7 @@ def test_masked_remote_parameter_request_uses_the_ll_service(connection, monkeyp
 
 
 def test_acl_notifications_publish_only_the_handle(connection, monkeypatch):
-    """ACL notifications identify the connection by its HCI handle.
-
-    Purpose: Verify the values the notification adapter delivers to the HCI sink.
-
-    Steps:
-        1. Deliver an ACL continuation fragment and a completed-packet notification.
-        2. Record the arguments received by the sink for each notification.
-
-    Expected:
-        - The data callback receives the handle, continuation flag, and payload.
-        - The credit callback receives the handle.
-    """
+    """Verify the values the notification adapter delivers to the HCI sink."""
     received = []
     completed = []
     adapter = connection.link.listener

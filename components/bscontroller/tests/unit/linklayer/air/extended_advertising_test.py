@@ -68,19 +68,8 @@ def one_event(iut):
 # Event layout (4.4.2.2.2)
 # ---------------------------------------------------------------------------
 def test_tx_path_compensation_changes_the_radiated_power_and_header(iut):
-    """A TX path gain applies to the radio and the advertising TxPower field.
-
-    Purpose: Verify that writing RF path compensation updates the radiated
-    power of an already configured set (Core Vol 4, Part E, 7.8.76).
-
-    Steps:
-        1. Configure an extended set with TxPower and a -8 dBm limit.
-        2. Add 5 dB of TX path gain, then enable the set.
-        3. Observe one advertising event.
-
-    Expected:
-        - The primary and auxiliary packets are transmitted at -3 dBm.
-        - The AUX_ADV_IND TxPower field reports -3 dBm.
+    """A TX path gain applies to the radio and the advertising TxPower field (Core Vol
+    4, Part E, 7.8.76).
     """
     configure_extended(iut, Properties.INCLUDE_TX_POWER, advertising_tx_power=-8)
     iut.ut(hci.HCI_LE_Write_RF_Path_Compensation_Command(50, 0))
@@ -98,31 +87,11 @@ def test_tx_path_compensation_changes_the_radiated_power_and_header(iut):
 def test_primary_points_every_channel_to_one_auxiliary(
     iut, primary_phy, secondary_phy, channel_map
 ):
-    """Every primary ADV_EXT_IND points to the single AUX_ADV_IND.
-
-    Purpose: Verify that an extended event sends one ADV_EXT_IND per mapped
-    primary channel, each carrying only ADI and an AuxPtr (no address, no data)
-    on the primary PHY, all pointing to one AUX_ADV_IND on the secondary channel
-    and PHY at least T_MAFS later, and that the AUX_ADV_IND carries the address,
-    data and matching ADI (Vol 6, Part B, 2.3.4, 4.4.2.2.2).
-
-    Steps:
-        1. Upper Tester configures an extended set with AdvData, the parametrized
-           primary PHY, secondary PHY and channel map.
-        2. Upper Tester enables advertising.
-        3. Run one event and split primary from auxiliary transmissions.
-
-    Expected:
-        - One ADV_EXT_IND per mapped channel, spaced by the radio switch time.
-        - Each ADV_EXT_IND is on the primary PHY, carries ADI (SID 5) with no
-          address or data, and an AuxPtr on the secondary PHY and the auxiliary
-          channel whose offset window contains the AUX_ADV_IND, at least T_MAFS
-          after the primary PDU.
-        - The one AUX_ADV_IND is on the secondary PHY, carries the IUT address,
-          the AdvData and the shared ADI.
-
-    Parameters range over primary PHY {1M, Coded}, every secondary PHY, and
-    channel maps {37}, {37, 39}, {37, 38, 39}.
+    """Verify that an extended event sends one ADV_EXT_IND per mapped primary channel,
+    each carrying only ADI and an AuxPtr (no address, no data) on the primary PHY, all
+    pointing to one AUX_ADV_IND on the secondary channel and PHY at least T_MAFS later,
+    and that the AUX_ADV_IND carries the address, data and matching ADI (Vol 6, Part B,
+    2.3.4, 4.4.2.2.2).
     """
     configure_extended(
         iut,
@@ -154,28 +123,11 @@ def test_primary_points_every_channel_to_one_auxiliary(
 
 @pytest.mark.parametrize('size', [0, 245, 246, 1000, 1650])
 def test_long_data_uses_aux_chain(iut, size):
-    """Long AdvData is carried as an AUX_CHAIN_IND sequence.
-
-    Purpose: Verify that AdvData too large for one PDU is split across an
-    AUX_ADV_IND and AUX_CHAIN_IND chain whose payloads reassemble to the input,
-    with each continuation spaced by its AuxPtr offset (at least T_MAFS after the
-    previous PDU), keeping the ADI but dropping the address, and the last PDU
-    carrying no AuxPtr (Vol 6, Part B, 2.3.4, 4.4.2.2.2).
-
-    Steps:
-        1. Upper Tester sets extended parameters.
-        2. Upper Tester loads the AdvData in fragments of up to 251 octets.
-        3. Upper Tester enables advertising.
-        4. Run one event and take the auxiliary chain.
-
-    Expected:
-        - The joined chain payloads equal the original data.
-        - Each continuation starts at the previous AuxPtr offset, at least
-          T_MAFS after the previous PDU, keeps the shared ADI and omits the
-          address.
-        - The final chain PDU has no AuxPtr.
-
-    Parameters range over data sizes {0, 245, 246, 1000, 1650}.
+    """Verify that AdvData too large for one PDU is split across an AUX_ADV_IND and
+    AUX_CHAIN_IND chain whose payloads reassemble to the input, with each continuation
+    spaced by its AuxPtr offset (at least T_MAFS after the previous PDU), keeping the
+    ADI but dropping the address, and the last PDU carrying no AuxPtr (Vol 6, Part B,
+    2.3.4, 4.4.2.2.2).
     """
     data = bytes(index % 251 for index in range(size))
     iut.ut(extended_parameters())
@@ -204,22 +156,8 @@ def test_long_data_uses_aux_chain(iut, size):
 
 
 def test_tx_power_and_anonymous_fields(iut):
-    """Anonymous advertising omits the address and reports TxPower.
-
-    Purpose: Verify that an anonymous set with Include TxPower sends an
-    AUX_ADV_IND with no AdvA, carries the configured TxPower field, and transmits
-    every PDU at that power level (Vol 6, Part B, 2.3.4.1, 4.4.2.2.2).
-
-    Steps:
-        1. Upper Tester configures an anonymous set with Include TxPower, AdvData
-           and TxPower -8.
-        2. Upper Tester enables advertising.
-        3. Run one event and split primary from auxiliary transmissions.
-
-    Expected:
-        - The AUX_ADV_IND carries no address.
-        - Its TxPower field is -8.
-        - Every primary and auxiliary PDU is transmitted at -8 dBm.
+    """Anonymous advertising omits the address and reports TxPower (Vol 6, Part B,
+    2.3.4.1, 4.4.2.2.2).
     """
     configure_extended(
         iut,
@@ -235,23 +173,7 @@ def test_tx_power_and_anonymous_fields(iut):
 
 
 def test_did_changes_when_data_changes(iut):
-    """Changing AdvData renews the DID but keeps the SID.
-
-    Purpose: Verify that loading new AdvData changes the Data ID in the ADI while
-    leaving the Set ID unchanged, so scanners can detect the update (Vol 6,
-    Part B, 2.3.4.1).
-
-    Steps:
-        1. Upper Tester configures a set with AdvData "old" and enables it.
-        2. Run one event and take the AUX_ADV_IND.
-        3. Upper Tester loads AdvData "new".
-        4. Run past one interval plus the maximum advDelay and take the new
-           AUX_ADV_IND.
-
-    Expected:
-        - The second PDU carries "new".
-        - Its DID differs from the first, but its SID is the same.
-    """
+    """Changing AdvData renews the DID but keeps the SID (Vol 6, Part B, 2.3.4.1)."""
     configure_extended(iut, data=b'old')
     enable_extended(iut)
     _, (first,) = split_primary_auxiliary(one_event(iut))
@@ -268,22 +190,8 @@ def test_did_changes_when_data_changes(iut):
 
 
 def test_unchanged_data_operation_renews_did_only(iut):
-    """The Unchanged Data operation renews the DID without touching the data.
-
-    Purpose: Verify that Set Extended Advertising Data with the Unchanged Data
-    operation keeps the existing AdvData but renews the Data ID in the ADI
-    (Vol 4, Part E, 7.8.54).
-
-    Steps:
-        1. Upper Tester configures a set with AdvData "same" and enables it.
-        2. Run one event and take the AUX_ADV_IND.
-        3. Upper Tester sends the Unchanged Data operation.
-        4. Run past one interval plus the maximum advDelay and take the next
-           AUX_ADV_IND.
-
-    Expected:
-        - The data is still "same".
-        - The ADI differs from the first.
+    """The Unchanged Data operation renews the DID without touching the data (Vol 4,
+    Part E, 7.8.54).
     """
     configure_extended(iut, data=b'same')
     enable_extended(iut)
@@ -335,24 +243,8 @@ def test_extended_event_keeps_adi_and_data_when_host_updates_them(iut):
     ],
 )
 def test_legacy_pdus_through_extended_commands(iut, properties, pdu_type):
-    """Legacy-PDU extended sets emit legacy advertising on all channels.
-
-    Purpose: Verify that an extended set with the Use Legacy PDUs property emits
-    the corresponding legacy PDU type on all three primary channels, carrying the
-    AdvData, rather than an ADV_EXT_IND / auxiliary layout (Vol 6, Part B,
+    """Legacy-PDU extended sets emit legacy advertising on all channels (Vol 6, Part B,
     4.4.2.2.2; Vol 4, Part E, 7.8.53).
-
-    Steps:
-        1. Upper Tester configures the legacy-PDU set with AdvData "legacy".
-        2. Upper Tester enables advertising.
-        3. Run one event and read all transmissions.
-
-    Expected:
-        - All three PDUs are the mapped legacy type.
-        - The first PDU carries "legacy".
-
-    Parameters range over non-connectable (ADV_NONCONN_IND), scannable
-    (ADV_SCAN_IND), and connectable+scannable (ADV_IND).
     """
     configure_extended(iut, properties, data=b'legacy')
     enable_extended(iut)
@@ -373,28 +265,9 @@ def test_legacy_pdus_through_extended_commands(iut, properties, pdu_type):
     ],
 )
 def test_legacy_pdu_scan_request_notification(iut, properties, pdu_type, notify):
-    """A legacy-PDU extended set reports SCAN_REQ when notifications are enabled.
-
-    Purpose: Verify that an extended set using legacy PDUs answers SCAN_REQ with
-    SCAN_RSP and raises a Scan Request Received event only when notifications
-    are enabled, as for AUX_SCAN_REQ (Vol 4, Part E, 7.7.65.19; Vol 6, Part B,
-    4.4.2.3).
-
-    Steps:
-        1. Upper Tester configures the scannable legacy-PDU set with scan-response
-           data and the parametrized notification setting.
-        2. Upper Tester enables advertising.
-        3. Lower Tester scripts a SCAN_REQ on channel 37.
-        4. Run one event and read all transmissions.
-
-    Expected:
-        - Channel 37 carries the legacy PDU, then SCAN_RSP one T_IFS after the
-          request with the IUT address and "response".
-        - A Scan Request Received event is raised iff notifications are enabled.
-        - Nothing else reaches the Host.
-
-    Parameters range over ADV_SCAN_IND and ADV_IND, each with notifications
-    disabled and enabled.
+    """Verify that an extended set using legacy PDUs answers SCAN_REQ with SCAN_RSP and
+    raises a Scan Request Received event only when notifications are enabled, as for
+    AUX_SCAN_REQ (Vol 4, Part E, 7.7.65.19; Vol 6, Part B, 4.4.2.3).
     """
     configure_extended(
         iut,
@@ -429,22 +302,8 @@ def test_legacy_pdu_scan_request_notification(iut, properties, pdu_type, notify)
 @pytest.mark.parametrize('legacy', [True, False], ids=['legacy', 'extended'])
 @pytest.mark.parametrize('action', ['disable', 'restart', 'reuse-handle', 'reset'])
 def test_scan_request_for_a_released_advertising_set(iut, legacy, action):
-    """An outstanding scan request belongs to the advertising event that opened RX.
-
-    Purpose: Verify the lifetime of SCAN_REQ and AUX_SCAN_REQ notifications across
-    advertising disable and Controller reset (Vol 4, Part E, 7.3.2, 7.8.56, 7.7.65.19).
-
-    Steps:
-        1. Enable a scannable set with notifications and pause its request RX.
-        2. Disable or restart the set, replace it at the same handle,
-           or reset the Controller and recreate the set with notifications enabled.
-        3. Give the new enable a one-event limit and deliver both the old request
-           and a fresh one, enabling the set first if it was left disabled.
-
-    Expected:
-        - The old event produces no further transmission or Host notification.
-        - The fresh request receives the new scan-response data and one Host
-          notification for handle 0. Termination counts one completed event.
+    """Verify the lifetime of SCAN_REQ and AUX_SCAN_REQ notifications across advertising
+    disable and Controller reset (Vol 4, Part E, 7.3.2, 7.8.56, 7.7.65.19).
     """
     properties = (
         SCANNABLE | Properties.USE_LEGACY_ADVERTISING_PDUS if legacy else SCANNABLE
@@ -511,17 +370,8 @@ def test_scan_request_for_a_released_advertising_set(iut, legacy, action):
 
 @pytest.mark.parametrize('legacy', [True, False], ids=['legacy', 'extended'])
 def test_reenable_preserves_scan_exchange_and_starts_new_event_count(iut, legacy):
-    """An in-flight scan exchange keeps its address across a repeated enable.
-
-    Steps:
-        1. Open a scannable event using a random address.
-        2. While waiting for the scan request, change the address and re-enable
-           with a one-event limit (Vol 4, Part E, 7.8.52 and 7.8.56).
-        3. Send one request to each address in its respective event.
-
-    Expected:
-        Both requests receive a response from the address they saw. The new
-        enable keeps its anchor and counts only the event using the new address.
+    """An in-flight scan exchange keeps its address across a repeated enable (Vol 4,
+    Part E, 7.8.52 and 7.8.56).
     """
     old, new = hci.Address('C2:00:00:00:00:01'), OTHER
     properties = SCANNABLE | (Properties.USE_LEGACY_ADVERTISING_PDUS if legacy else 0)
@@ -572,29 +422,11 @@ def test_reenable_preserves_scan_exchange_and_starts_new_event_count(iut, legacy
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('notify', [0, 1])
 def test_aux_scan_request_answered_with_scan_response(iut, notify):
-    """A scannable set answers AUX_SCAN_REQ with AUX_SCAN_RSP.
-
-    Purpose: Verify that a scannable extended set carries no AdvData in its
-    AUX_ADV_IND, answers an AUX_SCAN_REQ with an AUX_SCAN_RSP on the same channel
-    one T_IFS later carrying the IUT address and scan-response data, and raises a
-    Scan Request Received event only when notifications are enabled (Vol 6,
-    Part B, 4.4.2.5.2; Vol 4, Part E, 7.7.70).
-
-    Steps:
-        1. Upper Tester configures a scannable set with scan-response data and the
-           parametrized notification setting.
-        2. Upper Tester enables advertising.
-        3. Lower Tester scripts an AUX_SCAN_REQ.
-        4. Run one event and split primary from auxiliary transmissions.
-
-    Expected:
-        - The AUX_ADV_IND is scannable with empty AdvData.
-        - The AUX_SCAN_RSP is on the AUX_ADV_IND's channel, one T_IFS after the
-          request, carrying the IUT address and "response".
-        - A Scan Request Received event is raised iff notifications are enabled.
-        - Nothing else reaches the Host.
-
-    Parameters range over scan-request notification disabled and enabled.
+    """Verify that a scannable extended set carries no AdvData in its AUX_ADV_IND,
+    answers an AUX_SCAN_REQ with an AUX_SCAN_RSP on the same channel one T_IFS later
+    carrying the IUT address and scan-response data, and raises a Scan Request Received
+    event only when notifications are enabled (Vol 6, Part B, 4.4.2.5.2; Vol 4, Part E,
+    7.7.70).
     """
     configure_extended(
         iut,
@@ -623,19 +455,8 @@ def test_aux_scan_request_answered_with_scan_response(iut, notify):
 
 
 def test_disabling_during_scan_response_stops_the_auxiliary_chain(iut, monkeypatch):
-    """Disabling a set lets its in-flight PDU finish and cancels the remaining chain.
-
-    Purpose: Verify that an extended scan response stops at the next PDU boundary
-    when the Host disables the set (Vol 4, Part E, 7.8.56).
-
-    Steps:
-        1. Enable a scannable set with a 300-byte scan response and notifications.
-        2. Send an AUX_SCAN_REQ and disable the set as its first response PDU
-           finishes transmitting.
-
-    Expected:
-        - The Host receives the scan request notification and successful command
-          completion. The response carries an AuxPtr and no continuation is sent.
+    """Verify that an extended scan response stops at the next PDU boundary when the
+    Host disables the set (Vol 4, Part E, 7.8.56).
     """
     configure_extended(iut, SCANNABLE, scan_request_notification_enable=1)
     set_data = hci.HCI_LE_Set_Extended_Scan_Response_Data_Command
@@ -677,20 +498,8 @@ def test_disabling_during_scan_response_stops_the_auxiliary_chain(iut, monkeypat
 
 
 def test_aux_scan_request_for_other_advertiser_is_ignored(iut):
-    """An AUX_SCAN_REQ for another advertiser draws no response.
-
-    Purpose: Verify that a scannable set ignores an AUX_SCAN_REQ whose AdvA names
-    a different advertiser, so only the AUX_ADV_IND is transmitted (Vol 6,
-    Part B, 4.4.2.5.2).
-
-    Steps:
-        1. Upper Tester configures a scannable set with scan-response data.
-        2. Upper Tester enables advertising.
-        3. Lower Tester scripts an AUX_SCAN_REQ addressed to another advertiser.
-        4. Run one event and split out the auxiliary transmissions.
-
-    Expected:
-        - Only one auxiliary PDU (the AUX_ADV_IND) is transmitted.
+    """An AUX_SCAN_REQ for another advertiser draws no response (Vol 6, Part B,
+    4.4.2.5.2).
     """
     configure_extended(iut, SCANNABLE, scan_response=b'response')
     enable_extended(iut)
@@ -701,25 +510,8 @@ def test_aux_scan_request_for_other_advertiser_is_ignored(iut):
 
 @pytest.mark.parametrize('listed', [False, True])
 def test_aux_scan_request_filter_policy(iut, listed):
-    """AUX_SCAN_REQ filtering follows the advertising filter policy.
-
-    Purpose: Verify that with filter policy 1 a scannable set answers an
-    AUX_SCAN_REQ only when the scanner is on the Filter Accept List (Vol 4,
-    Part E, 7.8.53).
-
-    Steps:
-        1. If listed, Upper Tester adds the peer to the Filter Accept List.
-        2. Upper Tester configures a scannable set with scan-response data and
-           filter policy 1.
-        3. Upper Tester enables advertising.
-        4. Lower Tester scripts an AUX_SCAN_REQ.
-        5. Run one event and split out the auxiliary transmissions.
-
-    Expected:
-        - Two auxiliary PDUs (AUX_ADV_IND and AUX_SCAN_RSP) when listed, one
-          otherwise.
-
-    Parameters range over listed and unlisted.
+    """AUX_SCAN_REQ filtering follows the advertising filter policy (Vol 4, Part E,
+    7.8.53).
     """
     if listed:
         iut.ut(
@@ -733,18 +525,8 @@ def test_aux_scan_request_filter_policy(iut, listed):
 
 
 def test_scannable_enable_requires_scan_response_data(iut):
-    """Enabling a scannable set without scan-response data is disallowed.
-
-    Purpose: Verify that enabling a scannable extended set is rejected with
-    Command Disallowed when no scan-response data has been set (Vol 4, Part E,
+    """Enabling a scannable set without scan-response data is disallowed (Vol 4, Part E,
     7.8.56).
-
-    Steps:
-        1. Upper Tester configures a scannable set with no scan-response data.
-        2. Upper Tester enables advertising.
-
-    Expected:
-        - The enable fails with COMMAND_DISALLOWED_ERROR.
     """
     configure_extended(iut, SCANNABLE)
     enable_extended(iut, status=ErrorCode.COMMAND_DISALLOWED_ERROR)
@@ -755,32 +537,11 @@ def test_scannable_enable_requires_scan_response_data(iut):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('secondary_phy', list(Phy))
 def test_aux_connect_request_creates_connection(iut, secondary_phy):
-    """An AUX_CONNECT_REQ makes the IUT a Peripheral with AUX_CONNECT_RSP.
-
-    Purpose: Verify that a connectable extended set answers an AUX_CONNECT_REQ
-    with an AUX_CONNECT_RSP one T_IFS later carrying the IUT and peer addresses,
-    forms a Peripheral connection on the secondary PHY using CSA #2, and reports
-    Connection Complete, a Channel Selection Algorithm event and Advertising Set
-    Terminated (Vol 6, Part B, 4.4.2.7, 4.5.8; Vol 4, Part E, 7.7.65.10,
-    7.7.65.20, 7.7.65.18).
-
-    Steps:
-        1. Upper Tester configures a connectable set on the parametrized secondary
-           PHY with AdvData.
-        2. Upper Tester enables advertising.
-        3. Lower Tester scripts an AUX_CONNECT_REQ on the secondary PHY.
-        4. Run one event and split out the auxiliary transmissions.
-
-    Expected:
-        - The AUX_CONNECT_RSP is one T_IFS after the request, carrying the IUT
-          address and the peer as target.
-        - The Host gets Connection Complete as Peripheral, a Channel Selection
-          Algorithm event with CSA #2, and Advertising Set Terminated with one
-          completed event, and nothing else.
-        - The connection uses the secondary PHY for TX and RX, with the request's
-          interval.
-
-    Parameters range over every secondary PHY.
+    """Verify that a connectable extended set answers an AUX_CONNECT_REQ with an
+    AUX_CONNECT_RSP one T_IFS later carrying the IUT and peer addresses, forms a
+    Peripheral connection on the secondary PHY using CSA #2, and reports Connection
+    Complete, a Channel Selection Algorithm event and Advertising Set Terminated (Vol 6,
+    Part B, 4.4.2.7, 4.5.8; Vol 4, Part E, 7.7.65.10, 7.7.65.20, 7.7.65.18).
     """
     configure_extended(
         iut, CONNECTABLE, data=b'c', secondary_advertising_phy=secondary_phy
@@ -819,20 +580,7 @@ def test_aux_connect_request_creates_connection(iut, secondary_phy):
     'action', ['disable', 'reenable', 'restart', 'reuse-handle', 'reset']
 )
 def test_host_command_during_aux_connection_exchange(iut, phase, action):
-    """An AUX_CONNECT_RSP creates the Peripheral connection (Vol 6, Part B, 4.5).
-
-    Steps:
-        1. Enable connectable advertising and send AUX_CONNECT_REQ.
-        2. While receiving the request or transmitting the response, disable,
-           repeat enable, stop and restart, reuse the handle, or issue HCI Reset.
-
-    Expected:
-        Re-enable preserves the exchange. Stopping the set before the request
-        is accepted suppresses the response. Once the response is due, it
-        creates a connection even if the Host stops the set; only Reset
-        withdraws it, and then it is not sent. The completion cannot terminate
-        a newer enable or a replacement set.
-    """
+    """An AUX_CONNECT_RSP creates the Peripheral connection (Vol 6, Part B, 4.5)."""
     configure_extended(iut, CONNECTABLE, primary_advertising_channel_map=1)
     enable_extended(iut)
     iut.lt_tx(connect_ind())
@@ -883,18 +631,7 @@ def test_host_command_during_aux_connection_exchange(iut, phase, action):
 
 
 def test_connectable_data_must_fit_one_pdu(iut):
-    """Connectable set data larger than one PDU is rejected.
-
-    Purpose: Verify that Set Extended Advertising Data rejects a payload that
-    cannot fit a single connectable AUX_ADV_IND (Vol 4, Part E, 7.8.54).
-
-    Steps:
-        1. Upper Tester sets connectable extended parameters.
-        2. Upper Tester loads 250 octets of AdvData.
-
-    Expected:
-        - The data command fails with PACKET_TOO_LONG_ERROR.
-    """
+    """Connectable set data larger than one PDU is rejected (Vol 4, Part E, 7.8.54)."""
     iut.ut(extended_parameters(properties=CONNECTABLE))
     iut.ut(
         hci.HCI_LE_Set_Extended_Advertising_Data_Command(
@@ -906,23 +643,8 @@ def test_connectable_data_must_fit_one_pdu(iut):
 
 @pytest.mark.parametrize('initiator', [PEER, OTHER])
 def test_directed_connectable_accepts_only_target(iut, initiator):
-    """A directed connectable set connects only to its target.
-
-    Purpose: Verify that a directed connectable extended set advertises its
-    TargetA and forms a connection only when the AUX_CONNECT_REQ comes from that
-    target, not from another device (Vol 6, Part B, 4.4.2.7).
-
-    Steps:
-        1. Upper Tester configures a directed connectable set and enables it.
-        2. Confirm the AUX_ADV_IND carries the peer as TargetA.
-        3. Clear the script and let the Lower Tester send an AUX_CONNECT_REQ from
-           the parametrized initiator.
-        4. Run past one interval plus the maximum advDelay.
-
-    Expected:
-        - A connection exists iff the initiator is the peer.
-
-    Parameters range over the peer and another device as initiator.
+    """A directed connectable set connects only to its target (Vol 6, Part B,
+    4.4.2.7).
     """
     configure_extended(iut, CONNECTABLE | DIRECTED)
     enable_extended(iut)
@@ -935,20 +657,8 @@ def test_directed_connectable_accepts_only_target(iut, initiator):
 
 
 def test_connect_request_with_malformed_parameters_is_ignored(iut):
-    """An AUX_CONNECT_REQ with truncated LLData is ignored.
-
-    Purpose: Verify that a connectable set drops an AUX_CONNECT_REQ whose LLData
-    is a byte short, forming no connection and sending no AUX_CONNECT_RSP (Vol 6,
-    Part B, 2.3.3.1, 4.4.2.7).
-
-    Steps:
-        1. Upper Tester configures a connectable set and enables it.
-        2. Lower Tester scripts an AUX_CONNECT_REQ with truncated LLData.
-        3. Run one event and split out the auxiliary transmissions.
-
-    Expected:
-        - Only one auxiliary PDU (the AUX_ADV_IND) was sent.
-        - No connection is created.
+    """An AUX_CONNECT_REQ with truncated LLData is ignored (Vol 6, Part B, 2.3.3.1,
+    4.4.2.7).
     """
     configure_extended(iut, CONNECTABLE)
     enable_extended(iut)
@@ -961,23 +671,8 @@ def test_connect_request_with_malformed_parameters_is_ignored(iut):
 # Lifetime: duration, max events, disable, remove (7.8.56-7.8.60)
 # ---------------------------------------------------------------------------
 def test_duration_expiry_terminates_with_timeout(iut):
-    """An advertising duration expiry terminates the set with a timeout.
-
-    Purpose: Verify that an extended set enabled with a duration stops at the
-    deadline, reports Advertising Set Terminated with an advertising timeout and
-    the number of completed events, and transmits nothing afterward (Vol 6,
-    Part B, 4.4.2.6; Vol 4, Part E, 7.8.56).
-
-    Steps:
-        1. Upper Tester configures a set and enables it with a 300 ms duration.
-        2. Run past the duration.
-        3. Drain transmissions, then run three more intervals.
-
-    Expected:
-        - The Host gets Advertising Set Terminated with
-          ADVERTISING_TIMEOUT_ERROR and at least two completed events, and
-          nothing else.
-        - No PDU is transmitted after expiry.
+    """An advertising duration expiry terminates the set with a timeout (Vol 6, Part B,
+    4.4.2.6; Vol 4, Part E, 7.8.56).
     """
     configure_extended(iut)
     enable_extended(iut, duration=30)  # 300 ms
@@ -991,22 +686,8 @@ def test_duration_expiry_terminates_with_timeout(iut):
 
 
 def test_max_events_terminates_with_limit_reached(iut):
-    """A max-events limit terminates the set after exactly that many events.
-
-    Purpose: Verify that an extended set enabled with a max-events limit stops
-    after that many advertising events, reports Advertising Set Terminated with
-    Limit Reached and the completed count, and sends no further events (Vol 6,
-    Part B, 4.4.2.6; Vol 4, Part E, 7.8.56).
-
-    Steps:
-        1. Upper Tester configures a set and enables it with max events 3.
-        2. Run ten intervals.
-        3. Read all transmissions.
-
-    Expected:
-        - The Host gets Advertising Set Terminated with LIMIT_REACHED_ERROR and
-          three completed events.
-        - Exactly three events were sent (three primary PDUs each).
+    """A max-events limit terminates the set after exactly that many events (Vol 6, Part
+    B, 4.4.2.6; Vol 4, Part E, 7.8.56).
     """
     configure_extended(iut)
     enable_extended(iut, max_events=3)
@@ -1021,19 +702,8 @@ def test_max_events_terminates_with_limit_reached(iut):
 
 
 def test_multiple_sets_advertise_independently(iut):
-    """Two enabled sets advertise their own data independently.
-
-    Purpose: Verify that two extended advertising sets enabled together each
-    transmit their own AdvData (Vol 6, Part B, 4.4.2.2.2; Vol 4, Part E,
-    7.8.56).
-
-    Steps:
-        1. Upper Tester configures set 0 with "zero" and set 1 with "one".
-        2. Upper Tester enables both sets.
-        3. Run three intervals and split out the auxiliary transmissions.
-
-    Expected:
-        - The auxiliary payloads seen are exactly {"zero", "one"}.
+    """Two enabled sets advertise their own data independently (Vol 6, Part B,
+    4.4.2.2.2; Vol 4, Part E, 7.8.56).
     """
     configure_extended(iut, data=b'zero', handle=0)
     configure_extended(iut, data=b'one', handle=1, advertising_sid=6)
@@ -1046,19 +716,7 @@ def test_multiple_sets_advertise_independently(iut):
 
 
 def test_disable_all_sets(iut):
-    """Disabling with an empty handle list stops every set.
-
-    Purpose: Verify that Set Extended Advertising Enable with disable and empty
-    lists stops all advertising sets at once (Vol 4, Part E, 7.8.56).
-
-    Steps:
-        1. Upper Tester configures sets 0 and 1.
-        2. Upper Tester enables both sets.
-        3. Upper Tester disables with empty handle, duration and max-events lists.
-
-    Expected:
-        - No advertising set is enabled.
-    """
+    """Disabling with an empty handle list stops every set (Vol 4, Part E, 7.8.56)."""
     configure_extended(iut, handle=0)
     configure_extended(iut, handle=1)
     iut.ut(
@@ -1069,19 +727,8 @@ def test_disable_all_sets(iut):
 
 
 def test_enable_unknown_set_changes_nothing(iut):
-    """Enabling a batch that names an unknown set changes nothing.
-
-    Purpose: Verify that a Set Extended Advertising Enable listing an unknown
-    handle alongside a known one is rejected with Unknown Advertising Identifier
-    and leaves all sets disabled (Vol 4, Part E, 7.8.56).
-
-    Steps:
-        1. Upper Tester configures set 0.
-        2. Upper Tester enables handles [0, 9].
-
-    Expected:
-        - The command fails with UNKNOWN_ADVERTISING_IDENTIFIER_ERROR.
-        - No advertising set is enabled.
+    """Enabling a batch that names an unknown set changes nothing (Vol 4, Part E,
+    7.8.56).
     """
     configure_extended(iut, handle=0)
     iut.ut(
@@ -1092,25 +739,10 @@ def test_enable_unknown_set_changes_nothing(iut):
 
 
 def test_remove_and_clear(iut):
-    """Advertising sets can be removed and cleared only while disabled.
-
-    Purpose: Verify that Remove Advertising Set and Clear Advertising Sets are
-    disallowed while a set is enabled, succeed once it is disabled, that removing
-    a nonexistent set reports Unknown Advertising Identifier, and that Clear
-    removes all sets (Vol 4, Part E, 7.8.59, 7.8.60).
-
-    Steps:
-        1. Upper Tester configures set 3 and enables it.
-        2. Upper Tester tries to remove set 3 and to clear all sets.
-        3. Upper Tester disables set 3 and removes it.
-        4. Upper Tester removes set 3 again.
-        5. Upper Tester configures set 4 and clears all sets.
-
-    Expected:
-        - Remove and Clear while enabled fail with COMMAND_DISALLOWED_ERROR.
-        - Remove after disable succeeds.
-        - The second remove fails with UNKNOWN_ADVERTISING_IDENTIFIER_ERROR.
-        - After Clear no advertisers remain.
+    """Verify that Remove Advertising Set and Clear Advertising Sets are disallowed
+    while a set is enabled, succeed once it is disabled, that removing a nonexistent set
+    reports Unknown Advertising Identifier, and that Clear removes all sets (Vol 4, Part
+    E, 7.8.59, 7.8.60).
     """
     configure_extended(iut, handle=3)
     enable_extended(iut, handle=3)
@@ -1132,22 +764,8 @@ def test_remove_and_clear(iut):
 
 
 def test_set_capacity(iut):
-    """The controller enforces its advertising-set capacity.
-
-    Purpose: Verify that the controller accepts as many advertising sets as it
-    reports supporting, rejects one more with Memory Capacity Exceeded, and
-    reports a maximum advertising data length of at least 1650 octets (Vol 4,
-    Part E, 7.8.57, 7.8.58).
-
-    Steps:
-        1. Read the number of supported advertising sets.
-        2. Configure that many sets.
-        3. Configure one more set.
-        4. Read the maximum advertising data length.
-
-    Expected:
-        - The extra set fails with MEMORY_CAPACITY_EXCEEDED_ERROR.
-        - The maximum advertising data length is at least 1650.
+    """The controller enforces its advertising-set capacity (Vol 4, Part E, 7.8.57,
+    7.8.58).
     """
     count = iut.ut(
         hci.HCI_LE_Read_Number_Of_Supported_Advertising_Sets_Command()
@@ -1165,25 +783,9 @@ def test_set_capacity(iut):
 
 
 def test_set_random_address(iut):
-    """A connectable set's random address is advertised and locked while enabled.
-
-    Purpose: Verify that Set Advertising Set Random Address applies the address to
-    a set's AUX_ADV_IND with the random flag, is disallowed while the set is
-    enabled, and reports Unknown Advertising Identifier for an unknown set (Vol 4,
-    Part E, 7.8.52).
-
-    Steps:
-        1. Upper Tester configures set 0 with own address type RANDOM.
-        2. Upper Tester sets the set's random address and enables it.
-        3. Run one event and take the AUX_ADV_IND.
-        4. Upper Tester sets the random address again while enabled.
-        5. Upper Tester sets a random address for an unknown set.
-
-    Expected:
-        - The AUX_ADV_IND carries the random address with the random flag set.
-        - The address update while enabled fails with COMMAND_DISALLOWED_ERROR.
-        - The unknown-set update fails with
-          UNKNOWN_ADVERTISING_IDENTIFIER_ERROR.
+    """Verify that Set Advertising Set Random Address applies the address to a set's
+    AUX_ADV_IND with the random flag, is disallowed while the set is enabled, and
+    reports Unknown Advertising Identifier for an unknown set (Vol 4, Part E, 7.8.52).
     """
     random = hci.Address('C2:00:00:00:00:01', hci.AddressType.RANDOM_DEVICE)
     configure_extended(
@@ -1231,38 +833,15 @@ def test_set_random_address(iut):
     ],
 )
 def test_parameter_validation(iut, changes, status):
-    """Set Extended Advertising Parameters rejects invalid and unsupported fields.
-
-    Purpose: Verify that Set Extended Advertising Parameters returns the right
-    error for an empty channel map, an inverted interval range, an LE 2M primary
-    PHY, an out-of-range SID, an out-of-range handle, and the illegal
-    connectable+scannable combination (Vol 4, Part E, 7.8.53).
-
-    Steps:
-        1. Upper Tester sends Set Extended Advertising Parameters with one invalid
-           field.
-
-    Expected:
-        - The command completes with the parametrized error status.
-
-    Parameters range over empty channel map, inverted interval range, LE 2M
-    primary PHY (unsupported), SID 16, handle 0xF0, and connectable+scannable.
+    """Set Extended Advertising Parameters rejects invalid and unsupported fields (Vol
+    4, Part E, 7.8.53).
     """
     iut.ut(extended_parameters(**changes), status)
 
 
 def test_parameters_disallowed_while_enabled(iut):
-    """Set Extended Advertising Parameters is disallowed while enabled.
-
-    Purpose: Verify that Set Extended Advertising Parameters is rejected with
-    Command Disallowed while the set is advertising (Vol 4, Part E, 7.8.53).
-
-    Steps:
-        1. Upper Tester configures a set and enables it.
-        2. Upper Tester sends Set Extended Advertising Parameters again.
-
-    Expected:
-        - The command completes with COMMAND_DISALLOWED_ERROR.
+    """Set Extended Advertising Parameters is disallowed while enabled (Vol 4, Part E,
+    7.8.53).
     """
     configure_extended(iut)
     enable_extended(iut)
@@ -1270,27 +849,10 @@ def test_parameters_disallowed_while_enabled(iut):
 
 
 def test_data_fragment_sequence_rules(iut):
-    """Extended advertising data fragments must follow the operation sequence.
-
-    Purpose: Verify that an intermediate fragment without a preceding first
-    fragment is disallowed, that a first/intermediate/last sequence assembles the
-    data, that data for an unknown set reports Unknown Advertising Identifier, and
-    that an invalid operation is rejected (Vol 4, Part E, 7.8.54).
-
-    Steps:
-        1. Upper Tester sets extended parameters for set 0.
-        2. Upper Tester sends an intermediate fragment first.
-        3. Upper Tester sends first, intermediate and last fragments.
-        4. Upper Tester sends data for unknown set 9.
-        5. Upper Tester sends an invalid operation value.
-
-    Expected:
-        - The orphaned intermediate fragment fails with
-          COMMAND_DISALLOWED_ERROR.
-        - The assembled data is "abc".
-        - The unknown-set command fails with
-          UNKNOWN_ADVERTISING_IDENTIFIER_ERROR.
-        - The invalid operation fails with INVALID_COMMAND_PARAMETERS_ERROR.
+    """Verify that an intermediate fragment without a preceding first fragment is
+    disallowed, that a first/intermediate/last sequence assembles the data, that data
+    for an unknown set reports Unknown Advertising Identifier, and that an invalid
+    operation is rejected (Vol 4, Part E, 7.8.54).
     """
     iut.ut(extended_parameters())
     command = hci.HCI_LE_Set_Extended_Advertising_Data_Command
@@ -1311,19 +873,8 @@ def test_data_fragment_sequence_rules(iut):
 
 
 def test_extended_report_of_own_event_round_trips(iut):
-    """The transmitted PDUs decode with the same codec the scanner uses.
-
-    Purpose: Verify that an AUX_ADV_IND the IUT transmits re-encodes to the same
-    bytes after decoding, so the extended-PDU codec round-trips the controller's
-    own output (Vol 6, Part B, 2.3.4).
-
-    Steps:
-        1. Upper Tester configures a set with AdvData "roundtrip" and enables it.
-        2. Run one event and take the AUX_ADV_IND.
-        3. Decode and re-encode the transmitted PDU.
-
-    Expected:
-        - The re-encoded bytes equal the transmitted PDU.
+    """The transmitted PDUs decode with the same codec the scanner uses (Vol 6, Part B,
+    2.3.4).
     """
     configure_extended(iut, data=b'roundtrip')
     enable_extended(iut)

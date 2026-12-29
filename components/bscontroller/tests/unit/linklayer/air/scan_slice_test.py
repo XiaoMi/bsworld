@@ -135,25 +135,15 @@ def start(link, scan=None, initiate=None):
 def test_slices_end_at_the_first_boundary_of_either_role(
     link, scan, initiate, expected
 ):
-    """Neither role's window is covered by the other's slice.
-
-    Expected:
-        - Each slice ends at the earliest boundary of either role.
-        - A role alone in its window gets the slice; two in their windows
-          alternate, one turn per slice taken.
-    """
+    """End the slice at the first window boundary of either role."""
     start(link, scan, initiate)
     until_us = expected[-1][1]
     assert slices(link, until_us) == expected
 
 
 def test_scan_duration_ends_inside_an_initiating_slice(link):
-    """A scan duration that ends while initiating holds the receiver still
-    times out on time (Vol 4, Part E, 7.8.65).
-
-    Expected:
-        - The initiating slice ends at the duration; the timeout is reported
-          then, and initiating keeps the receiver afterwards.
+    """The scan timeout still fires while the initiator owns the receiver (Vol 4, Part
+    E, 7.8.65).
     """
     scanning = link.roles.scanning
     scanning.start(Scanning(SELF, 60_000, 60_000), SELF, 10_000, 0)
@@ -228,15 +218,7 @@ def test_new_radio_claim_keeps_the_report_but_prevents_a_scan_request(iut, monke
 
 
 def test_new_advertising_replans_a_scan_awaiting_its_auxiliary_pdu(iut):
-    """A scanner waiting for an AuxPtr target yields to new advertising.
-
-    The AuxPtr points 160 ms ahead; the Host enables extended advertising
-    while the scanner waits for it.
-
-    Expected:
-        - The first ADV_EXT_IND goes out just after the enable, not after
-          the auxiliary reception it would otherwise wait for.
-    """
+    """A scanner waiting for an AuxPtr target yields to new advertising."""
     scan(iut)
     configure_extended(iut, primary_advertising_channel_map=1)
     iut.lt_tx(primary(offset=160_020), channel=37, at=20_000)

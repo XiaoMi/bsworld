@@ -42,18 +42,8 @@ P256_Y_AT_ZERO_X = 0x66485C780E2F83D72433BD5D84A06BB6541C2AF31DAE871728BF856A174
 # Dispatch and framing (4.5)
 # ---------------------------------------------------------------------------
 def test_command_complete_framing_on_the_wire(host):
-    """Command Complete is framed correctly for a simple read command.
-
-    Purpose: Verify a Host command answered by Command Complete produces one
-    well-formed event on the wire with the right opcode and return parameters
-    (Vol 4, Part E, 4.5, 7.4.6).
-
-    Steps:
-        1. Send Read BD_ADDR.
-
-    Expected:
-        - The single event is a Command Complete with one allowed command
-          packet, the Read BD_ADDR opcode, and the IUT public address.
+    """Command Complete is framed correctly for a simple read command (Vol 4, Part E,
+    4.5, 7.4.6).
     """
     host.send(hci.HCI_Read_BD_ADDR_Command())
     (raw,) = host.events
@@ -79,20 +69,9 @@ def test_command_complete_framing_on_the_wire(host):
 def test_unsupported_command_is_rejected_before_decoding(
     host, opcode, parameters, asynchronous
 ):
-    """Unsupported opcodes are refused with Unknown HCI Command before decoding.
-
-    Purpose: Verify the Controller rejects commands it does not implement,
-    answering Command Status for known-async opcodes and Command Complete
-    (Status = Unknown HCI Command) otherwise, without decoding parameters
-    (Vol 4, Part E, 4.5).
-
-    Steps:
-        1. For each parametrized opcode and payload, send a raw HCI_Command.
-
-    Expected:
-        - One command packet is allowed; async opcodes get Command Status with
-          UNKNOWN_HCI_COMMAND, others get Command Complete whose first status
-          octet is UNKNOWN_HCI_COMMAND; the Host queue is then empty.
+    """Verify the Controller rejects commands it does not implement, answering Command
+    Status for known-async opcodes and Command Complete (Status = Unknown HCI Command)
+    otherwise, without decoding parameters (Vol 4, Part E, 4.5).
     """
     reply = host.reply(hci.HCI_Command(parameters, op_code=opcode))
     assert reply.num_hci_command_packets == 1
@@ -111,18 +90,8 @@ def test_unsupported_command_is_rejected_before_decoding(
 
 
 def test_unknown_opcode_with_registered_class_is_still_unknown(host):
-    """A command the codec knows but the Controller lacks is still Unknown.
-
-    Purpose: Verify that removing an opcode from ``supported_commands`` makes the
-    Controller answer Unknown HCI Command even though the codec has a class for
-    it (Vol 4, Part E, 4.5).
-
-    Steps:
-        1. Discard LE Rand from the Controller's supported commands.
-        2. Send LE Rand expecting Unknown HCI Command.
-
-    Expected:
-        - The command is answered with status UNKNOWN_HCI_COMMAND.
+    """A command the codec knows but the Controller lacks is still Unknown (Vol 4, Part
+    E, 4.5).
     """
     host.controller.supported_commands.discard(hci.HCI_LE_RAND_COMMAND)
     host.cmd(hci.HCI_LE_Rand_Command(), ErrorCode.UNKNOWN_HCI_COMMAND_ERROR)
@@ -147,18 +116,7 @@ def test_unknown_opcode_with_registered_class_is_still_unknown(host):
 def test_invalid_command_parameter_length_returns_command_complete(
     host, opcode, parameters
 ):
-    """A complete H4 command with invalid parameters fails before execution (4.5.1).
-
-    Steps:
-        1. Send a synchronous command with a missing or extra field, an invalid
-           length prefix, or a record count that disagrees with its payload.
-        2. Issue Read BD_ADDR on the same transport.
-
-    Expected:
-        - One Command Complete returns 0x12 for the submitted opcode.
-        - The event mask and advertising command family retain their initial values.
-          The subsequent read succeeds.
-    """
+    """A complete H4 command with invalid parameters fails before execution (4.5.1)."""
     host.cmd(
         hci.HCI_Command(parameters, op_code=opcode),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
@@ -178,14 +136,7 @@ def test_invalid_command_parameter_length_returns_command_complete(
     ],
 )
 def test_invalid_command_echoes_the_supplied_handle(host, opcode, identifier):
-    """Command Complete carries the supplied handle after Status (4.5.1).
-
-    Steps:
-        1. Supply only the connection, advertising or sync handle of the command.
-
-    Expected:
-        - Status is 0x12 and the handle octets match the command on the wire.
-    """
+    """Command Complete carries the supplied handle after Status (4.5.1)."""
     result = host.cmd(
         hci.HCI_Command(identifier, op_code=opcode),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
@@ -206,15 +157,7 @@ def test_invalid_command_echoes_the_supplied_handle(host, opcode, identifier):
     ],
 )
 def test_invalid_async_command_only_returns_command_status(host, opcode, parameters):
-    """An asynchronous command rejected at dispatch has no completion event (4.5.1).
-
-    Steps:
-        1. Send an incomplete Disconnect, CIS array, or Extended Create
-           Connection PHY record within a complete H4 frame.
-
-    Expected:
-        - Command Status returns 0x12. No initiation starts or further event arrives.
-    """
+    """An asynchronous command rejected at dispatch has no completion event (4.5.1)."""
     reply = host.cmd_status(
         hci.HCI_Command(parameters, op_code=opcode),
         ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
@@ -225,14 +168,7 @@ def test_invalid_async_command_only_returns_command_status(host, opcode, paramet
 
 
 def test_legacy_advertising_data_ignores_unused_padding(host):
-    """Only the declared octets of a padded legacy field reach the advertiser.
-
-    Steps:
-        1. Send two octets of advertising data with nonzero unused padding.
-
-    Expected:
-        - The Controller stores the two declared octets.
-    """
+    """Only the declared octets of a padded legacy field reach the advertiser."""
     parameters = b'\x02ab' + b'\xff' * 29
     host.cmd(
         hci.HCI_Command(parameters, op_code=hci.HCI_LE_SET_ADVERTISING_DATA_COMMAND)
@@ -241,19 +177,7 @@ def test_legacy_advertising_data_ignores_unused_padding(host):
 
 
 def test_frame_length_mismatch_is_rejected(host):
-    """A command whose H4 length disagrees with its body is rejected.
-
-    Purpose: Verify the Controller raises on a malformed command packet whose
-    declared parameter length does not match the payload, emitting no event.
-
-    Steps:
-        1. Corrupt the length octet of supported synchronous and asynchronous
-           commands, and of an unsupported command.
-        2. Feed each frame directly to ``on_packet``.
-
-    Expected:
-        - ``InvalidPacketError`` is raised and the Host queue stays empty.
-    """
+    """A command whose H4 length disagrees with its body is rejected."""
     for opcode in (
         hci.HCI_RESET_COMMAND,
         hci.HCI_LE_READ_LOCAL_P_256_PUBLIC_KEY_COMMAND,
@@ -267,33 +191,13 @@ def test_frame_length_mismatch_is_rejected(host):
 
 
 def test_event_packet_from_host_is_ignored(host):
-    """An event packet sent by the Host is silently ignored.
-
-    Purpose: Verify the Controller drops an HCI event received from the Host
-    (events flow Controller to Host only), producing nothing back.
-
-    Steps:
-        1. Send a Command Complete event as if from the Host.
-
-    Expected:
-        - The Host queue remains empty.
-    """
+    """An event packet sent by the Host is silently ignored."""
     host.send(hci.HCI_Command_Complete_Event(1, 0, hci.HCI_StatusReturnParameters(0)))
     host.ut_rx_q_is_empty()
 
 
 def test_controller_requires_a_backend():
-    """A Controller cannot be constructed without a backend.
-
-    Purpose: Verify ``Controller`` requires a backend argument, since it has no
-    radio or link to operate without one.
-
-    Steps:
-        1. Construct a Controller with no backend inside an event loop.
-
-    Expected:
-        - ``TypeError`` mentioning 'backend' is raised.
-    """
+    """A Controller cannot be constructed without a backend."""
     import asyncio
 
     async def create():
@@ -304,19 +208,7 @@ def test_controller_requires_a_backend():
 
 
 def test_backend_belongs_to_one_controller():
-    """A backend can be bound to only one Controller.
-
-    Purpose: Verify a ``RadioBackend`` instance may be attached to a single
-    Controller; a second Controller reusing it is rejected.
-
-    Steps:
-        1. Create one Controller with a backend.
-        2. Create a second Controller with the same backend.
-
-    Expected:
-        - The second construction raises ``ValueError`` mentioning 'one
-          Controller'.
-    """
+    """A backend can be bound to only one Controller."""
     import asyncio
 
     backend = RadioBackend(ScriptedRadio())
@@ -349,18 +241,7 @@ def test_radio_trace_formats_packet_only_when_debug_logging_is_enabled(host, cap
 
 
 def test_controller_without_host_sink_drops_events():
-    """With no Host sink the Controller handles commands but emits nothing.
-
-    Purpose: Verify a Controller whose Host sink is ``None`` processes a command
-    without error and produces no outgoing events.
-
-    Steps:
-        1. Build a harness, clear the Controller's host sink.
-        2. Feed a Reset command and drain.
-
-    Expected:
-        - No events are produced.
-    """
+    """With no Host sink the Controller handles commands but emits nothing."""
     harness = HciHarness(unmask=False)
     harness.controller.set_packet_sink(None)
     harness.controller.on_packet(bytes(hci.HCI_Reset_Command()))
@@ -373,17 +254,8 @@ def test_controller_without_host_sink_drops_events():
 # Controller information (7.4, 7.8.2, 7.8.3, 7.8.27, 7.8.46)
 # ---------------------------------------------------------------------------
 def test_read_local_version(host):
-    """Read Local Version returns the Controller's own version fields.
-
-    Purpose: Verify Read Local Version Information reports the Controller's HCI
-    and LMP versions and manufacturer identifier (Vol 4, Part E, 7.4.1).
-
-    Steps:
-        1. Send Read Local Version Information.
-
-    Expected:
-        - The returned HCI/LMP versions and company identifier match the
-          Controller's configuration.
+    """Read Local Version returns the Controller's own version fields (Vol 4, Part E,
+    7.4.1).
     """
     result = host.cmd(hci.HCI_Read_Local_Version_Information_Command())
     config = host.controller.config
@@ -395,20 +267,9 @@ def test_read_local_version(host):
 
 
 def test_read_supported_commands_matches_dispatch(host):
-    """The Supported Commands mask matches the dispatch table.
-
-    Purpose: Verify Read Local Supported Commands sets the bit for every opcode
-    the Controller actually dispatches and leaves clear the bit for an
-    unsupported one (Vol 4, Part E, 7.4.2).
-
-    Steps:
-        1. Read the supported-commands mask.
-        2. Resolve the command class, handler and mask bit for each supported
-           opcode. Inspect one unsupported opcode's bit.
-
-    Expected:
-        - Each supported opcode has a decoder and a dedicated handler. Its defined
-          mask bit is set. The LE CS Read Local Supported Capabilities bit is clear.
+    """Verify Read Local Supported Commands sets the bit for every opcode the Controller
+    actually dispatches and leaves clear the bit for an unsupported one (Vol 4, Part E,
+    7.4.2).
     """
     result = host.cmd(hci.HCI_Read_Local_Supported_Commands_Command())
     mask = int.from_bytes(result.supported_commands, 'little')
@@ -461,16 +322,7 @@ def test_qualification_controller_log_captures_debug_without_cross_write(tmp_pat
 
 
 def test_le_features_advertise_their_required_commands(host):
-    """Implemented LE features advertise their commands (Vol 4, Part E, 3 and 6.27).
-
-    Steps:
-        1. Read All Local Supported Features and Read Local Supported Commands.
-        2. Check the feature bit and the corresponding command bits assigned by Core.
-
-    Expected:
-        - Both CIS roles, Path Loss Monitoring, Subrating, Monitoring Advertisers
-          and Frame Space Update advertise their feature-specific commands.
-    """
+    """Implemented LE features advertise their commands (Vol 4, Part E, 3 and 6.27)."""
     features = int.from_bytes(
         host.cmd(hci.HCI_LE_Read_All_Local_Supported_Features_Command()).le_features,
         'little',
@@ -501,16 +353,8 @@ def test_le_features_advertise_their_required_commands(host):
 
 
 def test_read_local_supported_features_is_le_only(host):
-    """Local Supported Features advertise LE-only, BR/EDR not supported.
-
-    Purpose: Verify Read Local Supported Features reports the LE-supported and
-    BR/EDR-not-supported LMP feature bits (Vol 4, Part E, 7.4.3).
-
-    Steps:
-        1. Read the LMP feature mask.
-
-    Expected:
-        - Both LE_SUPPORTED_CONTROLLER and BR_EDR_NOT_SUPPORTED bits are set.
+    """Local Supported Features advertise LE-only, BR/EDR not supported (Vol 4, Part E,
+    7.4.3).
     """
     result = host.cmd(hci.HCI_Read_Local_Supported_Features_Command())
     features = int.from_bytes(result.lmp_features, 'little')
@@ -519,21 +363,9 @@ def test_read_local_supported_features_is_le_only(host):
 
 
 def test_read_le_features_and_states(host):
-    """LE features and supported states report the expected capabilities.
-
-    Purpose: Verify LE Read Local Supported Features advertises the expected LE
-    feature bits and LE Read Supported States returns a non-empty states mask
-    (Vol 4, Part E, 7.8.3, 7.8.27).
-
-    Steps:
-        1. Read the LE feature mask and check the expected bits.
-        2. Read the supported states.
-
-    Expected:
-        - Encryption, extended/periodic advertising, Periodic Advertising ADI
-          Support, both Periodic Advertising Sync Transfer roles, 2M/Coded PHY
-          and the minimum-used-channels feature are set; the states field is 8
-          octets and not all zero.
+    """Verify LE Read Local Supported Features advertises the expected LE feature bits
+    and LE Read Supported States returns a non-empty states mask (Vol 4, Part E, 7.8.3,
+    7.8.27).
     """
     features = int.from_bytes(
         host.cmd(hci.HCI_LE_Read_Local_Supported_Features_Command()).le_features,
@@ -647,19 +479,8 @@ def test_le_p256_rejects_incorrect_parameter_lengths(host):
 
 
 def test_host_subrating_feature_updates_both_hci_feature_reads(host):
-    """Report the Host's Subrating opt-in in Page 0 and the full FeatureSet.
-
-    Purpose: Keep the Controller capability independent of Host opt-in
-    across both reads and Reset (Vol 4, Part E, 7.8.115; Vol 6, Part B, 4.6.33).
-
-    Steps:
-        1. Read both feature bitmaps at power-on.
-        2. Set Host Support and read both bitmaps again.
-        3. Reset and read both bitmaps.
-
-    Expected:
-        - Both reads always report Controller Subrating support.
-        - Both reads report Host Support only after the successful command.
+    """Keep the Controller capability independent of Host opt-in across both reads and
+    Reset (Vol 4, Part E, 7.8.115; Vol 6, Part B, 4.6.33).
     """
     controller = hci.LeFeatureMask.CONNECTION_SUBRATING
     host_support = hci.LeFeatureMask.CONNECTION_SUBRATING_HOST_SUPPORT
@@ -687,19 +508,8 @@ def test_host_subrating_feature_updates_both_hci_feature_reads(host):
 
 
 def test_buffer_and_data_length_capabilities(host):
-    """LE buffer size and maximum data length report the capability constants.
-
-    Purpose: Verify LE Read Buffer Size and LE Read Maximum Data Length report
-    the Controller's ACL buffer size/count and maximum TX octets/time
-    (Vol 4, Part E, 7.8.2, 7.8.46).
-
-    Steps:
-        1. Read the LE buffer size.
-        2. Read the maximum data length.
-
-    Expected:
-        - The buffer length and count equal the ``ControllerConfig`` defaults; the
-          maximum TX octets/time equal the payload-size and coded-time maxima.
+    """LE buffer size and maximum data length report the capability constants (Vol 4,
+    Part E, 7.8.2, 7.8.46).
     """
     buffers = host.cmd(hci.HCI_LE_Read_Buffer_Size_Command())
     assert buffers.le_acl_data_packet_length == ControllerConfig().acl_packet_length
@@ -712,17 +522,7 @@ def test_buffer_and_data_length_capabilities(host):
 
 
 def test_capabilities_are_per_controller():
-    """Each Controller instance owns its own supported-commands set.
-
-    Purpose: Verify mutating one Controller's supported commands does not affect
-    another's, so capabilities are per instance.
-
-    Steps:
-        1. Build two harnesses and discard LE Rand from the first's commands.
-
-    Expected:
-        - LE Rand is still supported by the second Controller.
-    """
+    """Each Controller instance owns its own supported-commands set."""
     first, second = HciHarness(unmask=False), HciHarness(unmask=False)
     first.controller.supported_commands.discard(hci.HCI_LE_RAND_COMMAND)
     assert hci.HCI_LE_RAND_COMMAND in second.controller.supported_commands
@@ -731,19 +531,9 @@ def test_capabilities_are_per_controller():
 
 
 def test_le_rand_and_encrypt(host):
-    """LE Rand yields fresh values and LE Encrypt matches the spec e() vector.
-
-    Purpose: Verify LE Rand returns distinct 8-octet values and LE Encrypt
-    computes AES-128 e() matching the Core sample data (Vol 4, Part E, 7.8.23,
-    7.8.22; Vol 6, Part C, 1.1).
-
-    Steps:
-        1. Read two random numbers and compare.
-        2. Encrypt the sample plaintext with the sample key.
-
-    Expected:
-        - The two random numbers are 8 octets and differ; the ciphertext equals
-          the spec's expected e() output.
+    """Verify LE Rand returns distinct 8-octet values and LE Encrypt computes AES-128
+    e() matching the Core sample data (Vol 4, Part E, 7.8.23, 7.8.22; Vol 6, Part C,
+    1.1).
     """
     first = host.cmd(hci.HCI_LE_Rand_Command()).random_number
     assert (
@@ -780,36 +570,16 @@ def assert_defaults(harness):
 
 
 def test_power_on_defaults(fresh):
-    """A freshly powered Controller exposes the specified defaults.
-
-    Purpose: Verify a Controller that has received no commands holds the
-    power-on default event masks, advertising, scan and data-length values
-    (Vol 4, Part E, 7.3.1, 7.8.1, 7.8.5, 7.8.10).
-
-    Steps:
-        1. Run ``assert_defaults`` against a fresh harness.
-
-    Expected:
-        - Every default checked by ``assert_defaults`` holds.
+    """A freshly powered Controller exposes the specified defaults (Vol 4, Part E,
+    7.3.1, 7.8.1, 7.8.5, 7.8.10).
     """
     assert_defaults(fresh)
 
 
 def test_reset_restores_defaults_and_drops_all_state(host):
-    """Reset returns the Controller to defaults and discards all state.
-
-    Purpose: Verify HCI Reset clears connections, accept list, advertisers and
-    configured parameters back to power-on defaults and raises no Disconnection
-    Complete (Vol 4, Part E, 7.3.2).
-
-    Steps:
-        1. Establish a connection and set advertising, data length and a filter
-           entry.
-        2. Send Reset.
-
-    Expected:
-        - Defaults hold again; connections, accept list and advertisers are
-          empty; the prior handle is no longer found; the Host queue is empty.
+    """Verify HCI Reset clears connections, accept list, advertisers and configured
+    parameters back to power-on defaults and raises no Disconnection Complete (Vol 4,
+    Part E, 7.3.2).
     """
     connection = host.connection()
     host.cmd(
@@ -830,19 +600,7 @@ def test_reset_restores_defaults_and_drops_all_state(host):
 
 
 def test_reset_replays_seeded_randomness(host):
-    """Reset reseeds randomness so LE Rand replays its first value.
-
-    Purpose: Verify that after Reset the Controller's random source is reseeded,
-    so the first LE Rand value after Reset equals the first value before it,
-    keeping scenarios reproducible.
-
-    Steps:
-        1. Read an LE Rand value.
-        2. Reset and read LE Rand again.
-
-    Expected:
-        - The post-Reset random number equals the first one.
-    """
+    """Reset reseeds randomness so LE Rand replays its first value."""
     first = host.cmd(hci.HCI_LE_Rand_Command()).random_number
     host.cmd(hci.HCI_Reset_Command())
     assert host.cmd(hci.HCI_LE_Rand_Command()).random_number == first
@@ -922,20 +680,9 @@ def test_frame_space_update_event_fields_on_the_wire(host):
 )
 @pytest.mark.parametrize('enabled', [False, True])
 def test_each_event_obeys_its_own_mask(host, event, command, bit, enabled):
-    """Each event is gated by the bit in its own mask register.
-
-    Purpose: Verify an event reaches the Host only when its controlling bit is
-    set in the matching mask (event mask, page 2, or LE mask), and is suppressed
-    otherwise (Vol 4, Part E, 7.3.1, 7.3.69, 7.8.1).
-
-    Steps:
-        1. Build the three mask values, enabling or clearing only the bit under
-           test in the relevant register.
-        2. Apply all three masks and emit the parametrized event.
-
-    Expected:
-        - Exactly one event reaches the Host when the bit is enabled, none when
-          it is cleared, for each event/mask/bit case and both enabled values.
+    """Verify an event reaches the Host only when its controlling bit is set in the
+    matching mask (event mask, page 2, or LE mask), and is suppressed otherwise (Vol 4,
+    Part E, 7.3.1, 7.3.69, 7.8.1).
     """
     masks = {'event': ALL, 'page2': ALL, 'le': ALL}
     masks[command] = (1 << bit) if enabled else ALL & ~(1 << bit)
@@ -951,18 +698,9 @@ def test_each_event_obeys_its_own_mask(host, event, command, bit, enabled):
 
 
 def test_completed_packets_ignore_every_mask(host):
-    """Number Of Completed Packets is never gated by any mask.
-
-    Purpose: Verify the Number Of Completed Packets event is delivered even when
-    all event masks are cleared, because flow-control events are not maskable
-    (Vol 4, Part E, 7.7.19).
-
-    Steps:
-        1. Clear the event mask, page 2 mask and LE mask.
-        2. Emit a Number Of Completed Packets event.
-
-    Expected:
-        - The event still reaches the Host.
+    """Verify the Number Of Completed Packets event is delivered even when all event
+    masks are cleared, because flow-control events are not maskable (Vol 4, Part E,
+    7.7.19).
     """
     for command in (
         hci.HCI_Set_Event_Mask_Command(bytes(8)),
@@ -975,18 +713,8 @@ def test_completed_packets_ignore_every_mask(host):
 
 
 def test_default_le_mask_hides_enhanced_and_extended_events(fresh):
-    """The default LE mask hides enhanced events, using legacy Connection Complete.
-
-    Purpose: Verify the power-on LE mask (bits 0-4 only) suppresses the Enhanced
-    Connection Complete event, so a new connection is reported with the legacy
-    event (Vol 4, Part E, 7.8.1).
-
-    Steps:
-        1. On a fresh harness establish a connection and drain events.
-
-    Expected:
-        - A valid handle is assigned and no Enhanced Connection Complete event
-          was delivered.
+    """The default LE mask hides enhanced events, using legacy Connection Complete (Vol
+    4, Part E, 7.8.1).
     """
     connection = fresh.connection()
     fresh._drain()
@@ -1016,21 +744,9 @@ def extended_parameters():
 
 @pytest.mark.parametrize('first', ['legacy', 'extended'])
 def test_first_family_locks_the_other_until_reset(host, first):
-    """The first advertising family used locks out the other until Reset.
-
-    Purpose: Verify that once legacy or extended advertising commands are used,
-    the other family (and its family-specific reads) is disallowed until Reset
-    clears the choice (Vol 4, Part E, 3.1.1).
-
-    Steps:
-        1. Use the parametrized first family's parameters command.
-        2. Attempt the other family's parameters and a family read.
-        3. Reset and use the previously locked family.
-
-    Expected:
-        - The other family's command is COMMAND_DISALLOWED; the legacy Tx-power
-          read is allowed only after legacy and disallowed after extended; after
-          Reset the formerly locked family succeeds.
+    """Verify that once legacy or extended advertising commands are used, the other
+    family (and its family-specific reads) is disallowed until Reset clears the choice
+    (Vol 4, Part E, 3.1.1).
     """
     legacy, extended = legacy_parameters(), extended_parameters()
     if first == 'legacy':
@@ -1049,18 +765,8 @@ def test_first_family_locks_the_other_until_reset(host, first):
 
 
 def test_async_command_of_the_other_family_gets_command_status(host):
-    """An async command of the locked-out family is refused by Command Status.
-
-    Purpose: Verify that after extended advertising is chosen, a legacy-family
-    async command (Create Connection) is refused with Command Status
-    COMMAND_DISALLOWED (Vol 4, Part E, 3.1.1).
-
-    Steps:
-        1. Use extended advertising parameters.
-        2. Send legacy Create Connection.
-
-    Expected:
-        - Create Connection returns Command Status COMMAND_DISALLOWED.
+    """An async command of the locked-out family is refused by Command Status (Vol 4,
+    Part E, 3.1.1).
     """
     host.cmd(extended_parameters())
     from tests.hci_commands import create_connection
@@ -1069,18 +775,8 @@ def test_async_command_of_the_other_family_gets_command_status(host):
 
 
 def test_family_neutral_commands_are_always_allowed(host):
-    """Family-neutral commands remain allowed after a family is chosen.
-
-    Purpose: Verify commands that belong to neither advertising family (filter
-    list edits, random address) stay allowed after extended advertising is
-    selected (Vol 4, Part E, 3.1.1).
-
-    Steps:
-        1. Use extended advertising parameters.
-        2. Send Add Device To Filter Accept List and Set Random Address.
-
-    Expected:
-        - Both family-neutral commands succeed.
+    """Family-neutral commands remain allowed after a family is chosen (Vol 4, Part E,
+    3.1.1).
     """
     host.cmd(extended_parameters())
     host.cmd(hci.HCI_LE_Add_Device_To_Filter_Accept_List_Command(0, IUT_ADDRESS))
@@ -1088,21 +784,8 @@ def test_family_neutral_commands_are_always_allowed(host):
 
 
 def test_set_random_address_is_disallowed_while_initiating(host):
-    """Set Random Address is refused while an initiation is pending.
-
-    Purpose: Verify Set Random Address is disallowed while Create Connection is
-    in progress and allowed again once the initiation is cancelled (Vol 4,
-    Part E, 7.8.4).
-
-    Steps:
-        1. Start Create Connection.
-        2. Attempt Set Random Address, then cancel the initiation and consume
-           its Enhanced Connection Complete.
-        3. Set Random Address again.
-
-    Expected:
-        - The first Set Random Address is COMMAND_DISALLOWED and the address is
-          unchanged; after cancel the second succeeds and the address updates.
+    """Set Random Address is refused while an initiation is pending (Vol 4, Part E,
+    7.8.4).
     """
     from tests.hci_commands import create_connection
 
@@ -1120,15 +803,7 @@ def test_set_random_address_is_disallowed_while_initiating(host):
 
 
 def test_active_scanning_uses_the_random_address_set_by_the_host(fresh):
-    """Active scanning with a random own address uses LE Set Random Address's.
-
-    Steps:
-        1. Set a random address with LE Set Random Address.
-        2. Set active scan parameters with a random own address and enable.
-
-    Expected:
-        - The Controller, the LL and the scan share that random address.
-    """
+    """Active scanning with a random own address uses LE Set Random Address's."""
     random = hci.Address('C0:F1:F2:F3:F4:09')
     fresh.cmd(hci.HCI_LE_Set_Random_Address_Command(random))
     fresh.cmd(hci.HCI_LE_Set_Scan_Parameters_Command(1, 16, 16, 1, 0))

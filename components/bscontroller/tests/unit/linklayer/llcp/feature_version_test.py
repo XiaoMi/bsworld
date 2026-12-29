@@ -66,19 +66,8 @@ def local_page_zero(dut):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', ROLES)
 def test_extended_feature_wrong_page_keeps_exchange(iut, role):
-    """A wrong-page response leaves the sent exchange available for its real response.
-
-    Purpose: Preserve LLCP response ownership when ignoring a mismatched page
-    (Core Vol 6, Part B, 5.1.4.3).
-
-    Steps:
-        1. Start Read All Remote Features and exchange legacy page 0.
-        2. Receive the IUT's page-1 request, then send a page-2 response.
-        3. Send the matching page-1 response through the same LLCP/ARQ path.
-
-    Expected:
-        The wrong page generates no Host completion or outgoing rejection.
-        The matching page completes successfully with exactly the supplied data.
+    """Preserve LLCP response ownership when ignoring a mismatched page (Core Vol 6,
+    Part B, 5.1.4.3).
     """
     dut = iut(role)
     dut.host_start('read_remote_features', pages=1)
@@ -102,23 +91,10 @@ def test_extended_feature_wrong_page_keeps_exchange(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_loc(iut, role):
-    """Local Feature Exchange completes and a repeat is served from the cache.
-
-    Purpose: Verify that a Host-initiated Feature Exchange sends the role's
-    request carrying the local features, reports the peer features to the Host,
-    and answers a second request from the cache without new air traffic
-    (Vol 6, Part B, 5.1.4), for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Features.
-        2. Lower Tester receives the role's FEATURE_REQ with local features.
-        3. Lower Tester answers with LL_FEATURE_RSP carrying PEER_FEATURES.
-        4. Upper Tester starts Read Remote Features again.
-
-    Expected:
-        - Host gets LE Read Remote Features Complete (SUCCESS, peer features).
-        - No further Host notification and no procedure timer remains.
-        - The second request completes from the cache with no PDU on air.
+    """Verify that a Host-initiated Feature Exchange sends the role's request carrying
+    the local features, reports the peer features to the Host, and answers a second
+    request from the cache without new air traffic (Vol 6, Part B, 5.1.4), for both
+    roles.
     """
     dut = iut(role)
     dut.host_start('read_remote_features')
@@ -142,19 +118,7 @@ def test_feature_loc(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_loc_busy(iut, role):
-    """A second Feature Exchange while one is outstanding is disallowed.
-
-    Purpose: Verify that the Host cannot start a second Feature Exchange while a
-    request is still pending, for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Features.
-        2. Upper Tester starts Read Remote Features again before completion.
-
-    Expected:
-        - The second admission returns Command Disallowed.
-        - Only one request PDU is queued.
-    """
+    """A second Feature Exchange while one is outstanding is disallowed."""
     dut = iut(role)
     dut.host_start('read_remote_features')
     dut.host_start('read_remote_features', status=ErrorCode.COMMAND_DISALLOWED_ERROR)
@@ -172,22 +136,9 @@ def test_feature_loc_busy(iut, role):
 )
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_loc_refused(iut, role, response, status):
-    """A refused local Feature Exchange completes with the refusal's status.
-
-    Purpose: Verify that each refusal of the role's FEATURE_REQ completes the
-    procedure with the matching status and never answers an UNKNOWN_RSP with
-    another UNKNOWN_RSP, for each refusal kind (unknown, reject, reject-ext) and
-    both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Features.
-        2. Lower Tester receives the role's request.
-        3. Lower Tester replies with UNKNOWN_RSP, REJECT_IND or REJECT_EXT_IND.
-
-    Expected:
-        - Host gets Read Remote Features Complete with the expected status.
-        - No further Host notification and nothing is queued for the air.
-        - The feature request state is cleared.
+    """Verify that each refusal of the role's FEATURE_REQ completes the procedure with
+    the matching status and never answers an UNKNOWN_RSP with another UNKNOWN_RSP, for
+    each refusal kind (unknown, reject, reject-ext) and both roles.
     """
     dut = iut(role)
     opcode = request_opcode(role)
@@ -210,22 +161,7 @@ def test_feature_loc_refused(iut, role, response, status):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_loc_timeout(iut, role):
-    """A response timeout completes the exchange, then disconnects, exactly once.
-
-    Purpose: Verify that when the peer acknowledges the request but never
-    answers, the procedure timer (T_PRT) expiry reports the completion with the
-    timeout status before the disconnection, each exactly once, for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Features.
-        2. Lower Tester acknowledges the request but sends no response.
-        3. Advance time to just before, then past, the procedure deadline.
-
-    Expected:
-        - No timeout fires one microsecond early; it fires at the deadline.
-        - Host gets Read Remote Features Complete (response timeout) first.
-        - Host then gets Disconnection Complete (response timeout); nothing else.
-    """
+    """A response timeout completes the exchange, then disconnects, exactly once."""
     dut = iut(role)
     dut.host_start('read_remote_features')
     dut.event_prepare()
@@ -242,21 +178,7 @@ def test_feature_loc_timeout(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_loc_disconnect(iut, role):
-    """A disconnection during the exchange completes it then disconnects.
-
-    Purpose: Verify that completing the connection while a Feature Exchange is
-    outstanding reports the pending completion with the disconnect reason before
-    the disconnection event, for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Features.
-        2. The connection completes with connection-timeout.
-
-    Expected:
-        - Host gets Read Remote Features Complete (connection timeout).
-        - Host then gets Disconnection Complete (connection timeout).
-        - No further Host notification.
-    """
+    """A disconnection during the exchange completes it then disconnects."""
     dut = iut(role)
     dut.host_start('read_remote_features')
     dut.connection.complete(ErrorCode.CONNECTION_TIMEOUT_ERROR)
@@ -267,22 +189,7 @@ def test_feature_loc_disconnect(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_loc_wrong_length_response_is_unknown(iut, role):
-    """A wrong-length FEATURE_RSP is answered with UNKNOWN_RSP.
-
-    Purpose: Verify that a FEATURE_RSP whose payload is the wrong length is not
-    accepted as the answer; the IUT emits LL_UNKNOWN_RSP and keeps the request
-    outstanding, for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Features.
-        2. Lower Tester receives the role's request.
-        3. Lower Tester sends a FEATURE_RSP with a 4-octet body.
-
-    Expected:
-        - The IUT transmits UNKNOWN_RSP(LL_FEATURE_RSP).
-        - The feature request is still pending.
-        - No Host notification is produced.
-    """
+    """A wrong-length FEATURE_RSP is answered with UNKNOWN_RSP."""
     dut = iut(role)
     dut.host_start('read_remote_features')
     dut.event_prepare()
@@ -296,21 +203,7 @@ def test_feature_loc_wrong_length_response_is_unknown(iut, role):
 
 
 def test_feature_loc_after_peer_already_exchanged(central):
-    """A Host request after a peer exchange is served from the cache.
-
-    Purpose: Verify that once the peer's own Feature Exchange has populated the
-    cache, a later Host-initiated request completes from that cache without a new
-    request on air.
-
-    Steps:
-        1. Lower Tester sends LL_PERIPHERAL_FEATURE_REQ with PEER_FEATURES.
-        2. The Central answers with LL_FEATURE_RSP and the peer acknowledges.
-        3. Upper Tester starts Read Remote Features.
-
-    Expected:
-        - Host gets Read Remote Features Complete (SUCCESS) with peer features.
-        - No request PDU is queued for the air.
-    """
+    """A Host request after a peer exchange is served from the cache."""
     central.event_prepare()
     central.lt_tx(feature(Opcode.LL_PERIPHERAL_FEATURE_REQ, PEER_FEATURES))
     central.event_done()
@@ -329,22 +222,10 @@ def test_feature_loc_after_peer_already_exchanged(central):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_rem(iut, role):
-    """A peer Feature Exchange is answered with the role-correct intersection.
-
-    Purpose: Verify that a peer-initiated request is answered with a FEATURE_RSP
-    whose octet 0 is the intersection of local and peer features while higher
-    octets stay local, and that the full peer feature set is cached
-    (Vol 6, Part B, 5.1.4.1, 5.1.4.2), for both roles.
-
-    Steps:
-        1. Lower Tester sends the request legal for its own role, with features
-           that set bits in a higher octet.
-        2. Lower Tester receives the IUT's LL_FEATURE_RSP and acknowledges.
-
-    Expected:
-        - Response octet 0 equals local AND peer AND 0xFF.
-        - Response octets 1 through 7 equal the local page-zero feature octets.
-        - The connection caches the full peer features, nothing reaches the Host.
+    """Verify that a peer-initiated request is answered with a FEATURE_RSP whose octet 0
+    is the intersection of local and peer features while higher octets stay local, and
+    that the full peer feature set is cached (Vol 6, Part B, 5.1.4.1, 5.1.4.2), for both
+    roles.
     """
     dut = iut(role)
     # The peer sends the request that is legal for its own role.
@@ -368,19 +249,7 @@ def test_feature_rem(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_rem_wrong_role_request_is_unknown(iut, role):
-    """A request opcode illegal for the peer's role is answered UNKNOWN_RSP.
-
-    Purpose: Verify that a feature request carrying the opcode reserved for the
-    IUT's own role (and thus illegal from the peer) is rejected with
-    UNKNOWN_RSP and does not cache any peer features, for both roles.
-
-    Steps:
-        1. Lower Tester sends the request opcode that belongs to the IUT's role.
-
-    Expected:
-        - The IUT transmits UNKNOWN_RSP for that opcode.
-        - No peer features are cached.
-    """
+    """A request opcode illegal for the peer's role is answered UNKNOWN_RSP."""
     dut = iut(role)
     opcode = request_opcode(role)
     dut.event_prepare()
@@ -393,20 +262,7 @@ def test_feature_rem_wrong_role_request_is_unknown(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_unsolicited_response_is_cached_silently(iut, role):
-    """An unsolicited FEATURE_RSP is cached without any reply or Host event.
-
-    Purpose: Verify that a FEATURE_RSP that answers no outstanding request is
-    accepted silently: the peer features are cached, the Host is not notified
-    and nothing is sent back, for both roles.
-
-    Steps:
-        1. Lower Tester sends LL_FEATURE_RSP with PEER_FEATURES.
-        2. Run one idle connection event.
-
-    Expected:
-        - No Host notification is produced.
-        - The connection caches PEER_FEATURES.
-    """
+    """An unsolicited FEATURE_RSP is cached without any reply or Host event."""
     dut = iut(role)
     dut.event_prepare()
     dut.lt_tx(feature(Opcode.LL_FEATURE_RSP, PEER_FEATURES))
@@ -418,22 +274,9 @@ def test_feature_unsolicited_response_is_cached_silently(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_feature_collision_loc_and_rem(iut, role):
-    """A colliding peer request does not short-circuit the local exchange.
-
-    Purpose: Verify that when the peer's own feature request collides with the
-    IUT's outstanding one, the IUT answers the peer first yet still keeps and
-    completes its own request on the following event, for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Features.
-        2. Lower Tester sends its own request (without acknowledging ours).
-        3. Lower Tester receives the IUT's FEATURE_RSP and acknowledges.
-        4. Lower Tester receives the IUT's own request and answers it.
-
-    Expected:
-        - The response is prioritized ahead of our queued request.
-        - Our feature request stays outstanding until its own answer arrives.
-        - Host finally gets Read Remote Features Complete (SUCCESS), nothing else.
+    """Verify that when the peer's own feature request collides with the IUT's
+    outstanding one, the IUT answers the peer first yet still keeps and completes its
+    own request on the following event, for both roles.
     """
     dut = iut(role)
     dut.host_start('read_remote_features')
@@ -471,22 +314,9 @@ def configure_version(dut):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_version_loc(iut, role):
-    """Local Version Exchange reports the peer version, then uses the cache.
-
-    Purpose: Verify that a Host-initiated Version Exchange sends the local
-    VERSION_IND once, reports the peer's version tuple, refuses a concurrent
-    second request, and later answers from the cache (Vol 6, Part B, 5.1.5), for
-    both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Version Information (twice).
-        2. Lower Tester receives the IUT's VERSION_IND and replies with its own.
-        3. Run an idle event, then Upper Tester requests the version again.
-
-    Expected:
-        - The concurrent second admission returns Command Disallowed.
-        - Host gets Read Remote Version Complete (SUCCESS) with the peer tuple.
-        - The repeat completes from the cache with no VERSION_IND on air.
+    """Verify that a Host-initiated Version Exchange sends the local VERSION_IND once,
+    reports the peer's version tuple, refuses a concurrent second request, and later
+    answers from the cache (Vol 6, Part B, 5.1.5), for both roles.
     """
     dut = iut(role)
     local = configure_version(dut)
@@ -510,21 +340,9 @@ def test_version_loc(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_version_rem(iut, role):
-    """A peer Version Exchange is answered once and never reported to the Host.
-
-    Purpose: Verify that a peer-initiated VERSION_IND is answered with exactly
-    one local VERSION_IND, is not reported to the Host, and that a repeated peer
-    indication is ignored while the first tuple is kept, for both roles.
-
-    Steps:
-        1. Lower Tester sends VERSION_IND (9, 1, 1).
-        2. Lower Tester receives the IUT's VERSION_IND and acknowledges.
-        3. Lower Tester sends a second VERSION_IND and an idle event runs.
-
-    Expected:
-        - No Host notification is produced for either indication.
-        - The cached peer version stays (9, 1, 1).
-        - No local exchange is tracked as awaiting an answer.
+    """Verify that a peer-initiated VERSION_IND is answered with exactly one local
+    VERSION_IND, is not reported to the Host, and that a repeated peer indication is
+    ignored while the first tuple is kept, for both roles.
     """
     dut = iut(role)
     local = configure_version(dut)
@@ -549,24 +367,7 @@ def test_version_rem(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_version_collision_loc_and_rem(iut, role):
-    """A single local VERSION_IND answers a collision in both directions.
-
-    Purpose: Verify that when the peer's indication arrives before the IUT sends
-    its own, the Host's request is completed from the peer tuple and the single
-    local VERSION_IND serves both directions, for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Version Information.
-        2. Lower Tester sends VERSION_IND (9, 2, 3) before the IUT transmits.
-        3. Lower Tester receives the IUT's one VERSION_IND and acknowledges.
-        4. Run one idle event.
-
-    Expected:
-        - Host gets Read Remote Version Complete (SUCCESS) with manufacturer 2,
-          subversion 3.
-        - Only one VERSION_IND is transmitted.
-        - No further Host notification.
-    """
+    """A single local VERSION_IND answers a collision in both directions."""
     dut = iut(role)
     configure_version(dut)
     dut.host_start('read_remote_version')
@@ -584,21 +385,7 @@ def test_version_collision_loc_and_rem(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_version_loc_timeout(iut, role):
-    """A Version Exchange response timeout completes then disconnects.
-
-    Purpose: Verify that when the peer acknowledges the VERSION_IND but never
-    answers, the procedure timer expiry reports the completion with the timeout
-    status before the disconnection, for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Version Information.
-        2. Lower Tester acknowledges the VERSION_IND but sends no reply.
-        3. Expire the procedure timer.
-
-    Expected:
-        - Host gets Read Remote Version Complete (response timeout).
-        - Host then gets Disconnection Complete (response timeout); nothing else.
-    """
+    """A Version Exchange response timeout completes then disconnects."""
     dut = iut(role)
     dut.host_start('read_remote_version')
     dut.event_prepare()
@@ -613,20 +400,7 @@ def test_version_loc_timeout(iut, role):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_version_loc_disconnect_reports_only_disconnection(iut, role):
-    """A disconnection during a Version Exchange reports only the disconnection.
-
-    Purpose: Verify that completing the connection while a local Version
-    Exchange is outstanding reports only the disconnection (version read has no
-    Command Complete carrying a failure) and clears the request, for both roles.
-
-    Steps:
-        1. Upper Tester starts Read Remote Version Information.
-        2. The connection completes with connection-timeout.
-
-    Expected:
-        - Host gets Disconnection Complete (connection timeout) and nothing else.
-        - The version request state is cleared.
-    """
+    """A disconnection during a Version Exchange reports only the disconnection."""
     dut = iut(role)
     dut.host_start('read_remote_version')
     dut.connection.complete(ErrorCode.CONNECTION_TIMEOUT_ERROR)
@@ -652,19 +426,7 @@ def test_version_timer_starts_after_feature_exchange(central):
 
 @pytest.mark.parametrize('role', ROLES)
 def test_version_wrong_length_is_unknown(iut, role):
-    """A wrong-length VERSION_IND is answered with UNKNOWN_RSP.
-
-    Purpose: Verify that a VERSION_IND whose payload is the wrong length is
-    rejected with UNKNOWN_RSP and caches no peer version, for both roles.
-
-    Steps:
-        1. Lower Tester sends VERSION_IND with a truncated (1-octet) body.
-        2. Lower Tester receives the IUT's response.
-
-    Expected:
-        - The IUT transmits UNKNOWN_RSP(LL_VERSION_IND).
-        - No peer version is cached.
-    """
+    """A wrong-length VERSION_IND is answered with UNKNOWN_RSP."""
     dut = iut(role)
     dut.event_prepare()
     dut.lt_tx(bytes([Opcode.LL_VERSION_IND, 9]))
@@ -676,20 +438,7 @@ def test_version_wrong_length_is_unknown(iut, role):
 
 @pytest.mark.parametrize('operation', ['features', 'version'])
 def test_cached_completion_follows_command_status(central, operation):
-    """A cached read completes right after its Command Status.
-
-    Purpose: Verify that when the value is already cached, the raw HCI read
-    command yields Command Status (SUCCESS) immediately followed by the matching
-    completion event, for both the features and the version read.
-
-    Steps:
-        1. Pre-populate the cache (peer features, or peer version).
-        2. Send the raw Read Remote Features / Version command over HCI.
-
-    Expected:
-        - The first event is Command Status with SUCCESS.
-        - The second event is the operation's completion event.
-    """
+    """A cached read completes right after its Command Status."""
     if operation == 'features':
         central.set_peer_features(0)
         command = hci.HCI_LE_Read_Remote_Features_Command(central.handle)
@@ -706,18 +455,7 @@ def test_cached_completion_follows_command_status(central, operation):
 
 @pytest.mark.parametrize('method', ['read_remote_features', 'read_remote_version'])
 def test_unknown_handle(central, method):
-    """A remote features or version read on an unknown handle is refused.
-
-    Purpose: Verify that requesting either exchange for a connection handle that
-    does not exist fails with Unknown Connection Identifier, for both the
-    features and the version entry point.
-
-    Steps:
-        1. Call the read method with handle 0x0EFF.
-
-    Expected:
-        - The status is Unknown Connection Identifier.
-    """
+    """A remote features or version read on an unknown handle is refused."""
     status = getattr(central.controller.le_procedures.ll.connections, method)(0x0EFF)
     assert status == ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
 
@@ -725,22 +463,9 @@ def test_unknown_handle(central, method):
 @pytest.mark.parametrize('role', ROLES)
 @pytest.mark.parametrize('local', [True, False])
 def test_hci_only_features_are_never_sent_in_acl_exchange(iut, role, local):
-    """Page-zero features marked Send to Peer = N stay clear on the air.
-
-    Purpose: Verify that feature bits 27, 42 and 48, which have Send to Peer
-    = N, stay zero in both the initiating request and the LL_FEATURE_RSP,
-    for both roles (Vol 6, Part B, Table 4.9).
-
-    Steps:
-        1. Set the three page-zero HCI-only bits in the IUT's local features.
-        2. Either Upper Tester starts a local Feature Exchange, or Lower Tester
-           sends the peer role's feature request with an empty feature set.
-        3. Lower Tester receives the IUT's request or LL_FEATURE_RSP.
-
-    Expected:
-        - None of bits 27, 42 or 48 is set in the sent FeatureSet.
-        - A request carries the remaining local features; a response also
-          clears the first octet, which reflects the peer's empty set.
+    """Verify that feature bits 27, 42 and 48, which have Send to Peer = N, stay zero in
+    both the initiating request and the LL_FEATURE_RSP, for both roles (Vol 6, Part B,
+    Table 4.9).
     """
     dut = iut(role)
     excluded = HCI_ONLY_PAGE_ZERO_FEATURES

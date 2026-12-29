@@ -44,12 +44,7 @@ def initiating_window(iut):
 
 
 def test_cancel_just_before_connect_ind_sends_nothing(iut):
-    """Create Connection Cancel before CONNECT_IND keeps it off air (7.8.13).
-
-    Expected:
-        - The cancel succeeds and reports Unknown Connection Identifier.
-        - No CONNECT_IND is sent and no connection exists.
-    """
+    """Create Connection Cancel before CONNECT_IND keeps it off air (7.8.13)."""
     create_connection(iut)
     iut.lt_tx(adv_ind())
     with iut.pause_radio(initiating_window(iut), 'transmit'):
@@ -61,12 +56,7 @@ def test_cancel_just_before_connect_ind_sends_nothing(iut):
 
 
 def test_cancel_just_before_aux_connect_req_sends_nothing(iut):
-    """Create Connection Cancel before AUX_CONNECT_REQ keeps it off air.
-
-    Expected:
-        - The cancel succeeds and reports Unknown Connection Identifier.
-        - No AUX_CONNECT_REQ is sent and no connection exists.
-    """
+    """Create Connection Cancel before AUX_CONNECT_REQ keeps it off air."""
     create_extended_connection(iut)
     mode = AdvertisingMode.CONNECTABLE
     send_event(iut, primary(mode), auxiliary(mode=mode))
@@ -79,14 +69,8 @@ def test_cancel_just_before_aux_connect_req_sends_nothing(iut):
 
 
 def test_cancel_while_aux_connect_rsp_is_due_cannot_stop_it(iut):
-    """A sent AUX_CONNECT_REQ commits the initiation until its response.
-
-    The advertiser that answers becomes the Peripheral, so the Controller
-    cannot report a successful cancel (Vol 4, Part E, 7.8.13).
-
-    Expected:
-        - The cancel fails with Command Disallowed.
-        - The response creates the Central connection, as the Host learns.
+    """After AUX_CONNECT_REQ the initiator must await its response (Vol 4, Part E,
+    7.8.13).
     """
     create_extended_connection(iut)
     mode = AdvertisingMode.CONNECTABLE
@@ -103,11 +87,7 @@ def test_cancel_while_aux_connect_rsp_is_due_cannot_stop_it(iut):
 
 
 def test_disable_just_before_aux_adv_ind_sends_nothing(iut):
-    """Disabling a set between ADV_EXT_IND and AUX_ADV_IND ends the event.
-
-    Expected:
-        - Only the ADV_EXT_IND is on air; no AUX_ADV_IND follows the disable.
-    """
+    """Disabling a set between ADV_EXT_IND and AUX_ADV_IND ends the event."""
     configure_extended(iut, data=b'data', primary_advertising_channel_map=1)
     enable_extended(iut)
     event = iut.link.advance_to_us(iut.now_us + 1)
@@ -117,11 +97,7 @@ def test_disable_just_before_aux_adv_ind_sends_nothing(iut):
 
 
 def test_disable_just_before_scan_req_sends_nothing(iut):
-    """Disabling active scanning after an ADV_IND keeps SCAN_REQ off air.
-
-    Expected:
-        - No SCAN_REQ follows the disable.
-    """
+    """Disabling active scanning after an ADV_IND keeps SCAN_REQ off air."""
     scan_legacy(iut, active=True)
     iut.lt_tx(adv_ind())
     window = scan_window(iut.link, iut.link.scan, iut.now_us + WINDOW_US)

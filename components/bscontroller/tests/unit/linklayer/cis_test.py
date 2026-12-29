@@ -533,18 +533,7 @@ def test_cancel_pending_cis(connection, controller, pending_cis, request_sent):
 def test_cis_termination_waits_for_local_procedure(
     connection, controller, pending_cis, established
 ):
-    """Queue CIS Termination after the current local procedure (Core 6.B.5, 5.1.16).
-
-    Steps:
-        1. Create the CIS and acknowledge LL_CIS_IND. Leave CIS Creation pending,
-           or complete it and start a PHY Update that waits for a response.
-        2. Request termination. Complete the outstanding procedure.
-        3. Observe LL_CIS_TERMINATE_IND. Request the peer's version before ACK.
-
-    Expected:
-        CIS radio activity stops when the termination PDU is queued. Version
-        Exchange and Disconnection Complete wait for the Link Layer ACK.
-    """
+    """Queue CIS Termination after the current local procedure (Core 6.B.5, 5.1.16)."""
     manager, handle = pending_cis
     llcp = connection.llcp
     queue = connection.event.queue

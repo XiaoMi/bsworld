@@ -16,16 +16,7 @@ _PDU_AND_CRC = bytes.fromhex('01 00 AA BB CC')
 
 
 def test_ellisys_preserves_legacy_time_order_and_payload():
-    """Check the legacy text header, ordering, PHY metadata, and packet bytes.
-
-    Purpose: Keep output compatible with traces converted from BabbleSim TX CSV.
-    Steps:
-        1. Supply unsorted records with a time tie, duplicates, and Coded PHY.
-        2. Serialize them to a text stream.
-    Expected:
-        - Output uses nanoseconds, physical RF channels and uppercase hex.
-        - Tied records sort by their full text and duplicates are preserved.
-    """
+    """Keep output compatible with traces converted from BabbleSim TX CSV."""
     repeated = AirPacket(100, 37, _ADV_AA, Phy.LE_1M, 0, _PDU_AND_CRC)
     packets = [
         AirPacket(100, 38, 0xBBBBBBBB, Phy.LE_2M, 0, _PDU_AND_CRC),
@@ -77,17 +68,7 @@ def _read_block(stream: BytesIO, block_type: int) -> bytes:
 def test_pcapng_writes_ble_pseudo_header_and_direction(
     phy, coding, rssi, crc_valid, flags, ci, signal_dbm, direction
 ):
-    """Check the PCAPNG block headers and per-packet LE radio metadata.
-
-    Purpose: Preserve the selected PHY and the receiver's frame observations.
-    Steps:
-        1. Write a packet at a timestamp exceeding the low 32 bits.
-        2. Decode the section, interface and packet blocks from the stream.
-    Expected:
-        - The interface uses link type 256 with microsecond timestamps.
-        - Each packet has a PHY and direction, with optional RSSI and CRC
-          flags and an extra coding indicator octet for LE Coded.
-    """
+    """Preserve the selected PHY and the receiver's frame observations."""
     output = BytesIO()
     writer = PcapngWriter(output)
     writer.write(
@@ -139,16 +120,7 @@ def _pcapng_timestamp(output: BytesIO) -> int:
 
 @pytest.mark.parametrize('unix_us', [0, 1_797_039_000_000_000])
 def test_pcapng_applies_start_time_and_ellisys_uses_elapsed_time(unix_us):
-    """PCAPNG uses absolute time and Ellisys uses elapsed simulation time.
-
-    Purpose: Keep Ellisys compatible with existing simulation traces.
-    Steps:
-        1. Supply a start timestamp to the PCAPNG writer.
-        2. Write one packet at 1500 us to PCAPNG and to Ellisys.
-    Expected:
-        - PCAPNG holds microseconds since the Unix epoch.
-        - Ellisys holds nanoseconds since simulation time zero for either start.
-    """
+    """PCAPNG uses absolute time and Ellisys uses elapsed simulation time."""
     packet = AirPacket(1500, 37, _ADV_AA, Phy.LE_1M, 0, _PDU_AND_CRC)
     pcapng = BytesIO()
     ellisys = StringIO()

@@ -67,19 +67,7 @@ STATES = {
 
 @pytest.mark.parametrize('bit', sorted(STATES), ids=lambda bit: f'bit-{bit}')
 def test_advertised_legacy_states_share_the_radio(iut, bit):
-    """Check each advertised role through its HCI or over-the-air behavior.
-
-    Steps:
-        1. Read LE Supported States. Prepare an existing ACL for combinations
-           with a Central or Peripheral, then enable the indicated legacy roles.
-        2. Answer an ACL event, send a scannable advertisement and a connectable
-           advertisement for the enabled roles. Use separate peer addresses.
-
-    Expected:
-        The ACL exchanges a data-channel PDU, the advertiser sends its configured
-        PDU, and the scanner reports the peer or its active scan response.
-        The initiator sends CONNECT_IND to its selected advertiser.
-    """
+    """Check each advertised role through its HCI or over-the-air behavior."""
     kind, roles = STATES[bit]
     states = iut.ut(hci.HCI_LE_Read_Supported_States_Command()).le_states
     assert int.from_bytes(states, 'little') == sum(1 << state for state in STATES)

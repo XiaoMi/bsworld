@@ -66,19 +66,8 @@ ASYNC_COMMANDS = [
 
 @pytest.mark.parametrize('command', SYNC_COMMANDS, ids=lambda c: type(c).__name__)
 def test_sync_command_with_unknown_handle(host, command):
-    """A sync connection command with an unknown handle is refused.
-
-    Purpose: Verify every synchronous connection-scoped command answers Command
-    Complete with Unknown Connection Identifier when the handle is not known,
-    echoing the handle on the wire where present (Vol 1, Part F, 2.2).
-
-    Steps:
-        1. Establish one connection so a valid handle exists.
-        2. Send the parametrized sync command carrying the unknown handle.
-
-    Expected:
-        - The command returns UNKNOWN_CONNECTION_IDENTIFIER; where the reply has
-          a handle, it echoes the unknown handle; the Host queue is empty.
+    """A sync connection command with an unknown handle is refused (Vol 1,
+    Part F, 2.2).
     """
     host.connection()
     result = host.cmd(command, UNKNOWN)
@@ -89,19 +78,8 @@ def test_sync_command_with_unknown_handle(host, command):
 
 @pytest.mark.parametrize('command', ASYNC_COMMANDS, ids=lambda c: type(c).__name__)
 def test_async_command_with_unknown_handle(host, command):
-    """An async connection command with an unknown handle is refused.
-
-    Purpose: Verify every asynchronous connection-scoped command answers Command
-    Status with Unknown Connection Identifier for an unknown handle and starts
-    no procedure (Vol 1, Part F, 2.2).
-
-    Steps:
-        1. Establish one connection so a valid handle exists.
-        2. Send the parametrized async command carrying the unknown handle.
-
-    Expected:
-        - Command Status is UNKNOWN_CONNECTION_IDENTIFIER and the Host queue is
-          empty.
+    """An async connection command with an unknown handle is refused (Vol 1, Part F,
+    2.2).
     """
     host.connection()
     host.cmd_status(command, UNKNOWN)
@@ -109,20 +87,7 @@ def test_async_command_with_unknown_handle(host, command):
 
 
 def test_unestablished_connection_is_not_addressable(host):
-    """LL owns the handle before HCI publishes it; the Host cannot use it yet.
-
-    Purpose: Verify a connection object that the LL has created but not yet
-    reported is not addressable over HCI: the Host sees Unknown Connection
-    Identifier and the handle is not found.
-
-    Steps:
-        1. Create an unreported Connection and register it in the link.
-        2. Send LE Read PHY for its handle.
-
-    Expected:
-        - The command returns UNKNOWN_CONNECTION_IDENTIFIER and the handle is
-          not found by the Controller.
-    """
+    """LL owns the handle before HCI publishes it; the Host cannot use it yet."""
     from bscontroller.linklayer.connection import Connection
     from tests.unit.helpers import PARAMETERS
 
@@ -136,16 +101,8 @@ def test_unestablished_connection_is_not_addressable(host):
 # Query commands
 # ---------------------------------------------------------------------------
 def test_read_rssi_before_any_reception(host):
-    """Read RSSI reports not-available before any packet is received.
-
-    Purpose: Verify Read RSSI returns the not-available sentinel for a fresh
-    connection that has received nothing (Vol 4, Part E, 7.5.4).
-
-    Steps:
-        1. Establish a connection and send Read RSSI.
-
-    Expected:
-        - The reply carries the connection handle and RSSI_NOT_AVAILABLE.
+    """Read RSSI reports not-available before any packet is received (Vol 4, Part E,
+    7.5.4).
     """
     connection = host.connection()
     result = host.cmd(hci.HCI_Read_RSSI_Command(connection.handle))
@@ -153,20 +110,7 @@ def test_read_rssi_before_any_reception(host):
 
 
 def test_read_rssi_tracks_valid_receptions_only(host):
-    """Read RSSI reflects only valid-CRC receptions.
-
-    Purpose: Verify the RSSI reported by Read RSSI updates from a valid-CRC
-    reception but ignores a later bad-CRC one (Vol 4, Part E, 7.5.4).
-
-    Steps:
-        1. Establish a connection.
-        2. Script one valid reception at -53.4 dBm and one invalid at -80 dBm
-           and run the connection's receive for each.
-        3. Read RSSI.
-
-    Expected:
-        - The reported RSSI is -53 (from the valid reception only).
-    """
+    """Read RSSI reflects only valid-CRC receptions (Vol 4, Part E, 7.5.4)."""
     connection = host.connection()
     for rssi, valid, at in ((-53.4, True, 1300), (-80, False, 2300)):
         host.radio.script.append(Air(b'\x01\x00', rssi=rssi, valid_crc=valid, at=at))
@@ -317,16 +261,8 @@ def test_power_reporting_events_preserve_signed_fields(host):
 
 
 def test_read_channel_map(host):
-    """LE Read Channel Map returns the connection's channel map.
-
-    Purpose: Verify LE Read Channel Map reports the connection parameters'
-    channel map (Vol 4, Part E, 7.8.20).
-
-    Steps:
-        1. Establish a connection and send LE Read Channel Map.
-
-    Expected:
-        - The returned channel map equals ``connection.parameters.channel_map``.
+    """LE Read Channel Map returns the connection's channel map (Vol 4, Part
+    E, 7.8.20).
     """
     connection = host.connection()
     result = host.cmd(hci.HCI_LE_Read_Channel_Map_Command(connection.handle))
@@ -338,18 +274,8 @@ def test_read_channel_map(host):
 
 @pytest.mark.parametrize('phys', [(Phy.LE_1M, Phy.LE_1M), (Phy.LE_2M, Phy.LE_CODED)])
 def test_read_phy(host, phys):
-    """LE Read PHY reports the connection's current TX and RX PHYs.
-
-    Purpose: Verify LE Read PHY returns the connection's TX and RX PHYs
-    (Vol 4, Part E, 7.8.47).
-
-    Steps:
-        1. Establish a connection and set its TX/RX PHYs to the parametrized
-           pair.
-        2. Send LE Read PHY.
-
-    Expected:
-        - The returned TX and RX PHYs equal the configured pair.
+    """LE Read PHY reports the connection's current TX and RX PHYs (Vol 4, Part E,
+    7.8.47).
     """
     connection = host.connection()
     connection.tx_phy, connection.rx_phy = phys
@@ -358,20 +284,8 @@ def test_read_phy(host, phys):
 
 
 def test_authenticated_payload_timeout_round_trip(host):
-    """Authenticated Payload Timeout writes, reads back and rejects zero.
-
-    Purpose: Verify Write/Read Authenticated Payload Timeout round-trip the
-    value (in units of 10 ms) and that writing zero is rejected (Vol 4, Part E,
+    """Authenticated Payload Timeout writes, reads back and rejects zero (Vol 4, Part E,
     7.3.93, 7.3.94).
-
-    Steps:
-        1. Establish a connection and write a timeout of 300.
-        2. Read the timeout back.
-        3. Write zero.
-
-    Expected:
-        - The stored auth timeout is 3_000_000 us; the read returns 300; writing
-          zero returns INVALID_COMMAND_PARAMETERS.
     """
     connection = host.connection()
     host.cmd(
@@ -392,22 +306,8 @@ def test_authenticated_payload_timeout_round_trip(host):
 # Connection-scoped commands reach only their own handle
 # ---------------------------------------------------------------------------
 def test_commands_route_to_the_selected_handle(host):
-    """A connection command affects only its own handle.
-
-    Purpose: Verify Disconnect and queued ACL act only on the addressed
-    connection: the other connection's queue is untouched, and the terminate
-    and data land on the selected one, which is then removed on completion
-    (Vol 4, Part E, 7.1.6, 7.7.5).
-
-    Steps:
-        1. Establish two connections; queue ACL on the second then Disconnect
-           it.
-        2. Complete the disconnection and consume its event.
-
-    Expected:
-        - The first queue stays empty; the second queue holds TERMINATE_IND then
-          the ACL payload; a Disconnection Complete (reason 0x16) is delivered;
-          the first handle is still found, the second is gone.
+    """A connection command affects only its own handle (Vol 4, Part E, 7.1.6,
+    7.7.5).
     """
     first, second = host.connection(), host.connection()
     host.acl(second.handle, FIRST, b'second')
@@ -432,19 +332,8 @@ def test_commands_route_to_the_selected_handle(host):
     ids=['features', 'version', 'phy', 'update'],
 )
 def test_async_procedure_commands_start_on_the_selected_connection(host, command):
-    """An async procedure command starts the procedure on its own connection.
-
-    Purpose: Verify each async procedure command (features, version, PHY,
-    connection update) occupies only the addressed connection's LLCP slot and
-    leaves the other connection idle (Vol 4, Part E, 7.8.x).
-
-    Steps:
-        1. Establish two connections.
-        2. Send the parametrized command on the second connection.
-
-    Expected:
-        - Only the second connection has an active LLCP procedure.
-        - The first connection's event queue is empty.
+    """An async procedure command starts the procedure on its own connection (Vol 4,
+    Part E, 7.8.x).
     """
     first, second = host.connection(), host.connection()
     host.cmd_status(command(second.handle))
@@ -453,19 +342,8 @@ def test_async_procedure_commands_start_on_the_selected_connection(host, command
 
 
 def test_cached_completion_follows_command_status(host):
-    """A cached feature set completes immediately after Command Status.
-
-    Purpose: Verify LE Read Remote Features, when the peer features are already
-    cached, returns Command Status then an immediate Read Remote Features
-    Complete carrying them (Vol 4, Part E, 7.8.21).
-
-    Steps:
-        1. Establish a connection and preset its cached peer features to 0x1F.
-        2. Send LE Read Remote Features.
-
-    Expected:
-        - A Read Remote Features Complete (status 0, this handle) reports
-          features 0x1F.
+    """A cached feature set completes immediately after Command Status (Vol 4, Part E,
+    7.8.21).
     """
     connection = host.connection()
     connection.peer_features = 0x1F
@@ -479,18 +357,8 @@ def test_cached_completion_follows_command_status(host):
 
 
 def test_remote_parameter_replies(host):
-    """Remote parameter request replies are disallowed without a request.
-
-    Purpose: Verify both the positive and negative Remote Connection Parameter
-    Request replies are refused with COMMAND_DISALLOWED when no request is
-    outstanding (Vol 4, Part E, 7.8.31, 7.8.32).
-
-    Steps:
-        1. Establish a connection.
-        2. Send the positive then the negative reply command.
-
-    Expected:
-        - Both replies return COMMAND_DISALLOWED.
+    """Remote parameter request replies are disallowed without a request (Vol 4, Part E,
+    7.8.31, 7.8.32).
     """
     connection = host.connection()
     host.cmd(
@@ -508,19 +376,8 @@ def test_remote_parameter_replies(host):
 
 
 def test_long_term_key_replies_are_disallowed_without_request(host):
-    """Long Term Key replies are disallowed without an LTK request.
-
-    Purpose: Verify both the positive and negative LTK Request replies are
-    refused with COMMAND_DISALLOWED on a peripheral connection with no
-    outstanding request, echoing the handle (Vol 4, Part E, 7.8.25, 7.8.26).
-
-    Steps:
-        1. Establish a peripheral connection.
-        2. Send the positive then the negative LTK reply.
-
-    Expected:
-        - The positive reply returns COMMAND_DISALLOWED and echoes the handle;
-          the negative reply returns COMMAND_DISALLOWED.
+    """Long Term Key replies are disallowed without an LTK request (Vol 4, Part E,
+    7.8.25, 7.8.26).
     """
     connection = host.connection(hci.Role.PERIPHERAL)
     result = host.cmd(
@@ -545,20 +402,7 @@ def test_long_term_key_replies_are_disallowed_without_request(host):
     ids=['rfu-phy', 'no-rx', 'rfu-all-phys', 'options'],
 )
 def test_set_phy_parameter_validation(host, arguments, status):
-    """LE Set PHY rejects invalid PHY and option parameters.
-
-    Purpose: Verify LE Set PHY returns the correct error for a reserved PHY, a
-    missing RX direction, reserved all-PHYs bits and an invalid options value,
-    starting no procedure (Vol 4, Part E, 7.8.49).
-
-    Steps:
-        1. Establish a connection.
-        2. Send LE Set PHY with the parametrized arguments.
-
-    Expected:
-        - Command Status matches the expected error and the connection is not
-          marked busy.
-    """
+    """LE Set PHY rejects invalid PHY and option parameters (Vol 4, Part E, 7.8.49)."""
     connection = host.connection()
     host.cmd_status(hci.HCI_LE_Set_PHY_Command(connection.handle, *arguments), status)
     assert not connection.llcp.local_procedure_busy
@@ -566,17 +410,8 @@ def test_set_phy_parameter_validation(host, arguments, status):
 
 @pytest.mark.parametrize('options,coding', [(0, 8), (1, 2), (2, 8)])
 def test_set_phy_coding_preference(host, options, coding):
-    """LE Set PHY options select the Coded PHY S coding preference.
-
-    Purpose: Verify the PHY options field maps to the connection's TX coding
-    factor (S=8 or S=2) when requesting the Coded PHY (Vol 4, Part E, 7.8.49).
-
-    Steps:
-        1. Establish a connection.
-        2. Send LE Set PHY requesting Coded with the parametrized options.
-
-    Expected:
-        - The connection's ``tx_coding`` equals the expected S factor.
+    """LE Set PHY options select the Coded PHY S coding preference (Vol 4, Part E,
+    7.8.49).
     """
     connection = host.connection()
     host.cmd_status(hci.HCI_LE_Set_PHY_Command(connection.handle, 0, 4, 4, options))
@@ -594,19 +429,8 @@ def test_set_phy_coding_preference(host, options, coding):
     ],
 )
 def test_set_default_phy(host, all_phys, tx, rx, status, expected):
-    """LE Set Default PHY stores valid preferences and rejects invalid ones.
-
-    Purpose: Verify LE Set Default PHY applies the default TX/RX PHY masks when
-    valid (including the all-PHYs wildcard) and rejects invalid combinations
-    (Vol 4, Part E, 7.8.48).
-
-    Steps:
-        1. Send LE Set Default PHY with the parametrized masks.
-        2. When valid, read back the link's default TX/RX PHYs.
-
-    Expected:
-        - The command returns the expected status; for valid cases the stored
-          default PHYs equal the expected pair.
+    """LE Set Default PHY stores valid preferences and rejects invalid ones (Vol 4, Part
+    E, 7.8.48).
     """
     host.cmd(hci.HCI_LE_Set_Default_PHY_Command(all_phys, tx, rx), status)
     if expected:
@@ -614,17 +438,8 @@ def test_set_default_phy(host, all_phys, tx, rx, status, expected):
 
 
 def test_connection_update_ce_length_validation(host):
-    """Connection Update rejects a min CE length above the max.
-
-    Purpose: Verify LE Connection Update rejects parameters where the minimum
-    connection-event length exceeds the maximum (Vol 4, Part E, 7.8.18).
-
-    Steps:
-        1. Establish a connection.
-        2. Send LE Connection Update with min CE length 2 and max 1.
-
-    Expected:
-        - Command Status is INVALID_COMMAND_PARAMETERS.
+    """Connection Update rejects a min CE length above the max (Vol 4, Part E,
+    7.8.18).
     """
     connection = host.connection()
     host.cmd_status(
@@ -634,19 +449,8 @@ def test_connection_update_ce_length_validation(host):
 
 
 def test_suggested_default_data_length(host):
-    """Suggested Default Data Length round-trips and validates its range.
-
-    Purpose: Verify Write/Read Suggested Default Data Length round-trip a valid
-    pair and that writing an out-of-range octet count is rejected (Vol 4,
-    Part E, 7.8.33, 7.8.34).
-
-    Steps:
-        1. Write 251 octets / 2120 us and read it back.
-        2. Write an invalid 26 octets.
-
-    Expected:
-        - The read returns (251, 2120); the invalid write returns
-          INVALID_COMMAND_PARAMETERS.
+    """Suggested Default Data Length round-trips and validates its range (Vol 4, Part E,
+    7.8.33, 7.8.34).
     """
     host.cmd(hci.HCI_LE_Write_Suggested_Default_Data_Length_Command(251, 2120))
     result = host.cmd(hci.HCI_LE_Read_Suggested_Default_Data_Length_Command())
@@ -658,22 +462,8 @@ def test_suggested_default_data_length(host):
 
 
 def test_set_data_length_admission(host):
-    """LE Set Data Length admits only after DLE feature and rejects repeats.
-
-    Purpose: Verify LE Set Data Length requires the peer's Data Length Extension
-    feature, succeeds once, refuses an identical repeat, and validates the octet
-    range (Vol 4, Part E, 7.8.33).
-
-    Steps:
-        1. Establish a connection; with no peer DLE feature send Set Data
-           Length.
-        2. Grant the DLE feature and send it again, then a third time, then with
-           an invalid octet count.
-
-    Expected:
-        - Without the feature it returns UNSUPPORTED_REMOTE_FEATURE and echoes
-          the handle; with it the first succeeds; a repeat returns
-          COMMAND_DISALLOWED; an invalid size returns INVALID_COMMAND_PARAMETERS.
+    """LE Set Data Length admits only after DLE feature and rejects repeats (Vol 4, Part
+    E, 7.8.33).
     """
     connection = host.connection()
     command = hci.HCI_LE_Set_Data_Length_Command(connection.handle, 251, 2120)
@@ -693,17 +483,8 @@ def test_set_data_length_admission(host):
 # Host channel classification (7.8.19)
 # ---------------------------------------------------------------------------
 def test_channel_classification_updates_each_central_when_ready(host):
-    """Save the Host classification and publish it separately on each Central ACL.
-
-    Steps:
-        1. Create two Central ACLs and a Peripheral ACL. Start a map update on
-           the second Central, then send a new Host classification.
-        2. Acknowledge the outstanding map and reach its Instant.
-
-    Expected:
-        - Command Complete reports Success. The idle Central starts immediately.
-        - The busy Central finishes its old map before publishing the new one.
-        - The Peripheral retains its peer-selected map (Vol 4, Part E, 7.8.19).
+    """Save the Host classification and publish it separately on each Central ACL (Vol
+    4, Part E, 7.8.19).
     """
     first = host.connection(hci.Role.CENTRAL)
     second = host.connection(hci.Role.CENTRAL)
@@ -733,17 +514,8 @@ def test_channel_classification_updates_each_central_when_ready(host):
 
 @pytest.mark.parametrize('channel_map', [0, 1, 1 << 37], ids=['none', 'one', 'rfu'])
 def test_channel_classification_validation(host, channel_map):
-    """Host channel classification rejects invalid channel maps.
-
-    Purpose: Verify Set Host Channel Classification rejects maps with no used
-    channel, a single used channel, or a reserved bit set (Vol 4, Part E,
-    7.8.19).
-
-    Steps:
-        1. Send the command with the parametrized invalid map.
-
-    Expected:
-        - Each returns INVALID_COMMAND_PARAMETERS.
+    """Host channel classification rejects invalid channel maps (Vol 4, Part
+    E, 7.8.19).
     """
     host.cmd(
         hci.HCI_LE_Set_Host_Channel_Classification_Command(
@@ -754,18 +526,8 @@ def test_channel_classification_validation(host, channel_map):
 
 
 def test_channel_classification_is_used_for_new_connections(host):
-    """A host channel classification applies to a new initiation.
-
-    Purpose: Verify a channel map set by Set Host Channel Classification is
-    carried into a subsequent Create Connection's initiating parameters
-    (Vol 4, Part E, 7.8.19, 7.8.12).
-
-    Steps:
-        1. Set a host channel classification excluding two channels.
-        2. Start Create Connection.
-
-    Expected:
-        - The initiating parameters' channel map equals the configured map.
+    """A host channel classification applies to a new initiation (Vol 4, Part E, 7.8.19,
+    7.8.12).
     """
     channel_map = (1 << 37) - 1 - 3
     host.cmd(
@@ -789,18 +551,8 @@ def test_channel_classification_is_used_for_new_connections(host):
     ],
 )
 def test_host_acl_boundary_selects_llid(host, pb, llid):
-    """The Host ACL packet-boundary flag maps to the LL data LLID.
-
-    Purpose: Verify the HCI ACL PB flag selects the LL data channel LLID (START
-    vs CONTINUATION) for queued payloads (Vol 4, Part E, 5.4.2).
-
-    Steps:
-        1. Establish a connection.
-        2. Send Host ACL with the parametrized PB flag.
-
-    Expected:
-        - The queued fragment's LLID matches the expected value and carries the
-          payload.
+    """The Host ACL packet-boundary flag maps to the LL data LLID (Vol 4, Part E,
+    5.4.2).
     """
     connection = host.connection()
     host.acl(connection.handle, pb, b'abc')
@@ -816,19 +568,7 @@ def test_host_acl_boundary_selects_llid(host, pb, llid):
     ids=['unknown-handle', 'reserved-pb', 'broadcast'],
 )
 def test_invalid_host_acl_is_dropped(host, handle, pb, bc):
-    """Invalid Host ACL packets are silently dropped.
-
-    Purpose: Verify the Controller drops Host ACL data with an unknown handle, a
-    reserved PB flag, or a non-zero broadcast flag, queuing nothing and emitting
-    no event (Vol 4, Part E, 5.4.2).
-
-    Steps:
-        1. Establish a connection.
-        2. Send Host ACL with the parametrized invalid handle/PB/BC.
-
-    Expected:
-        - The connection queue stays empty and the Host queue is empty.
-    """
+    """Invalid Host ACL packets are silently dropped (Vol 4, Part E, 5.4.2)."""
     connection = host.connection()
     host.acl(connection.handle if handle is None else handle, pb, b'abc', bc=bc)
     assert not connection.event.queue
@@ -836,19 +576,7 @@ def test_invalid_host_acl_is_dropped(host, handle, pb, bc):
 
 
 def test_oversize_host_acl_is_rejected(host, caplog):
-    """Host ACL larger than the buffer is rejected.
-
-    Purpose: Verify the Controller rejects a Host ACL payload exceeding the LE
-    ACL buffer length, queuing nothing (Vol 4, Part E, 5.4.2).
-
-    Steps:
-        1. Establish a connection.
-        2. Submit an ACL packet one octet over the buffer size, then a valid one.
-
-    Expected:
-        - The warning identifies the handle, actual length and limit.
-        - Only the valid packet enters the queue on the same connection.
-    """
+    """Host ACL larger than the buffer is rejected (Vol 4, Part E, 5.4.2)."""
     connection = host.connection()
     limit = host.cmd(hci.HCI_LE_Read_Buffer_Size_Command()).le_acl_data_packet_length
     host.acl(connection.handle, FIRST, bytes(limit + 1))
@@ -862,17 +590,7 @@ def test_oversize_host_acl_is_rejected(host, caplog):
 
 @pytest.mark.parametrize('release', ['ack', 'disconnect', 'reset'])
 def test_acl_buffers_are_shared_across_connections(configured, caplog, release):
-    """Two ACL handles share the buffer count reported in LE Read Buffer Size.
-
-    Steps:
-        1. Fill the only ACL buffer on one handle and send a packet on another.
-        2. Acknowledge the first packet, disconnect its handle, or reset the Controller.
-        3. Send again on the second connection (recreated after Reset).
-
-    Expected:
-        - The excess packet is dropped with a warning and earns no credit.
-        - Releasing the first buffer allows the next packet through.
-    """
+    """Two ACL handles share the buffer count reported in LE Read Buffer Size."""
     host = configured(ControllerConfig(acl_packet_count=1))
     first, second = host.connection(), host.connection()
     host.acl(first.handle, FIRST, b'first')
@@ -925,18 +643,8 @@ def test_acl_flush_returns_one_completed_packets_event(configured):
 
 
 def test_empty_host_acl_returns_its_credit_at_once(configured):
-    """An empty Host ACL packet returns its flow-control credit immediately.
-
-    Purpose: Verify enqueuing an empty ACL payload returns one completed-packet
-    credit to the Host at once (Vol 4, Part E, 5.4.2, 7.7.19).
-
-    Steps:
-        1. Establish a connection with one ACL buffer and send an empty Host packet.
-        2. Send a nonempty packet after receiving the completion.
-
-    Expected:
-        - A Number Of Completed Packets event reports one completed packet for
-          this handle. The next packet uses the released buffer.
+    """An empty Host ACL packet returns its flow-control credit immediately (Vol 4, Part
+    E, 5.4.2, 7.7.19).
     """
     host = configured(ControllerConfig(acl_packet_count=1))
     connection = host.connection()
@@ -955,19 +663,8 @@ def test_empty_host_acl_returns_its_credit_at_once(configured):
     'llid,pb', [(LlId.START, FIRST), (LlId.CONTINUATION, CONTINUATION)]
 )
 def test_received_acl_boundary(host, llid, pb):
-    """A received LL fragment's LLID maps to the Host ACL PB flag.
-
-    Purpose: Verify an inbound LL data fragment is delivered to the Host as ACL
-    with the PB flag matching its LLID (START vs CONTINUATION) (Vol 4, Part E,
-    5.4.2, 7.7.19).
-
-    Steps:
-        1. Establish a connection.
-        2. Accept an LL fragment with the parametrized LLID.
-
-    Expected:
-        - The Host receives an ACL packet for this handle with the expected PB
-          flag and the payload 'abc'.
+    """A received LL fragment's LLID maps to the Host ACL PB flag (Vol 4, Part E, 5.4.2,
+    7.7.19).
     """
     connection = host.connection()
     host.in_loop(connection.accept, bytes([llid, 3]) + b'abc', True)
@@ -978,19 +675,8 @@ def test_received_acl_boundary(host, llid, pb):
 
 
 def test_completed_packet_credit_after_peer_ack(host):
-    """A completed-packet credit is returned only after the peer acknowledges.
-
-    Purpose: Verify a transmitted ACL payload yields its completed-packet credit
-    to the Host only once the peer acknowledges it, not at send time (Vol 4,
+    """A completed-packet credit is returned only after the peer acknowledges (Vol 4,
     Part E, 7.7.19).
-
-    Steps:
-        1. Establish a connection, queue ACL and send it.
-        2. Confirm no credit yet, then accept the peer's acknowledgment.
-
-    Expected:
-        - No event is produced at send; after the ack a Number Of Completed
-          Packets event reports one packet for this handle.
     """
     connection = host.connection()
     host.acl(connection.handle, FIRST, b'payload')
@@ -1009,21 +695,10 @@ def test_completed_packet_credit_after_peer_ack(host):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', [hci.Role.CENTRAL, hci.Role.PERIPHERAL])
 def test_connection_complete_content(host, role):
-    """Enhanced Connection Complete carries the full connection parameters.
-
-    Purpose: Verify a reported connection produces an Enhanced Connection
-    Complete with the correct role, peer, interval, timeout and clock accuracy,
-    a Channel Selection Algorithm event for a Central, and a matching public
-    record (Vol 4, Part E, 7.7.65, 7.7.65.6), for both roles.
-
-    Steps:
-        1. Create a CSA2 connection with a self address and register it.
-        2. Report it created and read the events.
-
-    Expected:
-        - The Enhanced Connection Complete fields match the parameters; a
-          Central also gets a Channel Selection Algorithm event; the record
-          reflects the peer, self address and role.
+    """Verify a reported connection produces an Enhanced Connection Complete with the
+    correct role, peer, interval, timeout and clock accuracy, a Channel Selection
+    Algorithm event for a Central, and a matching public record (Vol 4, Part E, 7.7.65,
+    7.7.65.6), for both roles.
     """
     from bscontroller.linklayer.connection import Connection
     from tests.unit.helpers import PARAMETERS
@@ -1054,18 +729,9 @@ def test_connection_complete_content(host, role):
 
 
 def test_legacy_connection_complete_when_enhanced_is_masked(host):
-    """A masked Enhanced event falls back to legacy Connection Complete.
-
-    Purpose: Verify that when the Enhanced Connection Complete event is masked,
-    a new connection is reported with the legacy Connection Complete event
-    (Vol 4, Part E, 7.8.1, 7.7.65).
-
-    Steps:
-        1. Mask the Enhanced Connection Complete bit in the LE mask.
-        2. Create and report a peripheral connection.
-
-    Expected:
-        - A legacy LE Connection Complete (status 0, this handle) is delivered.
+    """Verify that when the Enhanced Connection Complete event is masked, a new
+    connection is reported with the legacy Connection Complete event (Vol 4, Part E,
+    7.8.1, 7.7.65).
     """
     mask = ((1 << 64) - 1) & ~sum(
         1 << (code - 1)
@@ -1089,22 +755,8 @@ def test_legacy_connection_complete_when_enhanced_is_masked(host):
 
 
 def test_disconnection_releases_the_published_record(host):
-    """Disconnection removes the handle but the record keeps its final identity.
-
-    Purpose: Verify completing a connection delivers Disconnection Complete,
-    removes the handle from lookup, and that the retained record keeps the final
-    peer and self identity even after a new connection reuses the handle
-    (Vol 4, Part E, 7.7.5).
-
-    Steps:
-        1. Establish a connection, fetch its record and set a self address.
-        2. Complete it (remote user terminated) and consume the event.
-        3. Establish a replacement connection on a new peer.
-
-    Expected:
-        - Disconnection Complete reports reason 0x13; the handle is gone; the
-          replacement reuses the handle; the old record keeps its peer and the
-          self address it had at completion.
+    """Disconnection removes the handle but the record keeps its final identity (Vol 4,
+    Part E, 7.7.5).
     """
     connection = host.connection()
     record = host.controller.find_connection_by_handle(connection.handle)
@@ -1120,20 +772,7 @@ def test_disconnection_releases_the_published_record(host):
 
 
 def test_record_follows_live_identity_and_is_read_only(host):
-    """A live connection record tracks identity changes but is read-only.
-
-    Purpose: Verify a connection record reflects later changes to the live
-    connection's self address while remaining immutable to callers.
-
-    Steps:
-        1. Establish a connection and fetch its record.
-        2. Change the live connection's self address.
-        3. Attempt to set the record's self address.
-
-    Expected:
-        - The record reports the updated self address; assigning it raises
-          ``AttributeError``.
-    """
+    """A live connection record tracks identity changes but is read-only."""
     connection = host.connection()
     record = host.controller.find_connection_by_handle(connection.handle)
     updated = hci.Address('C0:12:34:56:78:9A')
@@ -1144,17 +783,7 @@ def test_record_follows_live_identity_and_is_read_only(host):
 
 
 def test_record_requires_a_snapshot(host):
-    """Constructing a connection record requires a snapshot, not a live object.
-
-    Purpose: Verify ``ConnectionRecord`` rejects construction from a live
-    connection object, enforcing that records wrap a detached snapshot.
-
-    Steps:
-        1. Construct ``ConnectionRecord`` with a live connection.
-
-    Expected:
-        - ``TypeError`` mentioning 'snapshot' is raised.
-    """
+    """Constructing a connection record requires a snapshot, not a live object."""
     from bscontroller.hci.records import ConnectionRecord
 
     with pytest.raises(TypeError, match='snapshot'):
@@ -1162,18 +791,7 @@ def test_record_requires_a_snapshot(host):
 
 
 def test_record_without_self_address_reports_public_address(host):
-    """A record with no self address falls back to the public address.
-
-    Purpose: Verify that when a connection has no explicit self address, its
-    record reports the Controller's public address.
-
-    Steps:
-        1. Establish a connection with no self address and fetch its record.
-
-    Expected:
-        - ``connection.self_address`` is ``None`` and the record's self address
-          equals the Controller's public address.
-    """
+    """A record with no self address falls back to the public address."""
     connection = host.connection()
     record = host.controller.find_connection_by_handle(connection.handle)
     assert connection.self_address is None
@@ -1184,20 +802,8 @@ def test_record_without_self_address_reports_public_address(host):
 # Initiation admission (7.8.12, 7.8.13, 7.8.66)
 # ---------------------------------------------------------------------------
 def test_create_connection_capacity_and_duplicates(host):
-    """Create Connection rejects duplicates and respects the connection limit.
-
-    Purpose: Verify Create Connection refuses a peer that already has a
-    connection and refuses a new attempt once the Controller's connection
-    capacity is reached (Vol 4, Part E, 7.8.12).
-
-    Steps:
-        1. Establish one connection, then attempt Create Connection to the same
-           peer.
-        2. Fill the remaining capacity, then attempt one more.
-
-    Expected:
-        - The duplicate returns CONNECTION_ALREADY_EXISTS; the over-capacity
-          attempt returns CONNECTION_LIMIT_EXCEEDED.
+    """Create Connection rejects duplicates and respects the connection limit (Vol 4,
+    Part E, 7.8.12).
     """
     first = host.connection()
     host.cmd_status(
@@ -1212,20 +818,9 @@ def test_create_connection_capacity_and_duplicates(host):
 
 @pytest.mark.parametrize('extended', [False, True])
 def test_rejected_create_connection_preserves_pending_attempt(host, extended):
-    """A rejected second Create Connection leaves the pending attempt intact.
-
-    Purpose: Verify that a Create Connection refused because one is already
-    pending does not disturb the existing initiating attempt or the link's
-    random state, for legacy and extended forms (Vol 4, Part E, 7.8.12,
-    7.8.66).
-
-    Steps:
-        1. Start Create Connection and snapshot the attempt and random state.
-        2. Send a second Create Connection expecting COMMAND_DISALLOWED.
-
-    Expected:
-        - The second returns COMMAND_DISALLOWED; the initiating object, its peer
-          /start/windows and the random state are unchanged.
+    """Verify that a Create Connection refused because one is already pending does not
+    disturb the existing initiating attempt or the link's random state, for legacy and
+    extended forms (Vol 4, Part E, 7.8.12, 7.8.66).
     """
     host.cmd_status(create_connection(extended=extended))
     attempt = host.link.initiating
@@ -1241,20 +836,8 @@ def test_rejected_create_connection_preserves_pending_attempt(host, extended):
 
 @pytest.mark.parametrize('extended', [False, True])
 def test_initiating_templates_allocate_no_wire_identity(host, extended):
-    """Initiating templates reserve no Access Address until a peer responds.
-
-    Purpose: Verify Create Connection builds per-PHY templates with zeroed
-    wire-identity fields (Access Address, CRCInit, hop) and consumes no
-    randomness, so no identity is allocated before a connectable response
-    (Vol 4, Part E, 7.8.12, 7.8.66).
-
-    Steps:
-        1. Snapshot the link's random state.
-        2. Start Create Connection and inspect each PHY template.
-
-    Expected:
-        - Every template has zero Access Address, CRCInit and hop; the random
-          state is unchanged.
+    """Initiating templates reserve no Access Address until a peer responds (Vol 4, Part
+    E, 7.8.12, 7.8.66).
     """
     state = host.link.random.getstate()
     host.cmd_status(create_connection(extended=extended))
@@ -1276,18 +859,8 @@ def test_initiating_templates_allocate_no_wire_identity(host, extended):
     ],
 )
 def test_create_connection_unsupported_values(host, changes):
-    """Create Connection rejects unsupported parameter values.
-
-    Purpose: Verify Create Connection refuses unsupported filter policy, own
-    address type and peer address type values, leaving initiating disabled
-    (Vol 4, Part E, 7.8.12).
-
-    Steps:
-        1. Send Create Connection with the parametrized unsupported change.
-
-    Expected:
-        - Command Status is UNSUPPORTED_FEATURE_OR_PARAMETER_VALUE and
-          initiating is not enabled.
+    """Create Connection rejects unsupported parameter values (Vol 4, Part E,
+    7.8.12).
     """
     host.cmd_status(
         create_connection(**changes),
@@ -1297,19 +870,8 @@ def test_create_connection_unsupported_values(host, changes):
 
 
 def test_create_connection_cancel_reports_unknown_connection(host):
-    """Create Connection Cancel reports an unknown-connection Complete.
-
-    Purpose: Verify cancelling a pending Create Connection produces an Enhanced
-    Connection Complete with Unknown Connection Identifier for the intended
-    peer, and that a second cancel is disallowed (Vol 4, Part E, 7.8.13).
-
-    Steps:
-        1. Start Create Connection, then send Create Connection Cancel.
-        2. Send Create Connection Cancel again.
-
-    Expected:
-        - The event status is UNKNOWN_CONNECTION_IDENTIFIER for the intended
-          peer; the second cancel returns COMMAND_DISALLOWED.
+    """Create Connection Cancel reports an unknown-connection Complete (Vol 4, Part E,
+    7.8.13).
     """
     host.cmd_status(create_connection())
     host.cmd(hci.HCI_LE_Create_Connection_Cancel_Command())
@@ -1342,18 +904,7 @@ def test_connection_update_error_order_at_hci(host):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize('role', [hci.Role.CENTRAL, hci.Role.PERIPHERAL])
 def test_all_remote_features_extended_pages(host, role):
-    """Fetch pages 1..3, reject a second Host command, then reuse the complete cache.
-
-    Purpose: Read multiple remote feature pages in either role through the H4 boundary.
-
-    Steps:
-        Start the Host command, reject a duplicate, answer page 0 and pages 1..3,
-        then issue the command again against the populated cache.
-
-    Expected:
-        Both completions contain exactly the received pages and zero padding;
-        the pending duplicate fails with 0x0C.
-    """
+    """Read multiple remote feature pages in either role through the H4 boundary."""
     connection = host.connection(role)
     command = hci.HCI_LE_Read_All_Remote_Features_Command(connection.handle, 3)
     host.cmd_status(command)
@@ -1388,17 +939,7 @@ def test_all_remote_features_extended_pages(host, role):
 
 
 def test_all_remote_features_unsupported_peer(host):
-    """A legacy-only peer completes with page 0 and zero padding.
-
-    Purpose: Use cached legacy features without requesting unsupported extended pages.
-
-    Steps:
-        Cache a legacy-only peer feature request, then request all remote pages.
-
-    Expected:
-        A successful completion has Max_Remote_Page/Max_Valid_Page zero and
-        zero-filled extended pages.
-    """
+    """A legacy-only peer completes with page 0 and zero padding."""
     connection = host.connection()
     host.in_loop(
         connection.llcp.control,
@@ -1416,16 +957,7 @@ def test_all_remote_features_unsupported_peer(host):
 
 @pytest.mark.parametrize('reason', ['unknown', 'timeout', 'disconnect'])
 def test_all_remote_features_failure_completion(host, reason):
-    """Unknown response, timeout and disconnect finish the Host request.
-
-    Purpose: Finish a pending Host command on peer rejection, timeout or disconnection.
-
-    Steps:
-        Start Read All Remote Features, then inject the selected failure.
-
-    Expected:
-        The all-features completion reports the exact reason and stops its timer.
-    """
+    """Finish a pending Host command on peer rejection, timeout or disconnection."""
     connection = host.connection()
     host.cmd_status(hci.HCI_LE_Read_All_Remote_Features_Command(connection.handle, 1))
     if reason == 'unknown':
@@ -1446,18 +978,7 @@ def test_all_remote_features_failure_completion(host, reason):
 
 
 def test_all_remote_features_rejects_invalid_pages_and_cross_connection_overlap(host):
-    """Validate page limits and Controller-wide command exclusion.
-
-    Purpose: Validate the requested page range and Controller-wide command exclusion.
-
-    Steps:
-        Request page 11 and an unknown handle; start one valid request and issue
-        another for a different connected device.
-
-    Expected:
-        Invalid parameters, unknown handle and overlap produce 0x12, 0x02
-        and 0x0C respectively.
-    """
+    """Validate page limits and Controller-wide command exclusion."""
     first, second = host.connection(), host.connection()
     host.cmd_status(
         hci.HCI_LE_Read_All_Remote_Features_Command(first.handle, 11),
@@ -1475,18 +996,7 @@ def test_all_remote_features_rejects_invalid_pages_and_cross_connection_overlap(
 
 @pytest.mark.parametrize('requested,maximum', [(0, 0), (0, 3), (10, 0), (10, 2)])
 def test_all_remote_features_remote_page_limit(host, requested, maximum):
-    """Discover the remote page limit, including a peer with no extended bits.
-
-    Purpose: Distinguish an unknown MaxPage from a known MaxPage of zero.
-
-    Steps:
-        Start the selected Host request, complete page 0, and supply page 1
-        with the remote maximum. Supply page 2 if requested and supported.
-
-    Expected:
-        Completion uses the remote maximum and only the contiguous fetched
-        prefix; a page-0 request may fetch page 1 to discover MaxPage.
-    """
+    """Distinguish an unknown MaxPage from a known MaxPage of zero."""
     connection = host.connection()
     host.cmd_status(
         hci.HCI_LE_Read_All_Remote_Features_Command(connection.handle, requested)
@@ -1530,18 +1040,7 @@ def test_all_remote_features_remote_page_limit(host, requested, maximum):
     ],
 )
 def test_all_remote_features_extended_page_rejected(host, reply, status):
-    """Only a refusal of the current extended request completes the Host command.
-
-    Purpose: Match rejection opcodes to the active feature exchange.
-
-    Steps:
-        Finish page 0, send an obsolete UNKNOWN_RSP for the legacy request,
-        then refuse the pending extended request.
-
-    Expected:
-        The obsolete response is ignored; the current refusal produces one
-        completion with the exact error and ends supervision.
-    """
+    """Match rejection opcodes to the active feature exchange."""
     connection = host.connection()
     host.cmd_status(hci.HCI_LE_Read_All_Remote_Features_Command(connection.handle, 1))
     host.in_loop(

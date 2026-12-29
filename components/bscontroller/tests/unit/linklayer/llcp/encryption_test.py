@@ -94,24 +94,10 @@ def central_start(dut, *, refresh=False):
 
 
 def test_central_loc_start(central):
-    """A Central-initiated Encryption Start pauses data until encryption is on.
-
-    Purpose: Verify the full Central local Encryption Start (5.1.3): data queued
-    before the start stays paused through ENC_REQ/RSP and START_ENC_REQ, is
-    released only after the encrypted START_ENC_RSP is acknowledged, and then
-    flows encrypted both ways with the deadline cleared.
-
-    Steps:
-        1. Host queues ACL data 'before', then the Central runs ENC_REQ ...
-           START_ENC_RSP via central_start().
-        2. Lower Tester sends the encrypted START_ENC_RSP.
-        3. The IUT's data is read and the peer replies with encrypted data.
-
-    Expected:
-        - Data stays paused until START_ENC_RSP arrives.
-        - Host gets Encryption Change (SUCCESS, enabled) and nothing else.
-        - Data no longer paused, encryption enabled, deadline cleared.
-        - 'before' is delivered encrypted and the peer's 'reply' is received.
+    """Verify the full Central local Encryption Start (5.1.3): data queued before the
+    start stays paused through ENC_REQ/RSP and START_ENC_REQ, is released only after the
+    encrypted START_ENC_RSP is acknowledged, and then flows encrypted both ways with the
+    deadline cleared.
     """
     central.connection.enqueue_acl(False, b'before')
     central_start(central)
@@ -142,21 +128,11 @@ def test_central_loc_start(central):
     ids=['reject', 'reject-ext', 'unknown'],
 )
 def test_central_loc_start_refused(central, response, status):
-    """A peer refusal of the Central's ENC_REQ aborts the start cleanly.
-
-    Purpose: Verify that when the peer refuses the Central's ENC_REQ, encryption
-    is not enabled, data resumes unpaused and the link stays open, with the Host
-    told the corresponding failure status (5.1.3). Runs for each refusal kind:
-    LL_REJECT_IND, LL_REJECT_EXT_IND (both key missing) and LL_UNKNOWN_RSP
-    (unsupported remote feature).
-
-    Steps:
-        1. Host starts Encryption Start; the IUT sends LL_ENC_REQ.
-        2. Lower Tester sends the refusal PDU.
-
-    Expected:
-        - Host gets Encryption Change with the expected failure status, disabled.
-        - Data is not paused, the link is not closed, and encryption stays off.
+    """Verify that when the peer refuses the Central's ENC_REQ, encryption is not
+    enabled, data resumes unpaused and the link stays open, with the Host told the
+    corresponding failure status (5.1.3). Runs for each refusal kind: LL_REJECT_IND,
+    LL_REJECT_EXT_IND (both key missing) and LL_UNKNOWN_RSP (unsupported remote
+    feature).
     """
     central.host_start('enable_encryption', RAND, EDIV, LTK)
     central.event_prepare()
@@ -184,20 +160,9 @@ def test_host_channel_map_waits_for_encryption(central):
 
 
 def test_central_loc_start_refused_after_enc_rsp(central):
-    """A late key-missing rejection (after ENC_RSP) aborts the start.
-
-    Purpose: Verify that when the peer answers ENC_RSP but then rejects with key
-    missing instead of START_ENC_REQ, the Central reports the failure and does not
-    enable encryption (5.1.3).
-
-    Steps:
-        1. Host starts Encryption Start; the IUT sends LL_ENC_REQ.
-        2. Lower Tester sends LL_ENC_RSP, then in the next event sends
-           LL_REJECT_EXT_IND (ENC_REQ, key missing).
-
-    Expected:
-        - Host gets Encryption Change (PIN_OR_KEY_MISSING).
-        - Encryption stays off in both directions.
+    """Verify that when the peer answers ENC_RSP but then rejects with key missing
+    instead of START_ENC_REQ, the Central reports the failure and does not enable
+    encryption (5.1.3).
     """
     central.host_start('enable_encryption', RAND, EDIV, LTK)
     central.event_prepare()
@@ -213,20 +178,8 @@ def test_central_loc_start_refused_after_enc_rsp(central):
 
 
 def test_central_loc_start_timeout(central):
-    """An unanswered ENC_REQ times out and closes the link.
-
-    Purpose: Verify that if the peer acknowledges LL_ENC_REQ but never responds,
-    the procedure response timer (T_PRT) expires and the link is torn down
-    (5.1.3, T_PRT).
-
-    Steps:
-        1. Host starts Encryption Start; the IUT sends LL_ENC_REQ.
-        2. The peer acknowledges but sends no response.
-        3. Simulated time advances to just before, then to, the deadline.
-
-    Expected:
-        - The timer does not fire one microsecond early but fires at the deadline.
-        - Host gets Disconnection Complete (LMP_OR_LL_RESPONSE_TIMEOUT).
+    """Verify that if the peer acknowledges LL_ENC_REQ but never responds, the procedure
+    response timer (T_PRT) expires and the link is torn down (5.1.3, T_PRT).
     """
     central.host_start('enable_encryption', RAND, EDIV, LTK)
     central.event_prepare()
@@ -240,21 +193,10 @@ def test_central_loc_start_timeout(central):
 
 @pytest.mark.parametrize('opcode', [Opcode.LL_VERSION_IND, Opcode.LL_LENGTH_REQ])
 def test_central_unexpected_pdu_during_start_closes_link(central, opcode):
-    """An unexpected PDU during the START_REQ wait closes the link as MIC failure.
-
-    Purpose: Verify that once ENC_RSP is received, only START_ENC_REQ,
-    TERMINATE_IND or rejects are legal; any other control PDU received in the
-    START_REQ state terminates the link with a MIC failure reason (5.1.3). Runs
-    for an unexpected LL_VERSION_IND and LL_LENGTH_REQ.
-
-    Steps:
-        1. Host starts Encryption Start; the IUT sends LL_ENC_REQ.
-        2. Lower Tester sends LL_ENC_RSP.
-        3. Lower Tester sends the unexpected PDU in the next event.
-
-    Expected:
-        - Host gets Disconnection Complete
-          (CONNECTION_TERMINATED_DUE_TO_MIC_FAILURE).
+    """Verify that once ENC_RSP is received, only START_ENC_REQ, TERMINATE_IND or
+    rejects are legal; any other control PDU received in the START_REQ state terminates
+    the link with a MIC failure reason (5.1.3). Runs for an unexpected LL_VERSION_IND
+    and LL_LENGTH_REQ.
     """
     central.host_start('enable_encryption', RAND, EDIV, LTK)
     central.event_prepare()
@@ -268,21 +210,8 @@ def test_central_unexpected_pdu_during_start_closes_link(central, opcode):
 
 
 def test_central_mic_failure_closes_link(central):
-    """A received PDU with a bad MIC closes the encrypted link.
-
-    Purpose: Verify that on an encrypted link, a received PDU whose MIC fails
-    verification terminates the connection with a MIC failure and delivers nothing
-    (5.1.3.2, Part E).
-
-    Steps:
-        1. Start on an encrypted link.
-        2. Encrypt a PDU with the peer cipher, corrupt its last byte, and accept
-           it with the correct header NESN.
-
-    Expected:
-        - rx_nesn does not advance (the bad PDU is not acknowledged).
-        - Host gets Disconnection Complete (MIC failure).
-        - No ACL data is delivered.
+    """Verify that on an encrypted link, a received PDU whose MIC fails verification
+    terminates the connection with a MIC failure and delivers nothing (5.1.3.2, Part E).
     """
     central.enable_encryption()
     wire = bytearray(central.peer_cipher.encrypt(LlId.START, b'tampered'))
@@ -295,17 +224,8 @@ def test_central_mic_failure_closes_link(central):
 
 
 def test_central_plaintext_on_encrypted_link_closes(central):
-    """Plaintext data on an encrypted link closes the link as MIC failure.
-
-    Purpose: Verify that on an encrypted link a received plaintext data PDU is
-    rejected as a MIC failure and the connection is terminated (5.1.3.2).
-
-    Steps:
-        1. Start on an encrypted link.
-        2. Lower Tester sends data with encrypt=False.
-
-    Expected:
-        - Host gets Disconnection Complete (MIC failure).
+    """Verify that on an encrypted link a received plaintext data PDU is rejected as a
+    MIC failure and the connection is terminated (5.1.3.2).
     """
     central.enable_encryption()
     central.lt_tx_data(b'plaintext', encrypt=False)
@@ -313,20 +233,9 @@ def test_central_plaintext_on_encrypted_link_closes(central):
 
 
 def test_central_host_admission(central):
-    """Only one Encryption Start may be admitted at a time on the Central.
-
-    Purpose: Verify Host admission control: a second enable_encryption while one
-    is outstanding, and a supply_key on the Central, are both refused with Command
+    """Verify Host admission control: a second enable_encryption while one is
+    outstanding, and a supply_key on the Central, are both refused with Command
     Disallowed (5.1.3).
-
-    Steps:
-        1. Host starts Encryption Start successfully.
-        2. Host tries enable_encryption again.
-        3. Host calls supply_key.
-
-    Expected:
-        - The second enable_encryption returns COMMAND_DISALLOWED.
-        - supply_key returns COMMAND_DISALLOWED.
     """
     central.host_start('enable_encryption', RAND, EDIV, LTK)
     central.host_start(
@@ -336,16 +245,8 @@ def test_central_host_admission(central):
 
 
 def test_peripheral_cannot_start_encryption(peripheral):
-    """A Peripheral cannot initiate Encryption Start.
-
-    Purpose: Verify that a Host enable_encryption on a Peripheral is refused with
-    Command Disallowed, since only the Central may start encryption (5.1.3).
-
-    Steps:
-        1. Host calls enable_encryption on the Peripheral.
-
-    Expected:
-        - The call returns COMMAND_DISALLOWED.
+    """Verify that a Host enable_encryption on a Peripheral is refused with Command
+    Disallowed, since only the Central may start encryption (5.1.3).
     """
     peripheral.host_start(
         'enable_encryption', RAND, EDIV, LTK, status=ErrorCode.COMMAND_DISALLOWED_ERROR
@@ -353,20 +254,9 @@ def test_peripheral_cannot_start_encryption(peripheral):
 
 
 def test_encryption_state_is_per_connection(central):
-    """Encryption state and LTK are kept per connection, not shared.
-
-    Purpose: Verify that enabling encryption on two connections stores each LTK
-    independently and uses distinct encryption state objects, so one connection's
-    key never leaks into another (5.1.3).
-
-    Steps:
-        1. Add a second connection alongside the fixture's.
-        2. Issue LE Enable Encryption with a different key for each.
-
-    Expected:
-        - Each connection's stored LTK matches the key it was given.
-        - The two connections' encryption objects are distinct.
-        - Each event queue holds exactly one entry.
+    """Verify that enabling encryption on two connections stores each LTK independently
+    and uses distinct encryption state objects, so one connection's key never leaks into
+    another (5.1.3).
     """
     from tests.unit.helpers import add_connection
 
@@ -385,23 +275,10 @@ def test_encryption_state_is_per_connection(central):
 # Central, local refresh (Encryption Pause)
 # ---------------------------------------------------------------------------
 def test_central_loc_refresh(central):
-    """A Central key refresh pauses data and reports Key Refresh Complete.
-
-    Purpose: Verify Encryption Pause then restart (key refresh) on the Central
-    (5.1.3): the PAUSE_ENC_REQ/RSP exchange turns encryption off on both sides,
-    the restart is a full Encryption Start reported as Key Refresh Complete, and
-    queued data is held until the refresh completes.
-
-    Steps:
-        1. Start on an encrypted link and queue ACL data 'queued'.
-        2. Host starts Encryption Start (refresh); exchange PAUSE_ENC_REQ/RSP.
-        3. Run the restart start sequence via central_start_after_pause().
-        4. Read the queued data.
-
-    Expected:
-        - After PAUSE_ENC_RSP encryption is off in both directions.
-        - Host gets Encryption Key Refresh Complete (SUCCESS) and nothing else.
-        - 'queued' is delivered after the refresh.
+    """Verify Encryption Pause then restart (key refresh) on the Central (5.1.3): the
+    PAUSE_ENC_REQ/RSP exchange turns encryption off on both sides, the restart is a full
+    Encryption Start reported as Key Refresh Complete, and queued data is held until the
+    refresh completes.
     """
     central.enable_encryption()
     central.connection.enqueue_acl(False, b'queued')
@@ -434,21 +311,9 @@ def central_start_after_pause(dut):
 
 
 def test_central_loc_refresh_failure_closes_link(central):
-    """A failed key refresh never resumes paused data in plaintext; it closes.
-
-    Purpose: Verify that when the restart after Encryption Pause is rejected with
-    key missing, the Central reports the refresh failure and closes the link
-    rather than resuming paused user data unencrypted (5.1.3).
-
-    Steps:
-        1. Start on an encrypted link; Host starts Encryption Start (refresh).
-        2. Exchange PAUSE_ENC_REQ/RSP, then the IUT sends LL_ENC_REQ.
-        3. Lower Tester sends LL_REJECT_IND (key missing).
-
-    Expected:
-        - Host gets Encryption Key Refresh Complete (PIN_OR_KEY_MISSING).
-        - Host gets Disconnection Complete (PIN_OR_KEY_MISSING).
-        - Encryption is off in both directions.
+    """Verify that when the restart after Encryption Pause is rejected with key missing,
+    the Central reports the refresh failure and closes the link rather than resuming
+    paused user data unencrypted (5.1.3).
     """
     central.enable_encryption()
     central.host_start('enable_encryption', RAND, EDIV, LTK)
@@ -489,24 +354,10 @@ def peripheral_key_request(dut, *, extended=False):
 
 
 def test_periph_rem_start(peripheral):
-    """A peer-initiated Encryption Start on the Peripheral completes with the key.
-
-    Purpose: Verify the Peripheral remote Encryption Start (5.1.3): on ENC_REQ the
-    Host is asked for the LTK, data is paused, and after the key is supplied the
-    Peripheral sends START_ENC_REQ (RX becomes encrypted) and START_ENC_RSP,
-    enabling encryption and resuming data.
-
-    Steps:
-        1. The peer sends ENC_REQ via peripheral_key_request(); the Host is asked
-           for the key and data is confirmed paused.
-        2. Host supplies the LTK; the IUT sends LL_START_ENC_REQ.
-        3. Lower Tester sends START_ENC_RSP and withholds the ACK for the first reply.
-
-    Expected:
-        - From START_ENC_REQ the Peripheral receives encrypted; after
-          START_ENC_RSP both directions are encrypted.
-        - Host gets Encryption Change (SUCCESS, enabled) and nothing else.
-        - The queued 'before' data is delivered afterwards.
+    """Verify the Peripheral remote Encryption Start (5.1.3): on ENC_REQ the Host is
+    asked for the LTK, data is paused, and after the key is supplied the Peripheral
+    sends START_ENC_REQ (RX becomes encrypted) and START_ENC_RSP, enabling encryption
+    and resuming data.
     """
     peripheral.connection.enqueue_acl(False, b'before')
     peripheral_key_request(peripheral)
@@ -537,22 +388,10 @@ def test_periph_rem_start(peripheral):
 
 @pytest.mark.parametrize('extended', [False, True], ids=['reject', 'reject-ext'])
 def test_periph_rem_start_key_missing(peripheral, extended):
-    """A missing key makes the Peripheral reject the peer's Encryption Start.
-
-    Purpose: Verify that when the Host has no key for a peer-initiated start, the
-    Peripheral rejects with key missing; ACL data stays paused until the rejection
-    is acknowledged, then resumes with the link open and the response timer
-    cleared (5.1.3.1). Runs for the plain and extended rejection forms.
-
-    Steps:
-        1. The peer sends ENC_REQ via peripheral_key_request().
-        2. Host queues data 'queued' and supplies no key (None).
-        3. The IUT sends the rejection; the peer acknowledges it.
-
-    Expected:
-        - ACL data stays paused until the rejection is acknowledged.
-        - After the ack data is not paused, the link is open, deadline is 0.
-        - The queued 'queued' data is delivered and nothing reaches the Host.
+    """Verify that when the Host has no key for a peer-initiated start, the Peripheral
+    rejects with key missing; ACL data stays paused until the rejection is acknowledged,
+    then resumes with the link open and the response timer cleared (5.1.3.1). Runs for
+    the plain and extended rejection forms.
     """
     peripheral_key_request(peripheral, extended=extended)
     peripheral.connection.enqueue_acl(False, b'queued')
@@ -578,24 +417,10 @@ def test_periph_rem_start_key_missing(peripheral, extended):
 
 @pytest.mark.parametrize('peer_data', [b'', b'peer data'], ids=['empty', 'data'])
 def test_periph_rem_key_missing_ack_may_carry_peer_data(peripheral, peer_data):
-    """Only a valid acknowledging PDU releases the paused data after a rejection.
-
-    Purpose: Verify that after a key-missing rejection, paused data is released
-    only when a valid PDU actually acknowledges the rejection; a bad-CRC ack or
-    non-acknowledging valid PDUs release nothing, and the releasing PDU's own
-    payload is delivered to the Host (5.1.3.1). Runs with an empty and a non-empty
-    releasing payload.
-
-    Steps:
-        1. The peer sends ENC_REQ; Host supplies no key; the IUT sends REJECT_IND.
-        2. Lower Tester sends a bad-CRC ack, then a valid-but-non-acking PDU, then
-           a non-acknowledging continuation.
-        3. The IUT retransmits REJECT_IND; the peer sends the releasing PDU.
-
-    Expected:
-        - Data stays paused through the non-releasing PDUs.
-        - After the releasing PDU data is not paused and the link is open.
-        - Any non-empty releasing payload is delivered to the Host.
+    """Verify that after a key-missing rejection, paused data is released only when a
+    valid PDU actually acknowledges the rejection; a bad-CRC ack or non-acknowledging
+    valid PDUs release nothing, and the releasing PDU's own payload is delivered to the
+    Host (5.1.3.1). Runs with an empty and a non-empty releasing payload.
     """
     peripheral_key_request(peripheral)
     peripheral.host('supply_key', None)
@@ -614,20 +439,9 @@ def test_periph_rem_key_missing_ack_may_carry_peer_data(peripheral, peer_data):
 
 @pytest.mark.parametrize('sent', [False, True], ids=['not-sent', 'not-acked'])
 def test_periph_rem_key_missing_data_before_rejection_ack_closes(peripheral, sent):
-    """New peer data before the rejection is acknowledged closes the link.
-
-    Purpose: Verify that while a key-missing rejection is still unacknowledged, a
-    non-acknowledging data PDU from the peer is treated as a MIC failure and
-    closes the link (5.1.3.1). Runs with the rejection not yet sent and sent but
-    not acknowledged.
-
-    Steps:
-        1. The peer sends ENC_REQ; Host supplies no key.
-        2. Optionally the IUT transmits REJECT_IND first.
-        3. Lower Tester sends data without acknowledging.
-
-    Expected:
-        - Host gets Disconnection Complete (MIC failure).
+    """Verify that while a key-missing rejection is still unacknowledged, a
+    non-acknowledging data PDU from the peer is treated as a MIC failure and closes the
+    link (5.1.3.1). Runs with the rejection not yet sent and sent but not acknowledged.
     """
     peripheral_key_request(peripheral)
     peripheral.host('supply_key', None)
@@ -638,21 +452,9 @@ def test_periph_rem_key_missing_data_before_rejection_ack_closes(peripheral, sen
 
 
 def test_periph_rem_key_missing_rejection_keeps_response_timer(peripheral):
-    """Sending the key-missing rejection keeps the original response timer.
-
-    Purpose: Verify that transmitting the key-missing REJECT_IND does not restart
-    the procedure response timer, so T_PRT still expires on the original schedule
-    and closes the link if the rejection goes unacknowledged (5.1.3.1, T_PRT).
-
-    Steps:
-        1. The peer sends ENC_REQ; advance 1 ms; Host supplies no key.
-        2. Record the deadline and send REJECT_IND.
-        3. Advance to just before, then to, the deadline.
-
-    Expected:
-        - The deadline is unchanged by sending the rejection.
-        - The timer fires at the deadline, not one microsecond early.
-        - Host gets Disconnection Complete (LMP_OR_LL_RESPONSE_TIMEOUT).
+    """Verify that transmitting the key-missing REJECT_IND does not restart the
+    procedure response timer, so T_PRT still expires on the original schedule and closes
+    the link if the rejection goes unacknowledged (5.1.3.1, T_PRT).
     """
     peripheral_key_request(peripheral)
     peripheral.elapse(1000)
@@ -669,18 +471,8 @@ def test_periph_rem_key_missing_rejection_keeps_response_timer(peripheral):
 
 
 def test_periph_rem_host_never_answers(peripheral):
-    """If the Host never supplies a key, the procedure times out.
-
-    Purpose: Verify that when the Host never answers the LTK request for a
-    peer-initiated start, the procedure response timer expires and closes the link
-    (5.1.3, T_PRT).
-
-    Steps:
-        1. The peer sends ENC_REQ via peripheral_key_request().
-        2. Simulated time advances to the response deadline.
-
-    Expected:
-        - Host gets Disconnection Complete (LMP_OR_LL_RESPONSE_TIMEOUT).
+    """Verify that when the Host never answers the LTK request for a peer-initiated
+    start, the procedure response timer expires and closes the link (5.1.3, T_PRT).
     """
     peripheral_key_request(peripheral)
     assert peripheral.expire_response_timer()
@@ -693,20 +485,10 @@ def test_periph_rem_host_never_answers(peripheral):
     ids=['data', 'control'],
 )
 def test_periph_rem_no_new_traffic_while_key_pending(peripheral, llid, payload):
-    """New traffic while the key is pending closes the link and is not acked.
-
-    Purpose: Verify that while the Peripheral is waiting for the Host's key, a new
-    data or control PDU from the peer is a protocol violation that closes the link
-    as a MIC failure and is never acknowledged (5.1.3.1). Runs for new data and a
-    new control PDU (VERSION_IND).
-
-    Steps:
-        1. The peer sends ENC_REQ via peripheral_key_request().
-        2. Record rx_nesn and have the peer send the new PDU.
-
-    Expected:
-        - Host gets Disconnection Complete (MIC failure).
-        - rx_nesn is unchanged (the offending PDU is not acknowledged).
+    """Verify that while the Peripheral is waiting for the Host's key, a new data or
+    control PDU from the peer is a protocol violation that closes the link as a MIC
+    failure and is never acknowledged (5.1.3.1). Runs for new data and a new control PDU
+    (VERSION_IND).
     """
     peripheral_key_request(peripheral)
     rx_nesn = peripheral.connection.event.rx_nesn
@@ -717,19 +499,9 @@ def test_periph_rem_no_new_traffic_while_key_pending(peripheral, llid, payload):
 
 
 def test_periph_rem_terminate_allowed_while_key_pending(peripheral):
-    """TERMINATE_IND is still accepted while the Host key is pending.
-
-    Purpose: Verify that, unlike other new traffic, a peer TERMINATE_IND received
-    while awaiting the key is honoured and tears down the link with the peer's
-    reason (5.1.3.1, 5.1.6).
-
-    Steps:
-        1. The peer sends ENC_REQ via peripheral_key_request().
-        2. Lower Tester sends TERMINATE_IND (REMOTE_USER_TERMINATED).
-
-    Expected:
-        - The IUT emits only an Empty PDU (acknowledgment).
-        - Host gets Disconnection Complete (REMOTE_USER_TERMINATED).
+    """Verify that, unlike other new traffic, a peer TERMINATE_IND received while
+    awaiting the key is honoured and tears down the link with the peer's reason
+    (5.1.3.1, 5.1.6).
     """
     peripheral_key_request(peripheral)
     peripheral.lt_tx(
@@ -742,20 +514,9 @@ def test_periph_rem_terminate_allowed_while_key_pending(peripheral):
 
 
 def test_periph_rem_second_enc_req_after_start_is_a_collision(peripheral):
-    """A new ENC_REQ in the START_RSP state is a same-procedure collision.
-
-    Purpose: Verify that once the Peripheral has sent START_ENC_REQ, a fresh
-    ENC_REQ from the peer is refused as a same-procedure collision without leaving
-    the START_RSP state (5.1.3, 5.3).
-
-    Steps:
-        1. The peer sends ENC_REQ; Host supplies the key; the IUT sends
-           START_ENC_REQ.
-        2. Feed a new ENC_REQ into the encryption procedure.
-
-    Expected:
-        - The queued reply is LL_REJECT_EXT_IND (ENC_REQ, PROCEDURE_COLLISION).
-        - The encryption state stays START_RSP.
+    """Verify that once the Peripheral has sent START_ENC_REQ, a fresh ENC_REQ from the
+    peer is refused as a same-procedure collision without leaving the START_RSP state
+    (5.1.3, 5.3).
     """
     peripheral_key_request(peripheral)
     peripheral.host('supply_key', LTK)
@@ -770,17 +531,8 @@ def test_periph_rem_second_enc_req_after_start_is_a_collision(peripheral):
 
 
 def test_periph_rem_enc_req_on_encrypted_link_closes(peripheral):
-    """A plaintext ENC_REQ on an already encrypted link closes the link.
-
-    Purpose: Verify that an ENC_REQ arriving in plaintext on an already encrypted
-    link is a MIC failure and terminates the connection (5.1.3.2).
-
-    Steps:
-        1. Start on an encrypted link.
-        2. Lower Tester sends ENC_REQ (plaintext).
-
-    Expected:
-        - Host gets Disconnection Complete (MIC failure).
+    """Verify that an ENC_REQ arriving in plaintext on an already encrypted link is a
+    MIC failure and terminates the connection (5.1.3.2).
     """
     peripheral.enable_encryption()
     peripheral.lt_tx(enc_req())
@@ -788,19 +540,9 @@ def test_periph_rem_enc_req_on_encrypted_link_closes(peripheral):
 
 
 def test_periph_host_admission(peripheral):
-    """supply_key is disallowed when idle and rejects an unknown handle.
-
-    Purpose: Verify Host admission for supply_key on the Peripheral: it is refused
-    with Command Disallowed when no key request is pending, and an unknown handle
-    returns Unknown Connection Identifier (5.1.3).
-
-    Steps:
-        1. Host calls supply_key with no key request pending.
-        2. Call supply_key on an unknown handle (0x0EFF).
-
-    Expected:
-        - The idle supply_key returns COMMAND_DISALLOWED.
-        - The unknown-handle call returns UNKNOWN_CONNECTION_IDENTIFIER.
+    """Verify Host admission for supply_key on the Peripheral: it is refused with
+    Command Disallowed when no key request is pending, and an unknown handle returns
+    Unknown Connection Identifier (5.1.3).
     """
     assert peripheral.host('supply_key', LTK) == ErrorCode.COMMAND_DISALLOWED_ERROR
     unknown = peripheral.controller.le_procedures.ll.connections.supply_key(0x0EFF, LTK)
@@ -824,20 +566,9 @@ def peripheral_pause(dut):
 
 
 def test_periph_rem_refresh(peripheral):
-    """A peer-initiated key refresh completes and reports Key Refresh Complete.
-
-    Purpose: Verify the Peripheral remote key refresh (5.1.3): after the
-    PAUSE_ENC_REQ/RSP pause, a new ENC_REQ drives a fresh key request and start,
-    data is paused throughout, and the result is Key Refresh Complete.
-
-    Steps:
-        1. Run peripheral_pause() to pause via PAUSE_ENC_REQ/RSP; data is paused.
-        2. The peer sends ENC_REQ; the Host supplies the key.
-        3. Exchange ENC_RSP, START_ENC_REQ and START_ENC_RSP.
-
-    Expected:
-        - Host gets Encryption Key Refresh Complete (SUCCESS) and nothing else.
-        - Data is no longer paused afterwards.
+    """Verify the Peripheral remote key refresh (5.1.3): after the PAUSE_ENC_REQ/RSP
+    pause, a new ENC_REQ drives a fresh key request and start, data is paused
+    throughout, and the result is Key Refresh Complete.
     """
     peripheral_pause(peripheral)
     assert peripheral.data_paused()
@@ -860,25 +591,10 @@ def test_periph_rem_refresh(peripheral):
 
 @pytest.mark.parametrize('acknowledged', [True, False], ids=['ack', 'timeout'])
 def test_periph_rem_refresh_key_missing_terminates(peripheral, acknowledged):
-    """A missing key during a refresh ends the link via ACL Termination.
-
-    Purpose: Verify that after an Encryption Pause, a missing key for the refresh
-    ends the link by sending TERMINATE_IND (not resuming plaintext), that the
-    aborted encryption timer cannot pre-empt T_terminate, and that paused data
-    never escapes (5.1.3, 5.1.6). Runs with the termination acknowledged and with
-    it timing out.
-
-    Steps:
-        1. Run peripheral_pause(); the peer sends ENC_REQ; the IUT sends ENC_RSP.
-        2. Answer late so the old T_PRT would nearly expire; queue data that must
-           not escape; Host supplies no key.
-        3. Advance past the aborted encryption deadline, then either acknowledge
-           the TERMINATE_IND or let T_terminate expire.
-
-    Expected:
-        - The IUT sends LL_TERMINATE_IND (key missing) and clears the deadline.
-        - The link does not close at the stale encryption deadline.
-        - Host gets Disconnection Complete (PIN_OR_KEY_MISSING).
+    """Verify that after an Encryption Pause, a missing key for the refresh ends the
+    link by sending TERMINATE_IND (not resuming plaintext), that the aborted encryption
+    timer cannot pre-empt T_terminate, and that paused data never escapes (5.1.3,
+    5.1.6). Runs with the termination acknowledged and with it timing out.
     """
     peripheral_pause(peripheral)
     peripheral.event_prepare()
@@ -927,21 +643,8 @@ def phy_then_enc_req(dut, *, extended=False):
 
 @pytest.mark.parametrize('wrong_page', [False, True])
 def test_delayed_feature_unknown_rsp_survives_ignored_page(peripheral, wrong_page):
-    """An ignored feature page cannot turn a delayed UNKNOWN_RSP into a MIC failure.
-
-    Purpose: Retain the outstanding feature exchange during Encryption Start
-    (Core Vol 6, Part B, 5.1.3.1 and 5.1.4.3).
-
-    Steps:
-        1. Start Read All Remote Features and receive the IUT's page-1 request.
-        2. Optionally send a wrong-page response, then send ENC_REQ.
-        3. Acknowledge ENC_RSP with UNKNOWN_RSP for the feature-page request.
-        4. Supply no key, receive the key-missing rejection and acknowledge it.
-
-    Expected:
-        The Host feature request completes as Unsupported Remote Feature (0x1A).
-        The connection stays open, Encryption Start retains its own deadline,
-        and rejecting the missing key resumes the paused data path.
+    """Retain the outstanding feature exchange during Encryption Start (Core Vol 6, Part
+    B, 5.1.3.1 and 5.1.4.3).
     """
     peripheral.host_start('read_remote_features', pages=1)
     peripheral.event_prepare()
@@ -976,28 +679,12 @@ def test_delayed_feature_unknown_rsp_survives_ignored_page(peripheral, wrong_pag
 @pytest.mark.parametrize('extended', [False, True], ids=['reject', 'reject-ext'])
 @pytest.mark.parametrize('when', ['before-enc-rsp', 'after-enc-rsp', 'after-unknown'])
 def test_delayed_unknown_rsp_survives_key_rejection(peripheral, extended, when):
-    """A delayed UNKNOWN_RSP for a pre-ENC_REQ PHY procedure survives key rejection.
-
-    Purpose: Verify that a PHY procedure started before ENC_REQ may be completed by
-    a late UNKNOWN_RSP while encryption is being rejected for a missing key: the
-    PHY completes as unsupported, the encryption response timer is untouched, the
-    rejection is still sent, and paused data resumes without a stale PHY timer
-    (5.1.3.1). Runs for plain/extended rejection and for supplying no key before
-    ENC_RSP, after ENC_RSP, or after the UNKNOWN_RSP.
-
-    Steps:
-        1. Start PHY then receive ENC_REQ via phy_then_enc_req(); queue data.
-        2. Depending on 'when', Host supplies no key before/after ENC_RSP.
-        3. Lower Tester sends UNKNOWN_RSP(PHY_REQ) while acking ENC_RSP.
-        4. The IUT sends the key-missing rejection; the peer acknowledges it.
-
-    Expected:
-        - The link stays open and encryption stays busy with an unchanged deadline.
-        - Host gets LE PHY Update Complete (UNSUPPORTED_REMOTE_FEATURE) and the
-          PHY request is cleared.
-        - The rejection (REJECT_IND or REJECT_EXT_IND) is sent and, once acked,
-          encryption is no longer busy and the queued data is delivered.
-        - No stale PHY timer fires afterwards.
+    """Verify that a PHY procedure started before ENC_REQ may be completed by a late
+    UNKNOWN_RSP while encryption is being rejected for a missing key: the PHY completes
+    as unsupported, the encryption response timer is untouched, the rejection is still
+    sent, and paused data resumes without a stale PHY timer (5.1.3.1). Runs for
+    plain/extended rejection and for supplying no key before ENC_RSP, after ENC_RSP, or
+    after the UNKNOWN_RSP.
     """
     phy_then_enc_req(peripheral, extended=extended)
     peripheral.connection.enqueue_acl(False, b'queued')
@@ -1033,22 +720,10 @@ def test_delayed_unknown_rsp_survives_key_rejection(peripheral, extended, when):
     'invalid', ['not-sent', 'wrong-opcode', 'wrong-length', 'wrong-llid']
 )
 def test_delayed_unknown_rsp_exception_is_narrow(peripheral, invalid):
-    """The delayed-UNKNOWN_RSP exception admits only the exact expected PDU.
-
-    Purpose: Verify that the narrow exception allowing a plaintext UNKNOWN_RSP
-    after ENC_RSP is tightly scoped: anything but the exact UNKNOWN_RSP(PHY_REQ)
-    on a control LLID after ENC_RSP is a MIC failure that closes the link
-    (5.1.3.1). Runs for not-sent (no ENC_RSP yet), wrong opcode, wrong length and
-    wrong LLID.
-
-    Steps:
-        1. Start PHY then receive ENC_REQ; Host supplies no key.
-        2. Unless 'not-sent', the IUT sends ENC_RSP first.
-        3. Lower Tester sends the malformed/early response (bad opcode, length or
-           LLID) without acknowledging.
-
-    Expected:
-        - Host gets Disconnection Complete (MIC failure).
+    """Verify that the narrow exception allowing a plaintext UNKNOWN_RSP after ENC_RSP
+    is tightly scoped: anything but the exact UNKNOWN_RSP(PHY_REQ) on a control LLID
+    after ENC_RSP is a MIC failure that closes the link (5.1.3.1). Runs for not-sent (no
+    ENC_RSP yet), wrong opcode, wrong length and wrong LLID.
     """
     phy_then_enc_req(peripheral)
     peripheral.host('supply_key', None)
@@ -1067,26 +742,11 @@ def test_delayed_unknown_rsp_exception_is_narrow(peripheral, invalid):
 
 @pytest.mark.parametrize('mode', ['plaintext', 'encrypted', 'bad-mic'])
 def test_delayed_unknown_rsp_with_key_keeps_handshake(peripheral, mode):
-    """A delayed UNKNOWN_RSP with a key present does not break the start handshake.
-
-    Purpose: Verify that, with the key supplied, a late UNKNOWN_RSP for the earlier
-    PHY procedure completes that procedure without disturbing the encryption start
-    handshake: plaintext before START_ENC_REQ and encrypted after both complete
-    the PHY, while a bad-MIC copy closes the link and preserves the PHY request
-    (5.1.3.1). Runs for plaintext, encrypted and bad-MIC delivery.
-
-    Steps:
-        1. Start PHY then receive ENC_REQ; Host supplies the key; IUT sends
-           ENC_RSP.
-        2. For plaintext send the UNKNOWN_RSP before START_ENC_REQ; otherwise ack
-           and let the IUT send START_ENC_REQ, then deliver the UNKNOWN_RSP
-           encrypted or with a corrupted MIC.
-
-    Expected:
-        - Bad-MIC: Host gets Disconnection Complete (MIC failure) and the PHY
-          request is preserved.
-        - Otherwise: the encryption state is START_RSP, Host gets LE PHY Update
-          Complete, the PHY request is cleared and data is paused.
+    """Verify that, with the key supplied, a late UNKNOWN_RSP for the earlier PHY
+    procedure completes that procedure without disturbing the encryption start
+    handshake: plaintext before START_ENC_REQ and encrypted after both complete the PHY,
+    while a bad-MIC copy closes the link and preserves the PHY request (5.1.3.1). Runs
+    for plaintext, encrypted and bad-MIC delivery.
     """
     phy_then_enc_req(peripheral)
     peripheral.host('supply_key', LTK)
@@ -1123,20 +783,9 @@ def test_delayed_unknown_rsp_with_key_keeps_handshake(peripheral, mode):
     ids=['version', 'feature', 'ping'],
 )
 def test_other_control_waits_for_encryption(central, payload):
-    """Other control PDUs queued during an Encryption Start wait for it to finish.
-
-    Purpose: Verify that a non-encryption control PDU queued while Encryption Start
-    is in progress is held back until the encryption state leaves the pausing
-    phase, then sent (5.1.3.1). Runs for VERSION_IND, FEATURE_RSP and PING_RSP.
-
-    Steps:
-        1. Host starts Encryption Start and queues the control PDU.
-        2. The IUT sends LL_ENC_REQ; the peer acknowledges; only Empty PDUs go out.
-        3. Force the encryption state to IDLE.
-
-    Expected:
-        - While encrypting, only an Empty PDU is sent and no control PDU waits.
-        - After IDLE the queued control PDU is transmitted.
+    """Verify that a non-encryption control PDU queued while Encryption Start is in
+    progress is held back until the encryption state leaves the pausing phase, then sent
+    (5.1.3.1). Runs for VERSION_IND, FEATURE_RSP and PING_RSP.
     """
     central.host_start('enable_encryption', RAND, EDIV, LTK)
     central.connection.llcp.respond(payload)
@@ -1150,19 +799,9 @@ def test_other_control_waits_for_encryption(central, payload):
 
 
 def test_phy_update_completes_before_encryption(central):
-    """A completed PHY Update leaves no exchange that could authorize a late RSP.
-
-    Purpose: Verify that a fully completed PHY Update leaves no outstanding local
-    exchange, so it cannot later authorize a delayed UNKNOWN_RSP exception against
-    an encryption start (5.1.3.1).
-
-    Steps:
-        1. Host starts a PHY Update; the IUT sends LL_PHY_REQ.
-        2. Lower Tester sends PHY_RSP; the IUT sends PHY_UPDATE_IND; the peer acks.
-
-    Expected:
-        - Host gets LE PHY Update Complete (SUCCESS).
-        - No local exchange remains recorded.
+    """Verify that a fully completed PHY Update leaves no outstanding local exchange, so
+    it cannot later authorize a delayed UNKNOWN_RSP exception against an encryption
+    start (5.1.3.1).
     """
     central.host_start('request_phy', PHY_1M, PHY_1M, 0)
     central.event_prepare()
@@ -1187,21 +826,9 @@ def test_phy_update_completes_before_encryption(central):
     ],
 )
 def test_queued_pdu_restarts_timer_but_retransmission_does_not(central, state, opcode):
-    """Queuing an encryption PDU (re)arms the timer; retransmission does not.
-
-    Purpose: Verify that enqueuing an encryption-handshake PDU sets the procedure
-    response deadline to now + T_PRT, while resending the same PDU does not move
-    that deadline (5.1.3, T_PRT). Runs over each (state, opcode) pair of the
-    encryption handshake.
-
-    Steps:
-        1. Force the encryption state and advance 100 us.
-        2. Enqueue the opcode and record the deadline.
-        3. Advance 100 us and mark the PDU sent twice.
-
-    Expected:
-        - The deadline equals now + 40 s when the PDU is enqueued.
-        - The two retransmissions leave the deadline unchanged.
+    """Verify that enqueuing an encryption-handshake PDU sets the procedure response
+    deadline to now + T_PRT, while resending the same PDU does not move that deadline
+    (5.1.3, T_PRT). Runs over each (state, opcode) pair of the encryption handshake.
     """
     encryption = central.encryption
     encryption.state = state
@@ -1224,23 +851,9 @@ def ping_reserve(dut):
 
 
 def test_ping_loc_before_authenticated_payload_timeout(central):
-    """LE Ping fires before the authenticated payload timeout and then restarts it.
-
-    Purpose: Verify that on an encrypted link an LE Ping is scheduled one ping
-    reserve before the Authenticated Payload Timeout. LL_PING_RSP completes
-    the procedure and its valid MIC restarts the payload timer (5.1.8, 5.2, 5.4).
-
-    Steps:
-        1. Start on an encrypted link; read the authenticated timeout.
-        2. Advance to just before, then to, the scheduled ping time.
-        3. The IUT sends LL_PING_REQ; the peer answers LL_PING_RSP.
-
-    Expected:
-        - Nothing goes out before the scheduled time.
-        - Queuing LL_PING_REQ starts T_PRT.
-        - After the response the ping is no longer pending and the payload timer
-          is rescheduled one ping reserve before the next timeout; the Host sees
-          nothing.
+    """Verify that on an encrypted link an LE Ping is scheduled one ping reserve before
+    the Authenticated Payload Timeout. LL_PING_RSP completes the procedure and its valid
+    MIC restarts the payload timer (5.1.8, 5.2, 5.4).
     """
     central.enable_encryption()
     timeout = central.encryption.auth_timeout_us
@@ -1264,20 +877,9 @@ def test_ping_loc_before_authenticated_payload_timeout(central):
 
 
 def test_ping_unanswered_reports_timeout_and_keeps_link(central):
-    """An unanswered LE Ping reports the Authenticated Payload Timeout, link up.
-
-    Purpose: Verify that when a sent LL_PING_REQ is not answered, the Authenticated
-    Payload Timeout Expired event is reported to the Host but the link is kept open
-    (5.1.8, 5.4).
-
-    Steps:
-        1. Start on an encrypted link; expire the response timer to trigger a ping.
-        2. The IUT sends LL_PING_REQ; the peer acknowledges but does not answer.
-        3. Expire the response timer again.
-
-    Expected:
-        - Host gets Authenticated Payload Timeout Expired for the handle.
-        - The link stays open and awaits LL_PING_RSP until T_PRT expires.
+    """Verify that when a sent LL_PING_REQ is not answered, the Authenticated Payload
+    Timeout Expired event is reported to the Host but the link is kept open (5.1.8,
+    5.4).
     """
     central.enable_encryption()
     central.expire_response_timer()
@@ -1301,18 +903,8 @@ def test_ping_unanswered_reports_timeout_and_keeps_link(central):
 
 @pytest.mark.parametrize('encrypt', [True, False], ids=['encrypted', 'plain'])
 def test_ping_rem(peripheral, encrypt):
-    """A peer LL_PING_REQ is answered with LL_PING_RSP, encrypted or plaintext.
-
-    Purpose: Verify that the Peripheral answers a received LL_PING_REQ with
-    LL_PING_RSP and surfaces nothing to the Host (5.1.8). Runs on an encrypted and
-    an unencrypted link.
-
-    Steps:
-        1. Optionally start on an encrypted link.
-        2. The peer sends LL_PING_REQ; the IUT answers LL_PING_RSP; the peer acks.
-
-    Expected:
-        - LL_PING_RSP is sent and nothing reaches the Host.
+    """Verify that the Peripheral answers a received LL_PING_REQ with LL_PING_RSP and
+    surfaces nothing to the Host (5.1.8). Runs on an encrypted and an unencrypted link.
     """
     if encrypt:
         peripheral.enable_encryption()
@@ -1325,38 +917,17 @@ def test_ping_rem(peripheral, encrypt):
 
 
 def test_unencrypted_link_has_no_ping(central):
-    """An unencrypted link never schedules an LE Ping.
-
-    Purpose: Verify that on an unencrypted link there is no Authenticated Payload
-    Timeout, so no ping is ever scheduled regardless of elapsed time (5.1.8, 5.4).
-
-    Steps:
-        1. On the default (unencrypted) link, check the next deadline.
-        2. Advance far past many authenticated-timeout periods.
-
-    Expected:
-        - The next deadline is 0 and no timer fires.
+    """Verify that on an unencrypted link there is no Authenticated Payload Timeout, so
+    no ping is ever scheduled regardless of elapsed time (5.1.8, 5.4).
     """
     assert central.encryption.next_deadline_us is None
     assert not central.elapse(10 * central.encryption.auth_timeout_us)
 
 
 def test_authenticated_timeout_host_command(central):
-    """Set Authenticated Payload Timeout validates value and handle.
-
-    Purpose: Verify the Host command to set the Authenticated Payload Timeout: a
-    valid value is stored, zero is rejected as an invalid parameter, and an
-    unknown handle is rejected (5.4, Vol 4, Part E, 7.3.94).
-
-    Steps:
-        1. Host sets the authenticated timeout to 2 s.
-        2. Host sets it to 0.
-        3. Call set_authenticated_timeout on an unknown handle (0x0EFF).
-
-    Expected:
-        - The 2 s value is accepted and stored.
-        - Zero returns INVALID_COMMAND_PARAMETERS.
-        - The unknown handle returns UNKNOWN_CONNECTION_IDENTIFIER.
+    """Verify the Host command to set the Authenticated Payload Timeout: a valid value
+    is stored, zero is rejected as an invalid parameter, and an unknown handle is
+    rejected (5.4, Vol 4, Part E, 7.3.94).
     """
     assert central.host('set_authenticated_timeout', 2_000_000) == ErrorCode.SUCCESS
     assert central.encryption.auth_timeout_us == 2_000_000
@@ -1373,19 +944,8 @@ def test_authenticated_timeout_host_command(central):
 
 
 def test_writing_authenticated_timeout_restarts_timer_on_subrated_link(peripheral):
-    """Restart the authenticated payload timer on a successful write.
-
-    Purpose: Verify a new timeout starts at the HCI write on an encrypted
-    connection (Core Vol 6, Part B, 5.4).
-
-    Steps:
-        1. Apply factor 3 and latency 2 to a 10 ms connection.
-        2. Wait 100 ms without a valid MIC, then write a 90 ms timeout.
-        3. Wait until just before the new deadline and then until expiry.
-
-    Expected:
-        - The command succeeds and sends no immediate expiry notification.
-        - The Host receives an expiry after 90 ms measured from the write.
+    """Verify a new timeout starts at the HCI write on an encrypted connection (Core Vol
+    6, Part B, 5.4).
     """
     peripheral.set_parameters(interval=8)
     peripheral.enable_encryption()
@@ -1417,17 +977,8 @@ def test_writing_authenticated_timeout_restarts_timer_on_subrated_link(periphera
 
 
 def test_unsolicited_ping_rsp_is_ignored(central):
-    """An unsolicited LL_PING_RSP is silently ignored.
-
-    Purpose: Verify that a PING_RSP received without a pending ping is dropped
-    without affecting the Host (5.1.8).
-
-    Steps:
-        1. Lower Tester sends LL_PING_RSP with no ping outstanding.
-        2. Run one connection event.
-
-    Expected:
-        - Nothing reaches the Host.
+    """Verify that a PING_RSP received without a pending ping is dropped without
+    affecting the Host (5.1.8).
     """
     central.lt_tx(pdu(Opcode.LL_PING_RSP))
     central.run_events(1)
@@ -1435,19 +986,9 @@ def test_unsolicited_ping_rsp_is_ignored(central):
 
 
 def test_unexpected_encryption_reject_is_answered_unknown(central):
-    """An unexpected encryption reject is answered with LL_UNKNOWN_RSP.
-
-    Purpose: Verify that a REJECT_EXT_IND for ENC_REQ arriving when no encryption
-    procedure is outstanding is treated as an unexpected PDU and answered with
-    LL_UNKNOWN_RSP, like Zephyr's ctrl_invalid (2.4.2).
-
-    Steps:
-        1. Lower Tester sends REJECT_EXT_IND(ENC_REQ, PROCEDURE_COLLISION) with no
-           encryption procedure in flight.
-
-    Expected:
-        - The IUT answers LL_UNKNOWN_RSP for LL_REJECT_EXT_IND.
-        - Nothing reaches the Host and encryption is not busy.
+    """Verify that a REJECT_EXT_IND for ENC_REQ arriving when no encryption procedure is
+    outstanding is treated as an unexpected PDU and answered with LL_UNKNOWN_RSP, like
+    Zephyr's ctrl_invalid (2.4.2).
     """
     # Like Zephyr's ctrl_invalid: an unexpected PDU gets LL_UNKNOWN_RSP.
     central.lt_tx(reject_ext_ind(Opcode.LL_ENC_REQ, PROCEDURE_COLLISION))
@@ -1460,21 +1001,9 @@ def test_unexpected_encryption_reject_is_answered_unknown(central):
 # Retransmissions across RX security transitions (Part E, 2; 5.1.3.2)
 # ---------------------------------------------------------------------------
 def test_duplicate_pause_req_survives_rx_mode_switch(peripheral):
-    """The Central retries its encrypted PAUSE_ENC_REQ after our RX went plain.
-
-    Purpose: Verify that when a retransmitted PAUSE_ENC_REQ arrives after the
-    Peripheral's RX has switched to plaintext, the duplicate is recognised from
-    the cached snapshot and decrypted without advancing the RX counter or closing
-    the link (5.1.3.2, Part E).
-
-    Steps:
-        1. Start on an encrypted link; the peer sends PAUSE_ENC_REQ; the IUT
-           answers PAUSE_ENC_RSP so TX stays encrypted but RX goes plaintext.
-        2. Replay the same received bytes as a duplicate through the cipher.
-
-    Expected:
-        - The duplicate decrypts to LL_PAUSE_ENC_REQ.
-        - The link stays open and the RX counter is unchanged.
+    """Verify that when a retransmitted PAUSE_ENC_REQ arrives after the Peripheral's RX
+    has switched to plaintext, the duplicate is recognised from the cached snapshot and
+    decrypted without advancing the RX counter or closing the link (5.1.3.2, Part E).
     """
     peripheral.enable_encryption()
     peripheral.lt_tx(pdu(Opcode.LL_PAUSE_ENC_REQ))
@@ -1493,20 +1022,7 @@ def test_duplicate_pause_req_survives_rx_mode_switch(peripheral):
 
 
 def test_duplicate_authenticated_pdu_refreshes_payload_timer(central):
-    """A duplicate authenticated PDU refreshes the payload timer, not delivery.
-
-    Purpose: Verify that re-accepting a previously received authenticated data PDU
-    updates the last-authenticated time (keeping the Authenticated Payload Timeout
-    fresh) without re-delivering its payload to the Host (5.4, Part E).
-
-    Steps:
-        1. Start on an encrypted link; the peer sends 'first'; it is drained.
-        2. Advance 1 ms, then replay the same received bytes.
-
-    Expected:
-        - last_authenticated_us becomes the current time.
-        - No ACL data is delivered a second time.
-    """
+    """A duplicate authenticated PDU refreshes the payload timer, not delivery."""
     central.enable_encryption()
     central.lt_tx_data(b'first')
     central.acl_received()
@@ -1518,18 +1034,9 @@ def test_duplicate_authenticated_pdu_refreshes_payload_timer(central):
 
 
 def test_plaintext_duplicate_cannot_pass_as_encrypted(central):
-    """A pre-encryption PDU retried after encryption starts is a MIC failure.
-
-    Purpose: Verify that a plaintext PDU received before encryption, if replayed
-    after encryption has been enabled, cannot be accepted as encrypted: it fails
-    the MIC check and closes the link (5.1.3.2).
-
-    Steps:
-        1. The peer sends plaintext 'plain'; it is drained and its snapshot kept.
-        2. Start encryption, restore the plaintext snapshot, and replay the bytes.
-
-    Expected:
-        - Host gets Disconnection Complete (MIC failure).
+    """Verify that a plaintext PDU received before encryption, if replayed after
+    encryption has been enabled, cannot be accepted as encrypted: it fails the MIC check
+    and closes the link (5.1.3.2).
     """
     central.lt_tx_data(b'plain')
     central.acl_received()
@@ -1544,24 +1051,11 @@ def test_plaintext_duplicate_cannot_pass_as_encrypted(central):
 
 @pytest.mark.parametrize('fatal', [False, True])
 def test_resolved_peer_encryption_failure_discards_private_addresses(central, fatal):
-    """Encryption failure on a resolved peer rotates both cached RPAs.
-
-    Purpose: Verify that when encryption fails on a connection whose peer was
-    resolved, the Controller discards the local and peer RPAs for that
-    resolving-list entry, because a wrong IRK can resolve a peer by accident,
-    while the connection keeps its original address metadata (Vol 6, Part B,
-    4.7). Covers ordinary key rejection and fatal MIC termination.
-
-    Steps:
-        1. Add the connected peer's identity to the resolving list.
-        2. Generate the local RPA, read the peer RPA, and record both on the
-           connection.
-        3. Fail encryption with Key Missing, or terminate with MIC Failure.
-
-    Expected:
-        - The resolving list's local and peer RPAs both differ from the
-          originals.
-        - The connection still records the original local and peer RPAs.
+    """Verify that when encryption fails on a connection whose peer was resolved, the
+    Controller discards the local and peer RPAs for that resolving-list entry, because a
+    wrong IRK can resolve a peer by accident, while the connection keeps its original
+    address metadata (Vol 6, Part B, 4.7). Covers ordinary key rejection and fatal MIC
+    termination.
     """
     privacy = central.link.privacy
     identity = central.connection.peer
