@@ -30,7 +30,7 @@ sequenceDiagram
     App->>Device: endpoint.connection() and connect()
     Device->>PHY: Publish registration lock and open FIFOs
     App->>Sim: synchronize()
-    Sim-->>App: All device registration locks are present
+    Sim-->>App: All devices registered or finished cleanly
     App->>Device: close()
     Device->>PHY: DISCONNECT and release registration
     App->>Sim: Exit context after all caller devices leave
@@ -40,7 +40,9 @@ sequenceDiagram
     Process->>Process: Close log and remove state directory
 ```
 
-The PHY opens participant FIFOs in ID order. Start participants so earlier connections can progress while later participants join. The registration barrier waits for locks and reports a timeout or an early PHY exit. The default connection mode uses nonblocking FIFO operations on a wall-clock asyncio loop. `blocking=True` allows a simulation-time loop to own the connection while other blocking participants run in their own threads. [Simulation lifecycle](../src/bs2g4phy/simulation.py) · [Connection contract](../src/bs2g4phy/device.py)
+The PHY opens participant FIFOs in ID order. Devices can publish their locks before the PHY opens their FIFOs. Each lock therefore reports only its own device's registration. A short-lived interference source can disconnect before the first poll. The simulation accepts a successful exit once that source's FIFOs are gone and checks all managed processes for failures until registration completes.
+
+The default connection mode uses nonblocking FIFO operations on a wall-clock asyncio loop. `blocking=True` allows a simulation-time loop to own the connection while other blocking participants run in their own threads. [Simulation lifecycle](../src/bs2g4phy/simulation.py) · [Connection contract](../src/bs2g4phy/device.py)
 
 <details>
 <summary>Interfaces in this flow</summary>

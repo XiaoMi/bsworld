@@ -203,81 +203,6 @@ def test_preflight_validation_failure_does_not_freeze_simulation(
         assert simulation.results_dir == native_build / 'results' / 'sim'
 
 
-def test_synchronize_reports_interference_nonzero_exit_immediately(
-    simulation, native_build, monkeypatch
-):
-    playback = native_build / 'bin' / 'bs_device_2G4_playbackv2'
-    playback.touch(mode=0o755)
-    simulation.add_device()
-    simulation.add_interference(PlaybackInterference('missing'))
-    phy = Mock(returncode=0)
-    phy.poll.return_value = None
-    interferer = Mock()
-    interferer.poll.return_value = 255
-
-    def spawn(args, *, cwd, **options):
-        if args[0] == playback:
-            return interferer
-        (simulation.state_dir / '2G4.phy.lock').touch()
-        return phy
-
-    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
-    with pytest.raises(
-        RuntimeError,
-        match=r'interference device 1 exited with status 255.*interf_1\.log',
-    ):
-        with simulation:
-            (simulation.state_dir / '2G4.d0.lock').touch()
-            simulation.synchronize()
-
-
-def test_synchronize_distinguishes_clean_completion_from_unregistered_zero_exit(
-    simulation, native_build, monkeypatch
-):
-    wlan = native_build / 'bin' / 'bs_device_2G4_WLAN_actmod'
-    wlan.touch(mode=0o755)
-    simulation.add_device()
-    simulation.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
-    phy = Mock(returncode=0)
-    phy.poll.return_value = None
-    interferer = Mock()
-    interferer.poll.return_value = 0
-
-    def spawn(args, *, cwd, **options):
-        if args[0] == wlan:
-            return interferer
-        (simulation.state_dir / '2G4.phy.lock').touch()
-        return phy
-
-    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
-    # FIFOs still present -> PHY is still blocked waiting -> must fail fast.
-    with pytest.raises(
-        RuntimeError, match='interference device 1 exited with status 0'
-    ):
-        with simulation:
-            (simulation.state_dir / '2G4.d0.lock').touch()
-            (simulation.state_dir / '2G4.d1.dtp').touch()
-            simulation.synchronize()
-
-    # No FIFOs left -> device registered and disconnected cleanly -> succeeds.
-    sim2 = PhySimulation(
-        'sim_clean', directory=native_build, log_dir=simulation.log_dir / 'clean'
-    )
-    sim2.add_device()
-    sim2.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
-
-    def spawn2(args, *, cwd, **options):
-        if args[0] == wlan:
-            return interferer
-        (sim2.state_dir / '2G4.phy.lock').touch()
-        return phy
-
-    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn2)
-    with sim2:
-        (sim2.state_dir / '2G4.d0.lock').touch()
-        sim2.synchronize()
-
-
 def test_owns_endpoint_distinguishes_same_sim_id_instances(tmp_path, native_build):
     first = PhySimulation('same_id', directory=native_build, log_dir=tmp_path / 'a')
     second = PhySimulation('same_id', directory=native_build, log_dir=tmp_path / 'b')
@@ -290,102 +215,104 @@ def test_owns_endpoint_distinguishes_same_sim_id_instances(tmp_path, native_buil
     assert not first.owns_endpoint(ep_b)
 
 
-def test_synchronize_rejects_nonzero_exit_even_with_leftover_lock(
-    simulation, native_build, monkeypatch
-):
-    playback = native_build / 'bin' / 'bs_device_2G4_playbackv2'
-    playback.touch(mode=0o755)
-    simulation.add_device()
-    simulation.add_interference(PlaybackInterference('broken'))
+@pytest.fixture
+def wlan_process(simulation, native_build, monkeypatch):
+    wlan = native_build / 'bin' / 'bs_device_2G4_WLAN_actmod'
+    wlan.touch(mode=0o755)
     phy = Mock(returncode=0)
     phy.poll.return_value = None
-    interferer = Mock()
-    interferer.poll.return_value = 255
+    child = Mock()
+    child.poll.return_value = None
 
-    def spawn(args, *, cwd, **options):
-        if args[0] == playback:
-            return interferer
+    def spawn(args, **kwargs):
+        if args[0] == wlan:
+            return child
         (simulation.state_dir / '2G4.phy.lock').touch()
         return phy
 
     monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
-    with pytest.raises(RuntimeError, match='exited with status 255'):
-        with simulation:
-            (simulation.state_dir / '2G4.d0.lock').touch()
-            # Leftover lock must not hide a non-zero exit code.
+    return child
+
+
+@pytest.mark.parametrize('leftover_lock', [False, True])
+def test_interference_failure_during_registration(
+    simulation, wlan_process, leftover_lock
+):
+    simulation.add_device()
+    simulation.add_interference(WlanInterference(channel=6))
+    wlan_process.poll.return_value = 255
+    with simulation:
+        (simulation.state_dir / '2G4.d0.lock').touch()
+        if leftover_lock:
             (simulation.state_dir / '2G4.d1.lock').touch()
+        with pytest.raises(
+            RuntimeError,
+            match=r'interference device 1 exited with status 255.*interf_1\.log',
+        ):
             simulation.synchronize()
 
 
-def test_synchronize_confirms_many_short_lived_interferers_in_constant_time(
-    tmp_path, native_build, monkeypatch
+def test_interference_failure_while_another_device_is_joining(
+    simulation, wlan_process, monkeypatch
 ):
-    wlan = native_build / 'bin' / 'bs_device_2G4_WLAN_actmod'
-    wlan.touch(mode=0o755)
-    monkeypatch.setattr('bs2g4phy.device.simulation_root', lambda: tmp_path / 'state')
-    sim = PhySimulation('many_short', directory=native_build, log_dir=tmp_path / 'log')
-    sim.add_device()
-    for _ in range(100):
-        sim.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
+    simulation.add_interference(WlanInterference(channel=6))
+    simulation.add_device()
 
-    phy = Mock(returncode=0)
-    phy.poll.return_value = None
-    interferer = Mock()
-    interferer.poll.return_value = 0
+    def join_last_device(_seconds):
+        wlan_process.poll.return_value = 255
+        (simulation.state_dir / '2G4.d1.lock').touch()
 
-    def spawn(args, *, cwd, **options):
-        if args[0] == wlan:
-            return interferer
-        (sim.state_dir / '2G4.phy.lock').touch()
-        return phy
-
-    clock = [0.0]
-
-    def fake_monotonic() -> float:
-        return clock[0]
-
-    def fake_sleep(seconds: float) -> None:
-        clock[0] += seconds
-
-    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
-    monkeypatch.setattr('bs2g4phy.simulation.time.monotonic', fake_monotonic)
-    monkeypatch.setattr('bs2g4phy.simulation.time.sleep', fake_sleep)
-
-    with sim:
-        (sim.state_dir / '2G4.d0.lock').touch()
-        sim.synchronize()
-
-    assert clock[0] < 0.1
+    monkeypatch.setattr('bs2g4phy.simulation.time.sleep', join_last_device)
+    with simulation:
+        (simulation.state_dir / '2G4.d0.lock').touch()
+        with pytest.raises(
+            RuntimeError, match='interference device 0 exited with status 255'
+        ):
+            simulation.synchronize()
 
 
-def test_synchronize_confirms_lower_zero_exit_immediately_when_later_device_active(
-    tmp_path, native_build, monkeypatch
+@pytest.mark.parametrize('suffix', ['dtp', 'ptd'])
+def test_later_device_lock_cannot_confirm_an_earlier_exit(
+    simulation, wlan_process, suffix
 ):
-    wlan = native_build / 'bin' / 'bs_device_2G4_WLAN_actmod'
-    wlan.touch(mode=0o755)
-    monkeypatch.setattr('bs2g4phy.device.simulation_root', lambda: tmp_path / 'state')
-    sim = PhySimulation('ordered', directory=native_build, log_dir=tmp_path / 'log')
-    sim.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
-    sim.add_device()
+    simulation.add_interference(WlanInterference(channel=6))
+    simulation.add_device()
+    wlan_process.poll.return_value = 0
+    with simulation:
+        (simulation.state_dir / f'2G4.d0.{suffix}').touch()
+        (simulation.state_dir / '2G4.d1.lock').touch()
+        with pytest.raises(
+            RuntimeError, match='interference device 0 exited with status 0'
+        ):
+            simulation.synchronize()
 
-    phy = Mock(returncode=0)
-    phy.poll.return_value = None
-    interferer = Mock()
-    interferer.poll.return_value = 0
 
-    def spawn(args, *, cwd, **options):
-        if args[0] == wlan:
-            return interferer
-        (sim.state_dir / '2G4.phy.lock').touch()
-        return phy
+def test_short_lived_interferers_need_only_linear_path_checks(
+    simulation, wlan_process, monkeypatch
+):
+    count = 100
+    simulation.add_device()
+    for _ in range(count):
+        simulation.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
+    wlan_process.poll.return_value = 0
 
-    sleeps: list[float] = []
-    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
-    monkeypatch.setattr('bs2g4phy.simulation.time.sleep', sleeps.append)
+    checks = 0
+    exists = Path.exists
 
-    with sim:
-        # Later device 1 is locked, proving the PHY already moved past device 0.
-        (sim.state_dir / '2G4.d1.lock').touch()
-        sim.synchronize()
+    def count_checks(path):
+        nonlocal checks
+        checks += 1
+        return exists(path)
 
-    assert sleeps == []
+    with simulation:
+        (simulation.state_dir / '2G4.d0.lock').touch()
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'exists', count_checks)
+            patch.setattr(
+                'bs2g4phy.simulation.time.sleep',
+                lambda _: pytest.fail('unexpected wait'),
+            )
+            simulation.synchronize()
+
+    # Allow one lock and both FIFO paths per participant, with no pairwise scans.
+    assert checks <= 3 * (count + 1)
