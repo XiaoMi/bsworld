@@ -288,3 +288,104 @@ def test_owns_endpoint_distinguishes_same_sim_id_instances(tmp_path, native_buil
     assert not second.owns_endpoint(ep_a)
     assert second.owns_endpoint(ep_b)
     assert not first.owns_endpoint(ep_b)
+
+
+def test_synchronize_rejects_nonzero_exit_even_with_leftover_lock(
+    simulation, native_build, monkeypatch
+):
+    playback = native_build / 'bin' / 'bs_device_2G4_playbackv2'
+    playback.touch(mode=0o755)
+    simulation.add_device()
+    simulation.add_interference(PlaybackInterference('broken'))
+    phy = Mock(returncode=0)
+    phy.poll.return_value = None
+    interferer = Mock()
+    interferer.poll.return_value = 255
+
+    def spawn(args, *, cwd, **options):
+        if args[0] == playback:
+            return interferer
+        (simulation.state_dir / '2G4.phy.lock').touch()
+        return phy
+
+    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
+    with pytest.raises(RuntimeError, match='exited with status 255'):
+        with simulation:
+            (simulation.state_dir / '2G4.d0.lock').touch()
+            # Leftover lock must not hide a non-zero exit code.
+            (simulation.state_dir / '2G4.d1.lock').touch()
+            simulation.synchronize()
+
+
+def test_synchronize_confirms_many_short_lived_interferers_in_constant_time(
+    tmp_path, native_build, monkeypatch
+):
+    wlan = native_build / 'bin' / 'bs_device_2G4_WLAN_actmod'
+    wlan.touch(mode=0o755)
+    monkeypatch.setattr('bs2g4phy.device.simulation_root', lambda: tmp_path / 'state')
+    sim = PhySimulation('many_short', directory=native_build, log_dir=tmp_path / 'log')
+    sim.add_device()
+    for _ in range(100):
+        sim.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
+
+    phy = Mock(returncode=0)
+    phy.poll.return_value = None
+    interferer = Mock()
+    interferer.poll.return_value = 0
+
+    def spawn(args, *, cwd, **options):
+        if args[0] == wlan:
+            return interferer
+        (sim.state_dir / '2G4.phy.lock').touch()
+        return phy
+
+    clock = [0.0]
+
+    def fake_monotonic() -> float:
+        return clock[0]
+
+    def fake_sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
+    monkeypatch.setattr('bs2g4phy.simulation.time.monotonic', fake_monotonic)
+    monkeypatch.setattr('bs2g4phy.simulation.time.sleep', fake_sleep)
+
+    with sim:
+        (sim.state_dir / '2G4.d0.lock').touch()
+        sim.synchronize()
+
+    assert clock[0] < 0.1
+
+
+def test_synchronize_confirms_lower_zero_exit_immediately_when_later_device_active(
+    tmp_path, native_build, monkeypatch
+):
+    wlan = native_build / 'bin' / 'bs_device_2G4_WLAN_actmod'
+    wlan.touch(mode=0o755)
+    monkeypatch.setattr('bs2g4phy.device.simulation_root', lambda: tmp_path / 'state')
+    sim = PhySimulation('ordered', directory=native_build, log_dir=tmp_path / 'log')
+    sim.add_interference(WlanInterference(channel=6, windows=[(1, 8000)]))
+    sim.add_device()
+
+    phy = Mock(returncode=0)
+    phy.poll.return_value = None
+    interferer = Mock()
+    interferer.poll.return_value = 0
+
+    def spawn(args, *, cwd, **options):
+        if args[0] == wlan:
+            return interferer
+        (sim.state_dir / '2G4.phy.lock').touch()
+        return phy
+
+    sleeps: list[float] = []
+    monkeypatch.setattr('bs2g4phy.process.subprocess.Popen', spawn)
+    monkeypatch.setattr('bs2g4phy.simulation.time.sleep', sleeps.append)
+
+    with sim:
+        # Later device 1 is locked, proving the PHY already moved past device 0.
+        (sim.state_dir / '2G4.d1.lock').touch()
+        sim.synchronize()
+
+    assert sleeps == []
