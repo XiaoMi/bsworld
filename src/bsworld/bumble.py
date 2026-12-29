@@ -12,14 +12,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from bumble.device import Device, DeviceConfiguration
 
     from .devices import BSController
-    from .remote import RemoteTask
+    from .remote import Channel, RemoteTask
 
 T = TypeVar("T")
 
@@ -68,46 +68,71 @@ async def open_bumble_host(
     from bumble.hci import Address
     from bumble.host import Host
 
-    created: list[tuple[Device, Any]] = []
-
-    async def create() -> Device:
-        port = await controller.host_port()
-        bumble_host = Host()
-        device = Device(
-            name=name,
-            address=Address(address or controller.address),
-            config=config,
-            host=bumble_host,
-        )
-        connection = port.attach(bumble_host)
+    async def serve(channel: Channel) -> None:
+        stop_task = asyncio.create_task(channel.receive())
         try:
-            bumble_host.set_packet_sink(connection)
-            await device.power_on()
-        except BaseException:
-            connection.close()
-            raise
-        created.append((device, connection))
-        return device
-
-    async def close(device: Device, connection: Any) -> None:
-        try:
-            await device.power_off()
+            port = await controller.host_port()
+            await asyncio.sleep(0)
+            if stop_task.done():
+                return
+            bumble_host = Host()
+            device = Device(
+                name=name,
+                address=Address(address or controller.address),
+                config=config,
+                host=bumble_host,
+            )
+            connection = port.attach(bumble_host)
+            powered = False
+            try:
+                bumble_host.set_packet_sink(connection)
+                power_task = asyncio.create_task(device.power_on())
+                done, _ = await asyncio.wait(
+                    (power_task, stop_task), return_when=asyncio.FIRST_COMPLETED
+                )
+                if power_task in done:
+                    power_task.result()
+                    powered = True
+                    if not stop_task.done():
+                        channel.send(device)
+                        await stop_task
+                else:
+                    power_task.cancel()
+                    try:
+                        await power_task
+                    except asyncio.CancelledError:
+                        pass
+                    else:
+                        powered = True
+            finally:
+                try:
+                    if powered:
+                        await device.power_off()
+                finally:
+                    connection.close()
         finally:
-            connection.close()
+            if not stop_task.done():
+                stop_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await stop_task
 
-    call_task = asyncio.create_task(controller.call(create))
+    task = controller.submit(serve)
+
+    async def close() -> None:
+        if not task.done():
+            task.send(None)
+        await task
+
     try:
-        device = await asyncio.shield(call_task)
-    except asyncio.CancelledError:
-        call_task.cancel()
+        device = await task.receive()
+    except BaseException as error:
+        if not task.done():
+            task.send(None)
         try:
-            await call_task
-        except BaseException:
-            pass
-        if created:
-            created_device, created_connection = created.pop()
-            await controller.call(close, created_device, created_connection)
+            await task
+        except BaseException as cleanup_error:
+            if cleanup_error is not error:
+                error.add_note(f"Bumble Host cleanup failed: {cleanup_error!r}")
         raise
-    _, connection = created.pop()
-    stack.push_async_callback(controller.call, close, device, connection)
+    stack.push_async_callback(close)
     return BumbleHost(controller, device)
