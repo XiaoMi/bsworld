@@ -65,7 +65,7 @@ class CisSetupProcedure:
 
     def create_cis(self, pairs: tuple[tuple[int, int], ...]) -> int:
         manager = self._manager
-        if not manager.host_supports_cis():
+        if not manager.link.host_supports_cis:
             return DISALLOWED
         if any(
             item.central and not item.reported and item.stage != Setup.CONFIGURED
@@ -79,7 +79,7 @@ class CisSetupProcedure:
         assignments = []
         for handle, acl_handle in pairs:
             stream = manager.streams.get(handle)
-            connection = manager.find_connection(acl_handle)
+            connection = manager.connections.find_connection(acl_handle)
             if stream is None or not stream.central or connection is None:
                 return UNKNOWN
             if stream.stage != Setup.CONFIGURED:
@@ -268,7 +268,7 @@ class CisSetupProcedure:
 
     def _request(self, connection: Connection, payload: bytes) -> None:
         manager = self._manager
-        if not manager.host_supports_cis():
+        if not manager.link.host_supports_cis:
             connection.controls.reject(Opcode.LL_CIS_REQ, REMOTE_UNSUPPORTED)
             return
         try:
@@ -306,7 +306,7 @@ class CisSetupProcedure:
                 Opcode.LL_CIS_REQ, ErrorCode.INVALID_LMP_OR_LL_PARAMETERS_ERROR
             )
             return
-        handle = next(manager.available_handles(), None)
+        handle = next(manager.link.available_connection_handles(), None)
         if handle is None:
             connection.controls.reject(
                 Opcode.LL_CIS_REQ, ErrorCode.CONNECTION_LIMIT_EXCEEDED_ERROR
@@ -374,7 +374,7 @@ class CisSetupProcedure:
         if group.spans_acls:
             offset += window.width_us // 2
         stream.indication = CisIndication(
-            manager.new_access_address(),
+            manager.link.new_access_address(minimum_distance=2),
             offset,
             params.cig_sync_delay_us,
             params.cis_sync_delay_us,
@@ -401,7 +401,7 @@ class CisSetupProcedure:
             offset = (indication.offset_us - requested) % stream.parameters.interval_us
             if (
                 not valid_access_address(indication.access_address)
-                or indication.access_address in manager.used_access_addresses()
+                or indication.access_address in manager.link.used_access_addresses()
                 or offset > stream.window.width_us
                 or anchor < manager.radio.now_us
                 or not 0

@@ -57,11 +57,10 @@ from bscontroller.linklayer.transfer import (
 from bscontroller.radio.base import RADIO_SWITCH_TIME_US
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
     from bscontroller.address import Address
     from bscontroller.linklayer.connection import Connection
     from bscontroller.linklayer.link import RadioLink
+    from bscontroller.linklayer.protocols import BigInfoObserver, PawrConnectionPeer
     from bscontroller.linklayer.results import SyncInfoReceived
     from bscontroller.linklayer.transfer import PeriodicSyncIndication
     from bscontroller.radio.base import Received
@@ -122,12 +121,12 @@ class SynchronizationManager:
         self,
         link: RadioLink,
         *,
-        accept_connection: Callable[[PeriodicSync, int, Received], Awaitable[None]],
-        observe_big_info: Callable[[PeriodicSync, bytes, int], None],
+        connections: PawrConnectionPeer,
+        broadcast: BigInfoObserver,
     ):
         self.link = link
-        self._accept_connection = accept_connection
-        self._observe_big_info = observe_big_info
+        self._connections = connections
+        self._broadcast = broadcast
         self.pending: PeriodicSync | None = None
         self.active: dict[int, PeriodicSync] = {}
         # Synchronizing from LL_PERIODIC_SYNC_IND; the Host learns these handles
@@ -271,7 +270,7 @@ class SynchronizationManager:
         return operations
 
     async def run_periodic(self, sync: PeriodicSync) -> None:
-        await periodic_receive(self, sync, self._observe_big_info)
+        await periodic_receive(self, sync, self._broadcast.observe_big_info)
 
     async def run_subevent(self, sync: PeriodicSync) -> None:
         sync.apply_channel_map()
@@ -296,7 +295,7 @@ class SynchronizationManager:
         # AUX_CONNECT_REQ replaces AUX_SYNC_SUBEVENT_IND on this train.
         if packet.pdu[0] & PDU_ADV_TYPE_MASK == AdvertisingPduType.AUX_CONNECT_REQ:
             if self.refreshed(sync, packet, subevent):
-                await self._accept_connection(sync, channel, packet)
+                await self._connections.accept_pawr_connection(sync, channel, packet)
                 self.subevent_completed(sync)
             return
         try:

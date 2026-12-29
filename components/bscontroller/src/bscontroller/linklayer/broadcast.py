@@ -32,14 +32,8 @@ from bscontroller.linklayer.scheduler import RadioPriority, RadioReservation
 from bscontroller.radio.base import RADIO_SWITCH_TIME_US, wait_until_us
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterator
-    from random import Random
-
-    from bscontroller.config import ControllerConfig
-    from bscontroller.linklayer.discovery import Advertising, PeriodicSync
-    from bscontroller.linklayer.listener import BroadcastListener
-    from bscontroller.linklayer.resource import RadioResourceManager
-    from bscontroller.radio.base import Radio
+    from bscontroller.linklayer.discovery import PeriodicSync
+    from bscontroller.linklayer.protocols import BroadcastLink, BroadcastSyncPeer
 
 __all__ = ['Big', 'BigControl', 'BisRxQuality', 'BroadcastManager']
 
@@ -47,54 +41,34 @@ __all__ = ['Big', 'BigControl', 'BisRxQuality', 'BroadcastManager']
 class BroadcastManager:
     def __init__(
         self,
-        radio: Radio,
-        listener: BroadcastListener,
+        link: BroadcastLink,
         iso: IsoDataPaths,
         *,
-        resource: RadioResourceManager,
-        config: ControllerConfig,
-        random: Random,
-        sleep_clock_accuracy: Callable[[], int],
-        transmit: Callable[..., Awaitable[int | None]],
-        used_access_addresses: Callable[[], set[int]],
-        available_handles: Callable[[], Iterator[int]],
-        free_handle_count: Callable[[], int],
-        find_advertiser: Callable[[int], Advertising | None],
-        set_big_info: Callable[[Advertising, bytes, int | None], None],
-        find_sync: Callable[[int], PeriodicSync | None],
-        channel_map: Callable[[], int],
+        peers: BroadcastSyncPeer,
     ):
-        self.radio = radio
-        self.listener = listener
+        self.link = link
+        self.radio = link.radio
+        self.listener = link.listener
         self.groups: dict[int, Big] = {}
         self.iso = iso
-        self.resource = resource
-        self.transmit = transmit
-        self.random = random
-        self._config = config
-        self._sleep_clock_accuracy = sleep_clock_accuracy
-        self.used_access_addresses = used_access_addresses
-        self._available_handles = available_handles
-        self._free_handle_count = free_handle_count
-        self.find_advertiser = find_advertiser
-        self.set_big_info = set_big_info
-        self.find_sync = find_sync
-        self.current_channel_map = channel_map
+        self.resource = link.resource
+        self.random = link.random
+        self.peers = peers
         self.broadcaster = BigBroadcaster(self)
         self.receiver = BigReceiver(self)
 
     @property
     def sleep_clock_accuracy(self) -> int:
-        return self._sleep_clock_accuracy()
+        return self.link.sleep_clock_accuracy
 
     def reset(self) -> None:
         self.groups.clear()
 
     def has_capacity(self, count: int) -> bool:
         return (
-            len(self.groups) < self._config.max_bigs
-            and len(self.connection_handles()) + count <= self._config.max_bis
-            and count <= self._free_handle_count()
+            len(self.groups) < self.link.config.max_bigs
+            and len(self.connection_handles()) + count <= self.link.config.max_bis
+            and count <= self.link.free_connection_handle_count()
         )
 
     def connection_handles(self) -> frozenset[int]:
@@ -104,7 +78,7 @@ class BroadcastManager:
         )
 
     def allocate_handles(self, count: int) -> tuple[int, ...]:
-        return tuple(islice(self._available_handles(), count))
+        return tuple(islice(self.link.available_connection_handles(), count))
 
     @staticmethod
     def init_ciphers(group: Big, code: bytes) -> None:
@@ -219,11 +193,11 @@ class BroadcastManager:
         self.expire()
         # A second classification may arrive while the first control procedure
         # is pending. Apply the latest Host map once that procedure completes.
-        self.update_channel_map(self.current_channel_map())
+        self.update_channel_map(self.peers.host_channel_map)
         for group in tuple(self.groups.values()):
             info, sync, control = group.info, group.sync, group.control
             if info is None:
-                if sync is not None and self.find_sync(sync.handle) is not sync:
+                if sync is not None and self.peers.find_sync(sync.handle) is not sync:
                     self.close(
                         group, ErrorCode.CONNECTION_FAILED_TO_BE_ESTABLISHED_ERROR
                     )

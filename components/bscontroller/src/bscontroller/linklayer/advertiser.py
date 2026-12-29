@@ -73,19 +73,13 @@ from bscontroller.linklayer.timing import (
 from bscontroller.radio.base import PHY_OCTET_BITS, RADIO_SWITCH_TIME_US, wait_until_us
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Container
-    from contextlib import AbstractContextManager
-    from random import Random
-
     from bscontroller.address import Address
-    from bscontroller.linklayer.connection import Connection
-    from bscontroller.linklayer.discovery import Initiating
-    from bscontroller.linklayer.listener import AdvertisingListener
     from bscontroller.linklayer.pawr import PawrTiming
-    from bscontroller.linklayer.privacy import Privacy
-    from bscontroller.linklayer.resource import RadioResourceManager
-    from bscontroller.linklayer.results import ConnectionAccepted
-    from bscontroller.radio.base import Radio, Received
+    from bscontroller.linklayer.protocols import (
+        AdvertisingBroadcastPeer,
+        AdvertisingConnectionPeer,
+        AdvertisingLink,
+    )
 
 # A Channel Map Update Indication goes out in at least six events before its
 # Instant; one more covers a PAwR event already under way (LL.TS 4.2.3.13).
@@ -166,48 +160,19 @@ def response_receive_window(
 class AdvertisingManager:
     def __init__(
         self,
-        radio: Radio,
-        resource: RadioResourceManager,
-        listener: AdvertisingListener,
-        privacy: Privacy,
+        link: AdvertisingLink,
         *,
-        random: Random,
-        public_address: Callable[[], Address | None],
-        accept_list: Container[Address],
-        new_access_address: Callable[..., int],
-        transmit: Callable[..., Awaitable[int | None]],
-        receive_response: Callable[..., Awaitable[Received | None]],
-        with_radiative_power: Callable[[ExtendedPdu], ExtendedPdu],
-        trace: Callable[[str], None],
-        pending_initiation: Callable[[Advertising, int], Initiating | None],
-        connect: Callable[[Advertising, Initiating, int, int], Awaitable[None]],
-        can_accept_connection: Callable[[Address], bool],
-        accept_connection: Callable[[ConnectionAccepted], Connection | None],
-        committing_connect_response: Callable[
-            [ConnectionAccepted], AbstractContextManager[Callable[[], bool]]
-        ],
-        channel_map: Callable[[], int],
-        big_info: Callable[[int, int], bytes],
+        connections: AdvertisingConnectionPeer,
+        broadcast: AdvertisingBroadcastPeer,
     ):
-        self.radio = radio
-        self.resource = resource
-        self.listener = listener
-        self.privacy = privacy
-        self.accept_list = accept_list
-        self.transmit = transmit
-        self.receive_response = receive_response
-        self.with_radiative_power = with_radiative_power
-        self.trace = trace
-        self._random = random
-        self._public_address = public_address
-        self._new_access_address = new_access_address
-        self._pending_initiation = pending_initiation
-        self._connect = connect
-        self.can_accept_connection = can_accept_connection
-        self.accept_connection = accept_connection
-        self.committing_connect_response = committing_connect_response
-        self._channel_map = channel_map
-        self._big_info = big_info
+        self.link = link
+        self.radio = link.radio
+        self.resource = link.resource
+        self.listener = link.listener
+        self.privacy = link.privacy
+        self.accept_list = link.accept_list
+        self.connections = connections
+        self.broadcast = broadcast
         self._contexts: dict[int, Advertising] = {}
         self.contexts = MappingProxyType(self._contexts)
         self._current_event: Advertising | None = None
@@ -229,7 +194,7 @@ class AdvertisingManager:
             current.identity_target = candidate.identity_target
         else:
             if current is None and candidate.handle != LEGACY_ADVERTISING_HANDLE:
-                candidate.did = self._random.randrange(PDU_ADV_ADI_DID_MASK + 1)
+                candidate.did = self.link.random.randrange(PDU_ADV_ADI_DID_MASK + 1)
             self.publish(candidate)
 
     def set_decision_data(self, item: Advertising, flags: int, data: bytes) -> None:
@@ -260,7 +225,7 @@ class AdvertisingManager:
         self, item: Advertising, payload: AdvertisingPayload
     ) -> None:
         """Choose a different DID for the set or train (Vol 6, Part B, 4.4.2.11)."""
-        value = self._random.randrange(PDU_ADV_ADI_DID_MASK)
+        value = self.link.random.randrange(PDU_ADV_ADI_DID_MASK)
         if payload is AdvertisingPayload.PERIODIC:
             item.periodic_did = value + (value >= item.periodic_did)
         else:
@@ -276,7 +241,7 @@ class AdvertisingManager:
     ) -> None:
         if not item.periodic_interval:
             # The first periodic configuration seeds a random DID (4.4.2.11).
-            item.periodic_did = self._random.randrange(PDU_ADV_ADI_DID_MASK + 1)
+            item.periodic_did = self.link.random.randrange(PDU_ADV_ADI_DID_MASK + 1)
         item.periodic_interval = interval
         item.periodic_interval_max = maximum
         item.pawr = pawr
@@ -375,7 +340,7 @@ class AdvertisingManager:
             if (
                 item.handle != LEGACY_ADVERTISING_HANDLE
                 and not OwnAddressType(item.own_address_type).uses_random_fallback
-                and (address := self._public_address()) is not None
+                and (address := self.link.public_address) is not None
             ):
                 item.address = item.identity_address = address
         if interval_unit_us is not None:
@@ -410,7 +375,9 @@ class AdvertisingManager:
                     yield periodic_transmit_window(item)
                 continue
             if item is not exclude:
-                initiating = self._pending_initiation(item, state.subevent)
+                initiating = self.connections.pending_pawr_initiation(
+                    item, state.subevent
+                )
                 yield subevent_transmit_window(item, initiating is not None)
             for responses in state.listening:
                 if responses is not exclude:
@@ -514,7 +481,9 @@ class AdvertisingManager:
         if not self.current(item) or not item.periodic_enabled:
             return
         self.apply_periodic_channel_map(item)
-        item.big_info = self._big_info(item.handle, item.periodic_next_us)
+        item.big_info = self.broadcast.advertising_big_info(
+            item.handle, item.periodic_next_us
+        )
         await periodic_transmit(self, item)
 
     async def _run_subevent(self, item: Advertising) -> None:
@@ -530,9 +499,11 @@ class AdvertisingManager:
         current = self.begin_subevent(item)
         if current is None:
             return
-        initiating = self._pending_initiation(item, current.subevent)
+        initiating = self.connections.pending_pawr_initiation(item, current.subevent)
         if initiating is not None:
-            await self._connect(item, initiating, current.channel, current.start_us)
+            await self.connections.connect_pawr(
+                item, initiating, current.channel, current.start_us
+            )
             self.end_subevent(item, current, transmitted=False, sent=True)
             return
         pdu = self.subevent_indication(item, current).encode()
@@ -542,7 +513,7 @@ class AdvertisingManager:
             item,
             current,
             pdu,
-            self.transmit,
+            self.link.transmit,
             partial(self.pawr_current, item, current.state),
         )
         self.end_subevent(item, current, transmitted=sent)
@@ -628,7 +599,7 @@ class AdvertisingManager:
         if current.data is None:
             return subevent_pdu(item)
         used = sorted({item.periodic_did, item.did})
-        value = self._random.randrange(PDU_ADV_ADI_DID_MASK + 1 - len(used))
+        value = self.link.random.randrange(PDU_ADV_ADI_DID_MASK + 1 - len(used))
         for did in used:
             value += value >= did
         item.periodic_did = value
@@ -792,7 +763,11 @@ class AdvertisingManager:
         item.next_us = max(
             start
             + item.interval_us
-            + (0 if item.high_duty else self._random.randint(0, LL_ADV_DELAY_MAX_US)),
+            + (
+                0
+                if item.high_duty
+                else self.link.random.randint(0, LL_ADV_DELAY_MAX_US)
+            ),
             self.radio.now_us + 1,
         )
 
@@ -824,14 +799,16 @@ class AdvertisingManager:
             )
             if phase is not None:
                 next_us = phase
-            item.periodic_aa = self._new_access_address()
-            item.periodic_crc = self._random.getrandbits(PDU_CRC_SIZE * PHY_OCTET_BITS)
-            item.periodic_channel_map = self._channel_map()
+            item.periodic_aa = self.link.new_access_address()
+            item.periodic_crc = self.link.random.getrandbits(
+                PDU_CRC_SIZE * PHY_OCTET_BITS
+            )
+            item.periodic_channel_map = self.broadcast.host_channel_map
             item.periodic_channel_update = None
             if item.pawr is not None:
                 # RspAA differs from the train's own Access Address (2.1.2).
                 item.pawr_state = PawrAdvertiser(
-                    self._new_access_address(exclude={item.periodic_aa})
+                    self.link.new_access_address(exclude={item.periodic_aa})
                 )
         item.periodic_enabled = enable
         item.periodic_next_us = next_us

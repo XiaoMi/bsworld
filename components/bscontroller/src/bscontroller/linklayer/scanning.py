@@ -22,16 +22,15 @@ from bscontroller.linklayer.scanning_radio import receive_scan_event
 from bscontroller.radio.base import Phy
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from bscontroller.address import Address
     from bscontroller.linklayer.link import RadioLink
+    from bscontroller.linklayer.protocols import ScanLifecyclePeer
 
 
 class ScanningManager:
-    def __init__(self, link: RadioLink, scan_disabled: Callable[[], None]):
+    def __init__(self, link: RadioLink, *, sync: ScanLifecyclePeer):
         self.link = link
-        self._scan_disabled = scan_disabled
+        self._sync = sync
         self.active: Scanning | None = None
         self.initiating: Initiating | None = None
         self.cursor = 0
@@ -52,7 +51,7 @@ class ScanningManager:
 
     def stop(self) -> None:
         self.active = None
-        self._scan_disabled()
+        self._sync.scan_disabled()
 
     def reset(self) -> None:
         self.active = None

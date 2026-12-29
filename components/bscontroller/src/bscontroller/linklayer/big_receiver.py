@@ -64,7 +64,7 @@ class BigReceiver:
         manager = self._manager
         if config.handle in manager.groups:
             return DISALLOWED
-        sync = manager.find_sync(config.sync_handle)
+        sync = manager.peers.find_sync(config.sync_handle)
         if sync is None:
             return UNKNOWN_ADV
         if any(
@@ -109,7 +109,7 @@ class BigReceiver:
         self, sync: PeriodicSync, acad: bytes, packet_start_us: int
     ) -> None:
         manager = self._manager
-        if manager.find_sync(sync.handle) is not sync:
+        if manager.peers.find_sync(sync.handle) is not sync:
             return
         sync.big_info = None
         try:
