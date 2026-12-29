@@ -11,7 +11,7 @@ from collections.abc import Callable
 from contextvars import Context, copy_context
 from inspect import iscoroutinefunction
 from math import inf, isinf, isnan
-from typing import Any
+from typing import Any, TypeVarTuple
 
 from ..clock import MICROSECONDS_PER_SECOND, SimulationClock
 from ..event_loop import DEFAULT_MAX_IDLE_STEP_US, SimulationEventLoop
@@ -21,6 +21,8 @@ from ._dispatch import (
     _SimulationSelector,
     _TimerDispatch,
 )
+
+_Ts = TypeVarTuple('_Ts')
 
 
 def _delay_us(seconds: float) -> int:
@@ -228,8 +230,8 @@ class AsyncioSimulationEventLoop(asyncio.SelectorEventLoop):
     def call_at(
         self,
         when: float,
-        callback: Callable[..., Any],
-        *args: Any,
+        callback: Callable[[*_Ts], object],
+        *args: *_Ts,
         context: Context | None = None,
     ) -> asyncio.TimerHandle:
         """Adapt an asyncio deadline in seconds to the simulation timer queue."""
@@ -249,8 +251,8 @@ class AsyncioSimulationEventLoop(asyncio.SelectorEventLoop):
     def call_later(
         self,
         delay: float,
-        callback: Callable[..., Any],
-        *args: Any,
+        callback: Callable[[*_Ts], object],
+        *args: *_Ts,
         context: Context | None = None,
     ) -> asyncio.TimerHandle:
         """Convert an asyncio delay to ticks before adding it to the clock."""
