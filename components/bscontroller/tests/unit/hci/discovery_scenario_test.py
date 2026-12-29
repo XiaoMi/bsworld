@@ -31,8 +31,8 @@ from bscontroller.linklayer.state import (
     DataStatus,
 )
 from bscontroller.radio.base import PHY_CODED_S2_FACTOR, PHY_CODED_S8_FACTOR, Phy
+from tests.hci_commands import PEER_ADDRESS, create_sync, extended_parameters
 from tests.unit.hci.harness import IUT_ADDRESS, PEERS, ErrorCode
-from tests.unit.helpers import PEER_ADDRESS, create_sync, extended_parameters
 
 Operation = hci.HCI_LE_Set_Extended_Advertising_Data_Command.Operation
 Options = hci.HCI_LE_Periodic_Advertising_Create_Sync_Command.Options
@@ -2178,7 +2178,7 @@ def test_filter_list_locked_while_initiating_with_policy(host):
     Expected:
         - The add returns COMMAND_DISALLOWED.
     """
-    from tests.unit.helpers import create_connection
+    from tests.hci_commands import create_connection
 
     host.cmd_status(create_connection(initiator_filter_policy=1))
     host.cmd(

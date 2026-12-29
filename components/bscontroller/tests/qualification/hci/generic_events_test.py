@@ -8,6 +8,7 @@ import random
 import pytest
 
 from bscontroller import hci
+from tests.hci_commands import create_connection, create_sync, extended_parameters
 from tests.qualification.cases import (
     ProcedureMap,
     collect_cases,
@@ -16,10 +17,7 @@ from tests.qualification.cases import (
 )
 from tests.qualification.hci.capabilities import COMMAND_BITS, EXPECTED_COMMANDS
 from tests.qualification.hci_commands import (
-    create_connection,
-    create_sync,
     extended_enable,
-    extended_parameters,
     legacy_parameters,
     scan_parameters,
 )

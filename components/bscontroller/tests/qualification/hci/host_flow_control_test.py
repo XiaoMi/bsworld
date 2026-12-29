@@ -6,6 +6,7 @@
 import pytest
 
 from bscontroller import hci
+from tests.hci_commands import PEER_ADDRESS
 from tests.qualification.air_tester import Advertiser
 from tests.qualification.cases import (
     ProcedureMap,
@@ -14,7 +15,7 @@ from tests.qualification.cases import (
     verify_case,
 )
 from tests.qualification.hci_commands import scan_parameters
-from tests.qualification.packets import PEER_ADDRESS, adv_pdu
+from tests.qualification.packets import adv_pdu
 
 
 async def scanning_event_mask(tester):

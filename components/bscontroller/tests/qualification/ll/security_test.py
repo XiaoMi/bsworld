@@ -28,6 +28,7 @@ from bscontroller.linklayer import (
     ControlOpcode,
     LlId,
 )
+from tests.hci_commands import PEER_ADDRESS, extended_parameters
 from tests.qualification import privacy as privacy_peer
 from tests.qualification.air_tester import follow_auxiliary
 from tests.qualification.cases import (
@@ -40,15 +41,10 @@ from tests.qualification.connection import (
     check_duplicate_advertiser_request,
     check_duplicate_initiator_request,
 )
-from tests.qualification.hci_commands import (
-    extended_enable,
-    extended_parameters,
-    legacy_parameters,
-)
+from tests.qualification.hci_commands import extended_enable, legacy_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
     LinkParameters,
     airtime_us,
     decode_extended,

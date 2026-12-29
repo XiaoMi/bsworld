@@ -60,6 +60,7 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import PHY_TIME_UNITS_PER_SECOND, Phy
+from tests.hci_commands import create_connection
 from tests.qualification import privacy as privacy_peer
 from tests.qualification.air_tester import IFS_TOLERANCE_US
 from tests.qualification.discovery import (
@@ -67,7 +68,7 @@ from tests.qualification.discovery import (
     AUXILIARY_CHANNEL,
     AUXILIARY_OFFSET_US,
 )
-from tests.qualification.hci_commands import create_connection, legacy_parameters
+from tests.qualification.hci_commands import legacy_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,

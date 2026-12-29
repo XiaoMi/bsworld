@@ -46,18 +46,14 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import PHY_CODED_S8_FACTOR, Phy
+from tests.hci_commands import PEER_ADDRESS, create_connection, extended_parameters
 from tests.qualification.air_tester import (
     ADVERTISING_EVENT_US,
     ROLE_LEAD_US,
     Role,
     receive_extended,
 )
-from tests.qualification.hci_commands import (
-    create_connection,
-    extended_enable,
-    extended_parameters,
-    legacy_parameters,
-)
+from tests.qualification.hci_commands import extended_enable, legacy_parameters
 from tests.qualification.hci_rules import (
     CONNECTION_COMPLETE,
     HCI_REPLY_TIMEOUT_US,
@@ -66,7 +62,6 @@ from tests.qualification.hci_rules import (
 )
 from tests.qualification.packets import (
     IUT_ADDRESS,
-    PEER_ADDRESS,
     LinkParameters,
     adv_pdu,
     airtime_us,

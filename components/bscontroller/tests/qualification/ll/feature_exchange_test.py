@@ -19,6 +19,7 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import PEER_ADDRESS
 from tests.qualification import pawr as pawr_peer
 from tests.qualification.cases import (
     ProcedureMap,
@@ -38,7 +39,6 @@ from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
 )
 from tests.qualification.peer import (
     LONG_CONTROL_FEATURES,

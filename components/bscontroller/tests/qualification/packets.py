@@ -63,12 +63,10 @@ from bscontroller.radio.base import (
     PHY_OCTET_BITS,
     Phy,
 )
+from tests.hci_commands import PEER_ADDRESS
 from tests.support import PDU_ADV_EXT_FLAGS_RESERVED_MASK
 
 IUT_ADDRESS = hci.Address('F0:F1:F2:F3:F4:01', hci.AddressType.PUBLIC_DEVICE)
-
-
-PEER_ADDRESS = hci.Address('C0:11:22:33:44:55', hci.AddressType.RANDOM_DEVICE)
 
 
 # LL.TS.p28, 4.1.5.2: default lower-tester addresses in the respective roles.

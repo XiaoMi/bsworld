@@ -17,13 +17,13 @@ from bscontroller import hci
 from bscontroller.config import ControllerConfig
 from bscontroller.linklayer import ControlOpcode as Opcode
 from bscontroller.linklayer.discovery import PeriodicSync
-from tests.unit.hci.harness import PEERS, ErrorCode
-from tests.unit.helpers import (
+from tests.hci_commands import (
     PEER_ADDRESS,
     create_connection,
     create_sync,
     extended_parameters,
 )
+from tests.unit.hci.harness import PEERS, ErrorCode
 
 Operation = hci.HCI_LE_Set_Extended_Advertising_Data_Command.Operation
 

@@ -22,6 +22,7 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import PEER_ADDRESS
 from tests.qualification import privacy as privacy_peer
 from tests.qualification.air_tester import ADVERTISING_EVENT_US, IFS_TOLERANCE_US
 from tests.qualification.cases import (
@@ -51,7 +52,6 @@ from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
     adv_pdu,
     aux_pointer,
     ext_pdu,

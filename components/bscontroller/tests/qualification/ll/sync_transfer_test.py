@@ -18,6 +18,7 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import extended_parameters
 from tests.qualification import pawr as pawr_peer
 from tests.qualification import privacy as privacy_peer
 from tests.qualification.air_tester import follow_auxiliary
@@ -27,11 +28,7 @@ from tests.qualification.cases import (
     procedure_cases,
     verify_case,
 )
-from tests.qualification.hci_commands import (
-    extended_enable,
-    extended_parameters,
-    scan_parameters,
-)
+from tests.qualification.hci_commands import extended_enable, scan_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
     LOWER_CENTRAL_PUBLIC_ADDRESS,

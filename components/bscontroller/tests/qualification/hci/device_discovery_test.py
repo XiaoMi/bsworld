@@ -19,6 +19,7 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import PEER_ADDRESS, create_sync, extended_parameters
 from tests.qualification import pawr as pawr_peer
 from tests.qualification.air_tester import (
     Advertiser,
@@ -33,14 +34,12 @@ from tests.qualification.cases import (
 )
 from tests.qualification.discovery import REPORT_DELIVERY_US
 from tests.qualification.hci_commands import (
-    create_sync,
     extended_enable,
-    extended_parameters,
     le_features,
     legacy_parameters,
     scan_parameters,
 )
-from tests.qualification.packets import PEER_ADDRESS, LinkParameters, adv_pdu
+from tests.qualification.packets import LinkParameters, adv_pdu
 from tests.qualification.periodic import (
     PeriodicAdvertiser,
     PeriodicTrain,

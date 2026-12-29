@@ -44,6 +44,7 @@ from bscontroller.linklayer import (
     LlId,
 )
 from bscontroller.radio.base import PHY_OCTET_BITS, PHY_TIME_UNITS_PER_SECOND, Phy
+from tests.hci_commands import PEER_ADDRESS, create_connection, extended_parameters
 from tests.qualification import privacy as privacy_peer
 from tests.qualification.air_tester import IFS_TOLERANCE_US, follow_auxiliary
 from tests.qualification.cases import (
@@ -84,19 +85,13 @@ from tests.qualification.connection import (
     take_disconnection,
 )
 from tests.qualification.decision import flag_vectors
-from tests.qualification.hci_commands import (
-    create_connection,
-    extended_enable,
-    extended_parameters,
-    legacy_parameters,
-)
+from tests.qualification.hci_commands import extended_enable, legacy_parameters
 from tests.qualification.packets import (
     IUT_ADDRESS,
     IXIT_IUT_SCA_PPM,
     LOWER_CENTRAL_PUBLIC_ADDRESS,
     LOWER_DATA_ACCESS_ADDRESS,
     LOWER_PERIPHERAL_PUBLIC_ADDRESS,
-    PEER_ADDRESS,
     LinkParameters,
     adv_pdu,
     aux_pointer,

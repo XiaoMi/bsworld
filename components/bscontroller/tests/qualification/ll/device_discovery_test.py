@@ -50,6 +50,7 @@ from bscontroller.radio.base import (
     PHY_TIME_UNITS_PER_SECOND,
     Phy,
 )
+from tests.hci_commands import extended_parameters
 from tests.qualification.air_tester import (
     IFS_TOLERANCE_US,
     chain,
@@ -68,7 +69,6 @@ from tests.qualification.discovery import (
 )
 from tests.qualification.hci_commands import (
     extended_enable,
-    extended_parameters,
     legacy_parameters,
     set_extended_data,
 )

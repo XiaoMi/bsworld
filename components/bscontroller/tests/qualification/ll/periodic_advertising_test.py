@@ -17,6 +17,7 @@ from bscontroller.linklayer import (
     AdvertisingPduType,
 )
 from bscontroller.radio.base import Phy
+from tests.hci_commands import PEER_ADDRESS, extended_parameters
 from tests.qualification import pawr as pawr_peer
 from tests.qualification.air_tester import chain, follow_auxiliary
 from tests.qualification.cases import (
@@ -31,15 +32,10 @@ from tests.qualification.discovery import (
     Operation,
     nonconnectable_extended_packet,
 )
-from tests.qualification.hci_commands import (
-    extended_enable,
-    extended_parameters,
-    le_features,
-)
+from tests.qualification.hci_commands import extended_enable, le_features
 from tests.qualification.hci_rules import HCI_REPLY_TIMEOUT_US
 from tests.qualification.packets import (
     IUT_ADDRESS,
-    PEER_ADDRESS,
     LinkParameters,
     csa2_channel,
     decode_extended,

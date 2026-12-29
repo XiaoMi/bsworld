@@ -6,7 +6,7 @@
 import pytest
 
 from bscontroller import hci
-from tests.unit.helpers import extended_parameters
+from tests.hci_commands import extended_parameters
 from tests.unit.linklayer.air.advertising import (
     configure_legacy,
     enable_legacy,
