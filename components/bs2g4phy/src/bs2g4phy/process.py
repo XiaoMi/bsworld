@@ -11,6 +11,7 @@ import subprocess
 from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
+from typing import BinaryIO
 
 from .channel import ChannelAttenuation, write_attenuation_matrix
 from .device import device_lock_path, simulation_directory
@@ -87,7 +88,12 @@ def phy_command(
     """
     if device_count < 1:
         raise ValueError('device_count must be positive')
-    args = [binary, f'-s={sim_id}', f'-D={device_count}', f'-defmodem={modem}']
+    args: list[str | Path] = [
+        binary,
+        f'-s={sim_id}',
+        f'-D={device_count}',
+        f'-defmodem={modem}',
+    ]
     if channel is not None:
         if channel.static_paths or channel.timed_paths:
             raise ValueError('write the attenuation paths to a matrix file first')
@@ -156,7 +162,7 @@ class PhyProcess:
             self.binary.parent.parent, sim_id
         )
         self.process: subprocess.Popen | None = None
-        self._output = None
+        self._output: BinaryIO | None = None
 
     @property
     def required_libraries(self) -> tuple[str, str]:

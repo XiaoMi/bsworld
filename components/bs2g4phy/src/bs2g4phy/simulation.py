@@ -105,15 +105,23 @@ class PhySimulation:
         if self._started:
             raise RuntimeError('the PHY layout is already frozen')
         if self.channel is not None:
-            for path in (*self.channel.static_paths, *self.channel.timed_paths):
-                for endpoint in (path.tx, path.rx):
-                    if isinstance(endpoint, bool) or not isinstance(endpoint, int):
-                        raise TypeError(f'invalid attenuation endpoint: {endpoint!r}')
-                    if not 0 <= endpoint < self._device_count:
-                        raise ValueError(
-                            f'attenuation endpoint {endpoint} is outside '
-                            f'0..{self._device_count - 1}'
-                        )
+            endpoints = [
+                endpoint
+                for path in self.channel.static_paths
+                for endpoint in (path.tx, path.rx)
+            ] + [
+                endpoint
+                for path in self.channel.timed_paths
+                for endpoint in (path.tx, path.rx)
+            ]
+            for endpoint in endpoints:
+                if isinstance(endpoint, bool) or not isinstance(endpoint, int):
+                    raise TypeError(f'invalid attenuation endpoint: {endpoint!r}')
+                if not 0 <= endpoint < self._device_count:
+                    raise ValueError(
+                        f'attenuation endpoint {endpoint} is outside '
+                        f'0..{self._device_count - 1}'
+                    )
         phy = PhyProcess(
             self.sim_id,
             self._device_count,
