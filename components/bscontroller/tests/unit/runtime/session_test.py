@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from bs2g4phy import PhySimulation
+from bs2g4phy import PhyEndpoint, PhySimulation
 from bsclock import AsyncioSimulationEventLoop
 
 from bscontroller.runtime.session import RadioSession
@@ -233,41 +233,15 @@ def test_session_allows_mixed_reserved_and_auto_allocated_endpoints_from_same_si
     assert session2.controllers[0][0].dev_id == 1
 
 
-def test_session_on_legacy_bs2g4phy_allows_auto_alloc_and_rejects_reserved(
-    tmp_path,
-):
-    """A legacy PhySimulation without owns_endpoint() still supports default
-    auto-allocation, while rejecting unverified reserved endpoints without
-    consuming device IDs.
-    """
-    from bs2g4phy import PhyEndpoint
-
-    class LegacySimulation:
-        def __init__(self) -> None:
-            self.state_dir = tmp_path / 'shared'
-            self.device_count = 0
-
-        def add_device(self) -> PhyEndpoint:
-            ep = PhyEndpoint(self.device_count, self.state_dir)
-            self.device_count += 1
-            return ep
-
-    legacy = LegacySimulation()
-    foreign = PhyEndpoint(0, legacy.state_dir)
+def test_only_reserved_endpoints_require_ownership_checks(simulation, monkeypatch):
+    monkeypatch.delattr(PhySimulation, 'owns_endpoint', raising=False)
+    foreign = PhyEndpoint(0, simulation.state_dir)
     with pytest.raises(RuntimeError, match='owns_endpoint'):
-        RadioSession(
-            legacy,  # type: ignore[arg-type]
-            [worker()],
-            controller_endpoints=[foreign],
-        )
+        RadioSession(simulation, [worker()], controller_endpoints=[foreign])
     with pytest.raises(RuntimeError, match='owns_endpoint'):
-        RadioSession(
-            legacy,  # type: ignore[arg-type]
-            [worker()],
-            clock_endpoint=foreign,
-        )
-    assert legacy.device_count == 0
+        RadioSession(simulation, [worker()], clock_endpoint=foreign)
 
-    session = RadioSession(legacy, [worker()])  # type: ignore[arg-type]
+    # Failed reservations must leave the first two IDs available.
+    session = RadioSession(simulation, [worker()])
     assert session.controllers[0][0].dev_id == 0
     assert session.clock.dev_id == 1
