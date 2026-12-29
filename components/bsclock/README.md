@@ -67,7 +67,7 @@ An application-supplied clock implements the `SimulationClock` protocol with the
 | `now_us: int` | Current absolute simulation time in microseconds. |
 | `def advance_to_us(self, target_us: int) -> int` | Advance to an absolute simulation time, update `now_us`, and return the granted timestamp. A clock backed by another simulator may block while it waits for the grant. |
 
-`advance_to_us()` must return a value greater than the time before the call. Otherwise the loop raises `RuntimeError('simulation clock did not advance')`.
+When `SimulationEventLoop.idle()` requests a positive step, `advance_to_us()` must return a value greater than the time before the call; otherwise the loop raises `RuntimeError('simulation clock did not advance')`. Direct `advance_to_us()` calls on clocks that support it (such as `BabbleSimClock`) may accept the current timestamp (`target_us == now_us`).
 
 ### BabbleSimClock
 
@@ -81,9 +81,9 @@ Construct `SimulationEventLoop(clock, max_idle_step_us=DEFAULT_MAX_IDLE_STEP_US)
 | --- | --- |
 | `call_at_us(deadline_us, callback, *args)` | Schedule a callback and return a `SimulationTimer`. Call `cancel()` on the timer to remove it. |
 | `next_deadline_us()` | Return the earliest pending deadline, or `None`. |
-| `run_due(now_us=None)` | Run callbacks due at `now_us` (default `clock.now_us`) in deadline order, with registration order breaking ties. |
-| `idle_step_us(timeout_us=None, now_us=None)` | Compute the next step from `now_us` (default `clock.now_us`). The pending deadline, `max_idle_step_us` and an optional integer timeout bound the step. |
-| `idle(timeout_us=None, now_us=None)` | Request one bounded step from the clock starting at `now_us` (default `clock.now_us`). Call `run_due()` to dispatch callbacks at the granted tick. |
+| `run_due(*, now_us=None)` | Run callbacks due at `now_us` (default `clock.now_us`) in deadline order, with registration order breaking ties. |
+| `idle_step_us(timeout_us=None, *, now_us=None)` | Compute the next step from `now_us` (default `clock.now_us`). The pending deadline, `max_idle_step_us` and an optional integer timeout bound the step. |
+| `idle(timeout_us=None, *, now_us=None)` | Request one bounded step from the clock starting at `now_us` (default `clock.now_us`). Call `run_due()` to dispatch callbacks at the granted tick. |
 | `clear()` | Discard all pending callbacks. |
 
 ### AsyncioSimulationEventLoop

@@ -22,6 +22,15 @@ async def test_scan(topo):
 
 在 `main()` 内打开 Host，结果用普通的值传出来。`main()` 只能通过发往 Controller 线程的消息访问 Host；消息何时到达见[仿真时间](#仿真时间)。
 
+如果绕开 `topo` fixture 直接构造 `BluetoothTopology`，请用 `try / finally` 包裹 `run()`，确保被取消时仍等待仿真线程退出并释放进程级日志、信号和活动拓扑占用：
+
+```python
+try:
+    await topo.run(main)
+finally:
+    await topo.stop()
+```
+
 每个测试有独立的仿真 ID、socket 目录和[日志目录](artifacts.md)，因此可以用 `pytest -n auto` 并行运行。
 
 ## Controller
