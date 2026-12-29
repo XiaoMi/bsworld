@@ -109,3 +109,44 @@ async def test_capture_stop_preserves_unread_output_and_removes_fifo(capture) ->
     assert capture.log_fh.closed
     assert not fifo_path.exists()
     assert capture.log_path.read_bytes() == b"complete line\nunterminated tail"
+
+
+async def test_capture_stop_cleans_up_resources_when_final_drain_fails(
+    tmp_path,
+) -> None:
+    capture = LogCapture.open(tmp_path / "device.log")
+    fifo_path = capture.log_path.with_suffix(".log.fifo")
+    read_fd = capture.read_fd
+    assert read_fd is not None
+    artifact_fh = capture._artifact_fh
+    assert artifact_fh is not None
+
+    class _FullDiskWriter:
+        closed = False
+
+        def write(self, _chunk: bytes) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def close(self) -> None:
+            self.closed = True
+            artifact_fh.close()
+
+    failing_writer = _FullDiskWriter()
+    capture._artifact_fh = failing_writer  # type: ignore[assignment]
+    capture.log_fh.write(b"buffered before disk full\n")
+
+    with pytest.raises(OSError) as exc_info:
+        capture.stop()
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert capture.log_fh.closed
+    assert failing_writer.closed
+    assert artifact_fh.closed
+    assert capture.read_fd is None
+    assert not fifo_path.exists()
+    with pytest.raises(OSError) as fd_exc:
+        os.fstat(read_fd)
+    assert fd_exc.value.errno == errno.EBADF
+
+    # Repeated stop after a failed drain must remain a safe no-op.
+    capture.stop()
