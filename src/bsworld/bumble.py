@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack, suppress
+from contextlib import AsyncExitStack, closing, suppress
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
@@ -82,34 +82,27 @@ async def open_bumble_host(
                 config=config,
                 host=bumble_host,
             )
-            connection = port.attach(bumble_host)
-            powered = False
-            try:
+            with closing(port.attach(bumble_host)) as connection:
                 bumble_host.set_packet_sink(connection)
                 power_task = asyncio.create_task(device.power_on())
-                done, _ = await asyncio.wait(
-                    (power_task, stop_task), return_when=asyncio.FIRST_COMPLETED
-                )
-                if power_task in done:
-                    power_task.result()
-                    powered = True
+                try:
+                    await asyncio.wait(
+                        (power_task, stop_task), return_when=asyncio.FIRST_COMPLETED
+                    )
                     if not stop_task.done():
+                        power_task.result()
                         channel.send(device)
                         await stop_task
-                else:
+                finally:
+                    # A second cancellation can interrupt wait() itself. Join
+                    # power_on before detaching, even if it ignores cancellation.
                     power_task.cancel()
                     try:
                         await power_task
                     except asyncio.CancelledError:
                         pass
                     else:
-                        powered = True
-            finally:
-                try:
-                    if powered:
                         await device.power_off()
-                finally:
-                    connection.close()
         finally:
             if not stop_task.done():
                 stop_task.cancel()
@@ -126,10 +119,8 @@ async def open_bumble_host(
     try:
         device = await task.receive()
     except BaseException as error:
-        if not task.done():
-            task.send(None)
         try:
-            await task
+            await close()
         except BaseException as cleanup_error:
             if cleanup_error is not error:
                 error.add_note(f"Bumble Host cleanup failed: {cleanup_error!r}")
