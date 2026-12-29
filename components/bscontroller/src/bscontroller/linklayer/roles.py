@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from functools import partial
 from typing import TYPE_CHECKING
 
 from bscontroller.linklayer import LL_DATA_CHANNEL_MAP_ALL
@@ -16,7 +15,6 @@ from bscontroller.linklayer.broadcast import BroadcastManager
 from bscontroller.linklayer.cig import CigManager
 from bscontroller.linklayer.connection import Connection
 from bscontroller.linklayer.connections import ConnectionManager, connection_window
-from bscontroller.linklayer.features import LeFeatureMask
 from bscontroller.linklayer.initiating_radio import pawr_connect
 from bscontroller.linklayer.iso import IsoDataPaths
 from bscontroller.linklayer.resource import PendingOperation
@@ -47,72 +45,15 @@ class LinkRoles:
         self._link = link
         self.host_channel_map = LL_DATA_CHANNEL_MAP_ALL
         self._pending_response: ConnectionAccepted | None = None
-        self.connections = ConnectionManager(
-            link,
-            available_handles=self.available_connection_handles,
-            free_handle_count=self.free_connection_handle_count,
-        )
-        self.synchronization = SynchronizationManager(
-            link,
-            accept_connection=partial(pawr_accept, link),
-            observe_big_info=lambda sync, acad, start_us: self.broadcast.observed_info(
-                sync, acad, start_us
-            ),
-        )
-        self.scanning = ScanningManager(link, self.synchronization.scan_disabled)
-        self.advertising = AdvertisingManager(
-            link.radio,
-            link.resource,
-            link.listener,
-            link.privacy,
-            random=link.random,
-            public_address=lambda: link.public_address,
-            accept_list=link.accept_list,
-            new_access_address=link.new_access_address,
-            transmit=link.transmit,
-            receive_response=link.receive_response,
-            with_radiative_power=link.with_radiative_power,
-            trace=link.trace,
-            pending_initiation=self.scanning.pawr_initiating,
-            connect=partial(pawr_connect, link),
-            can_accept_connection=self.connections.can_accept,
-            accept_connection=self.accepted,
-            committing_connect_response=self.committing_connect_response,
-            channel_map=lambda: self.host_channel_map,
-            big_info=lambda handle, start_us: self.broadcast.advertising_info(
-                handle, start_us
-            ),
-        )
         self.iso = IsoDataPaths(link.listener)
-        self.broadcast = BroadcastManager(
-            link.radio,
-            link.listener,
-            self.iso,
-            resource=link.resource,
-            config=link.config,
-            random=link.random,
-            sleep_clock_accuracy=lambda: link.sleep_clock_accuracy,
-            transmit=link.transmit,
-            used_access_addresses=link.used_access_addresses,
-            available_handles=self.available_connection_handles,
-            free_handle_count=self.free_connection_handle_count,
-            find_advertiser=self.advertising.contexts.get,
-            set_big_info=self.advertising.set_big_info,
-            find_sync=self.synchronization.active.get,
-            channel_map=lambda: self.host_channel_map,
+        self.connections = ConnectionManager(link)
+        self.synchronization = SynchronizationManager(
+            link, connections=self, broadcast=self
         )
-        self.cig = CigManager(
-            link.radio,
-            link.listener,
-            self.iso,
-            available_handles=self.available_connection_handles,
-            find_connection=self.connections.contexts.get,
-            host_supports_cis=lambda: bool(
-                link.features & LeFeatureMask.CONNECTED_ISOCHRONOUS_STREAM
-            ),
-            new_access_address=partial(link.new_access_address, minimum_distance=2),
-            used_access_addresses=link.used_access_addresses,
-        )
+        self.scanning = ScanningManager(link, sync=self.synchronization)
+        self.advertising = AdvertisingManager(link, connections=self, broadcast=self)
+        self.broadcast = BroadcastManager(link, self.iso, peers=self)
+        self.cig = CigManager(link, self.iso, connections=self.connections)
 
     def _used_connection_handles(self) -> set[int]:
         return (

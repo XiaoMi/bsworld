@@ -85,7 +85,7 @@ async def run_big_event(manager: BroadcastManager, group: Big) -> None:
                 channel, info.phy, transmit=True
             ):
                 continue
-            sent = await manager.transmit(
+            sent = await manager.link.transmit(
                 channel,
                 bytes([header, len(data)]) + data,
                 start_us=nominal,
@@ -177,7 +177,7 @@ async def _control(manager: BroadcastManager, group: Big) -> None:
             else payload
         )
         if nominal >= manager.radio.earliest_start_us(channel, info.phy, transmit=True):
-            await manager.transmit(
+            await manager.link.transmit(
                 channel,
                 bytes([header, len(data)]) + data,
                 start_us=nominal,

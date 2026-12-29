@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -22,8 +21,6 @@ from bscontroller.linklayer.timing import split_fixed_time
 from bscontroller.radio.base import RADIO_SWITCH_TIME_US
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from bscontroller.address import Address
     from bscontroller.linklayer.link import RadioLink
     from bscontroller.linklayer.results import ConnectionAccepted
@@ -71,21 +68,13 @@ def connection_window(connection: Connection) -> RadioReservation:
 
 
 class ConnectionManager:
-    def __init__(
-        self,
-        link: RadioLink,
-        *,
-        available_handles: Callable[[], Iterator[int]],
-        free_handle_count: Callable[[], int],
-    ):
+    def __init__(self, link: RadioLink):
         self.link = link
-        self._available_handles = available_handles
-        self._free_handle_count = free_handle_count
         self.contexts: dict[int, Connection] = {}
 
     def allocate_handle(self) -> int:
         """Allocate the LL identity; HCI only serializes the assigned handle."""
-        return next(self._available_handles())
+        return next(self.link.available_connection_handles())
 
     def find_connection(self, handle: int) -> Connection | None:
         return self.contexts.get(handle)
@@ -93,7 +82,7 @@ class ConnectionManager:
     def has_capacity(self) -> bool:
         return (
             len(self.contexts) < self.link.config.max_connections
-            and self._free_handle_count() > 0
+            and self.link.free_connection_handle_count() > 0
         )
 
     def can_accept(self, peer: Address) -> bool:

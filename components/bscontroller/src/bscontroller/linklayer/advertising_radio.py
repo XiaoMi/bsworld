@@ -99,7 +99,7 @@ async def advertise_legacy(advertising: AdvertisingManager, item: Advertising) -
             ):
                 await wait_until_us(radio, item.deadline_us)
                 break
-            end_us = await advertising.transmit(
+            end_us = await advertising.link.transmit(
                 channel, pdu, power_dbm=item.tx_power_dbm, wanted=wanted
             )
             if end_us is None:
@@ -109,7 +109,7 @@ async def advertise_legacy(advertising: AdvertisingManager, item: Advertising) -
                 AdvertisingPduType.ADV_DIRECT_IND,
                 AdvertisingPduType.ADV_SCAN_IND,
             ):
-                packet = await advertising.receive_response(
+                packet = await advertising.link.receive_response(
                     channel,
                     end_us,
                     search_deadline_us=item.deadline_us if item.high_duty else None,
@@ -136,7 +136,7 @@ async def advertising_request(
         AdvertisingPduType.ADV_SCAN_IND,
     ) and accept_scan_request(advertising, item, packet):
         payload = bytes(item.address) + item.scan_response
-        await advertising.transmit(
+        await advertising.link.transmit(
             channel,
             bytes(
                 [
@@ -159,7 +159,7 @@ async def advertising_request(
     result = accept_advertising_connection(advertising, item, packet)
     if result is None:
         return False
-    advertising.accept_connection(result)
+    advertising.connections.accepted(result)
     return True
 
 
@@ -223,9 +223,9 @@ async def advertise_extended(
         packet = replace(
             primary, aux_ptr=AuxPtr(aux_channel, offset, item.secondary_phy)
         )
-        sent = await advertising.transmit(
+        sent = await advertising.link.transmit(
             channel,
-            advertising.with_radiative_power(packet).encode(),
+            advertising.link.with_radiative_power(packet).encode(),
             start_us=start,
             phy=item.primary_phy,
             coding=item.primary_coding.factor(),
@@ -246,7 +246,7 @@ async def advertise_extended(
         power_dbm=item.tx_power_dbm,
     )
     if item.mode and advertising.event_current(item):
-        packet = await advertising.receive_response(
+        packet = await advertising.link.receive_response(
             aux_channel,
             radio.now_us + 1,
             item.secondary_phy,
@@ -287,8 +287,8 @@ async def respond_to_aux_request(
         return False
     # The on-air acknowledgment creates the Peripheral (Core 6.B.4.4.2.7),
     # even if the Host stops the set meanwhile; only a Reset withdraws it.
-    with advertising.committing_connect_response(result) as committed:
-        await advertising.transmit(
+    with advertising.connections.committing_connect_response(result) as committed:
+        await advertising.link.transmit(
             channel,
             connect_response(result.self_address, result.peer),
             start_us=packet.end_us + LL_IFS_US,
@@ -314,11 +314,11 @@ async def transmit_chain(
 ):
     wanted = partial(advertising.event_current, advertising_event)
     for pdu in fragments(
-        advertising.with_radiative_power(first), data, channel, phy, coding=coding
+        advertising.link.with_radiative_power(first), data, channel, phy, coding=coding
     ):
         if not wanted():
             return
-        sent = await advertising.transmit(
+        sent = await advertising.link.transmit(
             channel,
             pdu.encode(),
             start_us=start,

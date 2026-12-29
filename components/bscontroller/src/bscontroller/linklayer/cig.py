@@ -31,12 +31,11 @@ from bscontroller.linklayer.scheduler import RadioPriority, RadioReservation
 from bscontroller.radio.base import wait_until_us
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
     from bscontroller.linklayer.connection import Connection
     from bscontroller.linklayer.iso import IsoDataPaths
-    from bscontroller.linklayer.listener import ConnectedIsoListener
-    from bscontroller.radio.base import Radio
+    from bscontroller.linklayer.protocols import CigLink, ConnectionLookup
 
 SUCCESS = ErrorCode.SUCCESS
 UNKNOWN = ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR
@@ -53,24 +52,16 @@ MAX_CIS_PER_CIG = 31
 class CigManager:
     def __init__(
         self,
-        radio: Radio,
-        listener: ConnectedIsoListener,
+        link: CigLink,
         iso: IsoDataPaths,
         *,
-        available_handles: Callable[[], Iterator[int]],
-        find_connection: Callable[[int], Connection | None],
-        host_supports_cis: Callable[[], bool],
-        new_access_address: Callable[[], int],
-        used_access_addresses: Callable[[], set[int]],
+        connections: ConnectionLookup,
     ):
-        self.radio = radio
-        self.listener = listener
+        self.link = link
+        self.radio = link.radio
+        self.listener = link.listener
         self.iso = iso
-        self.available_handles = available_handles
-        self.find_connection = find_connection
-        self.host_supports_cis = host_supports_cis
-        self.new_access_address = new_access_address
-        self.used_access_addresses = used_access_addresses
+        self.connections = connections
         self.groups: dict[int, Cig] = {}
         self.streams: dict[int, Cis] = {}
         self.connection_accept_timeout = 0x1F40
@@ -188,7 +179,7 @@ class CigManager:
             ):
                 return DISALLOWED, ()
         new_ids = parameters.keys() - group.streams.keys()
-        free = self.available_handles()
+        free = self.link.available_connection_handles()
         handles = [next(free, None) for _ in new_ids]
         if None in handles:
             return NO_RESOURCES, ()

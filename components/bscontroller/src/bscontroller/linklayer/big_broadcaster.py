@@ -63,7 +63,7 @@ class BigBroadcaster:
             return UNSUPPORTED
         if config.handle in manager.groups:
             return DISALLOWED
-        item = manager.find_advertiser(config.advertising_handle)
+        item = manager.peers.find_advertiser(config.advertising_handle)
         if (
             item is None
             or not item.periodic_interval
@@ -107,8 +107,8 @@ class BigBroadcaster:
             info = big_parameters(
                 config,
                 random=manager.random,
-                channel_map=manager.current_channel_map(),
-                used_access_addresses=manager.used_access_addresses(),
+                channel_map=manager.peers.host_channel_map,
+                used_access_addresses=manager.link.used_access_addresses(),
                 seed_access_addresses=(
                     group.info.seed_access_address
                     for group in manager.groups.values()
@@ -176,7 +176,7 @@ class BigBroadcaster:
             manager.iso.add(handle, True, isoal_parameters(info))
         manager.init_ciphers(group, config.broadcast_code)
         manager.groups[group.handle] = group
-        manager.set_big_info(item, placeholder, periodic_interval)
+        manager.peers.set_big_info(item, placeholder, periodic_interval)
         return SUCCESS
 
     def advertising_info(self, handle: int, start_us: int) -> bytes:
@@ -281,6 +281,6 @@ class BigBroadcaster:
 
     def release(self, group: Big) -> None:
         if group.advertising_handle is not None:
-            item = self._manager.find_advertiser(group.advertising_handle)
+            item = self._manager.peers.find_advertiser(group.advertising_handle)
             if item is not None:
-                self._manager.set_big_info(item, b'', None)
+                self._manager.peers.set_big_info(item, b'', None)

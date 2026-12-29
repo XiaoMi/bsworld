@@ -95,7 +95,7 @@ def accept_advertising_connection(
     peer = advertising_request_peer(pdu, item.address)
     if peer is None or (identity := _identity(advertising.privacy, item, peer)) is None:
         return None
-    if not advertising.can_accept_connection(peer):
+    if not advertising.connections.can_accept_connection(peer):
         return None
     if (
         item.target is None
@@ -103,7 +103,7 @@ def accept_advertising_connection(
         and identity not in advertising.accept_list
     ):
         return None
-    parameters = connection_request_parameters(pdu, advertising.trace)
+    parameters = connection_request_parameters(pdu, advertising.link.trace)
     if parameters is None:
         return None
     return ConnectionAccepted(
