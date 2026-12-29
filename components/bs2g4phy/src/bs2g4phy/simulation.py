@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import itertools
 import subprocess
 import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from .channel import ChannelAttenuation
+from ._transport import device_prefix
+from .channel import ChannelAttenuation, StaticAttenuation, TimedAttenuation
 from .device import PhyEndpoint, simulation_directory
 from .interference import InterferenceSource, interference_binary, interference_command
 from .process import PhyProcess, device_lock_paths, missing_outputs, phy_ready_path
@@ -105,23 +107,18 @@ class PhySimulation:
         if self._started:
             raise RuntimeError('the PHY layout is already frozen')
         if self.channel is not None:
-            endpoints = [
-                endpoint
-                for path in self.channel.static_paths
-                for endpoint in (path.tx, path.rx)
-            ] + [
-                endpoint
-                for path in self.channel.timed_paths
-                for endpoint in (path.tx, path.rx)
-            ]
-            for endpoint in endpoints:
-                if isinstance(endpoint, bool) or not isinstance(endpoint, int):
-                    raise TypeError(f'invalid attenuation endpoint: {endpoint!r}')
-                if not 0 <= endpoint < self._device_count:
-                    raise ValueError(
-                        f'attenuation endpoint {endpoint} is outside '
-                        f'0..{self._device_count - 1}'
-                    )
+            paths: itertools.chain[StaticAttenuation[int] | TimedAttenuation[int]] = (
+                itertools.chain(self.channel.static_paths, self.channel.timed_paths)
+            )
+            for path in paths:
+                for endpoint in (path.tx, path.rx):
+                    if isinstance(endpoint, bool) or not isinstance(endpoint, int):
+                        raise TypeError(f'invalid attenuation endpoint: {endpoint!r}')
+                    if not 0 <= endpoint < self._device_count:
+                        raise ValueError(
+                            f'attenuation endpoint {endpoint} is outside '
+                            f'0..{self._device_count - 1}'
+                        )
         phy = PhyProcess(
             self.sim_id,
             self._device_count,
@@ -150,7 +147,7 @@ class PhySimulation:
         self._started = True
         try:
             self._phy = self._resources.enter_context(phy)
-            self._wait_for_paths([phy_ready_path(self.state_dir)], 'PHY readiness')
+            self._wait_for_phy_ready()
             # The PHY opens FIFOs in device ID order. All native participants
             # must be joining before the caller connects its own devices.
             for dev_id, source in self._interference:
@@ -171,42 +168,50 @@ class PhySimulation:
         RuntimeError if the PHY or an interference process exits before
         registration is confirmed.
         """
-        self._require_phy('device registration')
         locks = device_lock_paths(self.state_dir, self._device_count)
         deadline = time.monotonic() + BSIM_CONNECT_TIMEOUT_SECONDS
         registered: set[int] = set()
         exited_clean_since: dict[int, float] = {}
-        while len(registered) < self._device_count:
+        while True:
             self._require_phy('device registration')
             now = time.monotonic()
             for dev_id in range(self._device_count):
                 if dev_id in registered:
                     continue
+                proc_info = self._interference_processes.get(dev_id)
+                rc = proc_info[0].poll() if proc_info is not None else None
+                if rc is not None and rc != 0:
+                    assert proc_info is not None
+                    raise RuntimeError(
+                        f'BabbleSim interference device {dev_id} exited with '
+                        f'status {rc} before device registration. See {proc_info[1]}'
+                    )
                 if locks[dev_id].exists():
                     registered.add(dev_id)
                     exited_clean_since.pop(dev_id, None)
                     continue
-                proc_info = self._interference_processes.get(dev_id)
-                if proc_info is None:
-                    continue
-                child, log_path = proc_info
-                rc = child.poll()
                 if rc is None:
                     continue
-                if rc != 0:
-                    raise RuntimeError(
-                        f'BabbleSim interference device {dev_id} exited with '
-                        f'status {rc} before device registration. See {log_path}'
-                    )
+                assert proc_info is not None
                 if self._device_fifos_exist(dev_id):
                     raise RuntimeError(
                         f'BabbleSim interference device {dev_id} exited with '
-                        f'status 0 before device registration. See {log_path}'
+                        f'status 0 before device registration. See {proc_info[1]}'
                     )
-                if all(prev in registered for prev in range(dev_id)):
-                    first_seen = exited_clean_since.setdefault(dev_id, now)
-                    if now - first_seen >= _CLEAN_EXIT_CONFIRM_SECONDS:
-                        registered.add(dev_id)
+                # The PHY opens FIFOs in ascending ID order: any later device
+                # showing a lock or FIFO proves the PHY already moved past dev_id.
+                if any(
+                    locks[later].exists() or self._device_fifos_exist(later)
+                    for later in range(dev_id + 1, self._device_count)
+                ):
+                    registered.add(dev_id)
+                    continue
+                first_seen = exited_clean_since.setdefault(dev_id, now)
+                if (
+                    all(prev in registered for prev in range(dev_id))
+                    and now - first_seen >= _CLEAN_EXIT_CONFIRM_SECONDS
+                ):
+                    registered.add(dev_id)
             if len(registered) == self._device_count:
                 return
             if now >= deadline:
@@ -221,7 +226,7 @@ class PhySimulation:
             time.sleep(BSIM_CONNECT_RETRY_SECONDS)
 
     def _device_fifos_exist(self, dev_id: int) -> bool:
-        prefix = self.state_dir / f'2G4.d{dev_id}'
+        prefix = device_prefix(self.state_dir, dev_id)
         return Path(f'{prefix}.dtp').exists() or Path(f'{prefix}.ptd').exists()
 
     def _require_phy(self, stage: str) -> None:
@@ -235,12 +240,13 @@ class PhySimulation:
                 f'BabbleSim PHY exited before {stage}. See {phy.log_dir / "phy.log"}'
             )
 
-    def _wait_for_paths(self, paths: list[Path], stage: str) -> None:
+    def _wait_for_phy_ready(self) -> None:
+        ready = phy_ready_path(self.state_dir)
         deadline = time.monotonic() + BSIM_CONNECT_TIMEOUT_SECONDS
-        while missing := [path for path in paths if not path.exists()]:
-            self._require_phy(stage)
+        while not ready.exists():
+            self._require_phy('PHY readiness')
             if time.monotonic() >= deadline:
-                raise TimeoutError(f'timed out waiting for {stage}: {missing}')
+                raise TimeoutError(f'timed out waiting for PHY readiness: {[ready]}')
             time.sleep(BSIM_CONNECT_RETRY_SECONDS)
 
     def _start_interference(
